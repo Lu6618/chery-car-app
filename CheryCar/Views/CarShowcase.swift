@@ -12,6 +12,11 @@ import SceneKit
 /// Cults 需登录 / GitHub 无模型文件），模型未取得 → 回退现有羽化银车图占位，
 /// 点图可展开四轮胎压面板（真实数据）。模型文件到位后放入包内即自动启用 3D。
 struct CarShowcase: View {
+    /// fixedTopView：固定俯视模式（俯视二级页用——相机正上方、车头朝上、不自转、无手势）
+    var fixedTopView: Bool = false
+    /// 首页模式下单击车辆的回调（进入俯视二级页）
+    var onTapCar: (() -> Void)? = nil
+
     @EnvironmentObject private var store: AppStore
     @State private var topView = false
     @State private var showTires = false
@@ -19,7 +24,7 @@ struct CarShowcase: View {
     var body: some View {
         ZStack {
             if let url = Self.modelURL {
-                SceneCarView(modelURL: url) { top in
+                SceneCarView(modelURL: url, fixedTopView: fixedTopView, onTapCar: onTapCar) { top in
                     topView = top
                     showTires = top
                 }
@@ -63,49 +68,50 @@ struct CarShowcase: View {
 
     // MARK: - 胎压（真实数据：kPa → bar 两位小数；温度字段存在才显示）
 
-    private func tireText(kpa key: String, tempKeys: [String]) -> String {
+    /// 胎压 + 胎温（真实字段：气压 leftFrontTyrekPa 等全称键；胎温 lFrontTyreTemp 等短前缀键，2026-11-27 抓包实证）
+    private func tireParts(kpa key: String, tempKey: String) -> (pressure: String, temp: String?) {
         let raw = store.condStr(key)
-        guard let v = Double(raw) else { return "-" }
-        var s = String(format: "%.2f bar", v / 100.0)
-        for tk in tempKeys {
-            let t = store.condStr(tk)
-            if t != "-" { s += " · \(t)℃"; break }
-        }
-        return s
+        let pressure = Double(raw).map { String(format: "%.2f", $0 / 100.0) } ?? "-"
+        let t = store.condStr(tempKey)
+        return (pressure, t == "-" ? nil : t)
     }
 
-    private var lf: String { tireText(kpa: "leftFrontTyrekPa", tempKeys: ["leftFrontTyreTemp", "leftFrontTireTemp", "leftFrontTyreTemperature", "leftFrontTemperature"]) }
-    private var rf: String { tireText(kpa: "rightFrontTyrekPa", tempKeys: ["rightFrontTyreTemp", "rightFrontTireTemp", "rightFrontTyreTemperature", "rightFrontTemperature"]) }
-    private var lr: String { tireText(kpa: "leftRearTyrekPa", tempKeys: ["leftRearTyreTemp", "leftRearTireTemp", "leftRearTyreTemperature", "leftRearTemperature"]) }
-    private var rr: String { tireText(kpa: "rightRearTyrekPa", tempKeys: ["rightRearTyreTemp", "rightRearTireTemp", "rightRearTyreTemperature", "rightRearTemperature"]) }
+    private var lf: (pressure: String, temp: String?) { tireParts(kpa: "leftFrontTyrekPa", tempKey: "lFrontTyreTemp") }
+    private var rf: (pressure: String, temp: String?) { tireParts(kpa: "rightFrontTyrekPa", tempKey: "rFrontTyreTemp") }
+    private var lr: (pressure: String, temp: String?) { tireParts(kpa: "leftRearTyrekPa", tempKey: "lRearTyreTemp") }
+    private var rr: (pressure: String, temp: String?) { tireParts(kpa: "rightRearTyrekPa", tempKey: "rRearTyreTemp") }
 
-    private func tireLabel(_ title: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    /// 四角胎压（仿参考图：位置小字 + 气压大字 + 温度小字，无底衬）
+    private func tireLabel(_ title: String, _ part: (pressure: String, temp: String?),
+                           alignment: HorizontalAlignment = .leading) -> some View {
+        VStack(alignment: alignment, spacing: 1) {
             Text(title)
-                .font(.system(size: 11))
-                .foregroundStyle(Color.white.opacity(0.65))
-            Text(value)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.white)
+                .font(.system(size: 10))
+                .foregroundStyle(Color.dimText)
+            Text(part.pressure)
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+            if let temp = part.temp {
+                Text("\(temp)°C")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+            }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     /// 俯视图四角标签（车头朝上：左前 / 右前 / 左后 / 右后）
     private var tireCorners: some View {
         VStack {
             HStack {
-                tireLabel("左前", lf)
+                tireLabel("左前", lf, alignment: .leading)
                 Spacer()
-                tireLabel("右前", rf)
+                tireLabel("右前", rf, alignment: .trailing)
             }
             Spacer()
             HStack {
-                tireLabel("左后", lr)
+                tireLabel("左后", lr, alignment: .leading)
                 Spacer()
-                tireLabel("右后", rr)
+                tireLabel("右后", rr, alignment: .trailing)
             }
         }
         .padding(6)
@@ -116,13 +122,13 @@ struct CarShowcase: View {
     private var tireGrid: some View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 8) {
-                tireLabel("左前", lf)
-                tireLabel("左后", lr)
+                tireLabel("左前", lf, alignment: .leading)
+                tireLabel("左后", lr, alignment: .leading)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 8) {
-                tireLabel("右前", rf)
-                tireLabel("右后", rr)
+                tireLabel("右前", rf, alignment: .trailing)
+                tireLabel("右后", rr, alignment: .trailing)
             }
         }
     }
@@ -132,10 +138,12 @@ struct CarShowcase: View {
 
 private struct SceneCarView: UIViewRepresentable {
     let modelURL: URL
+    let fixedTopView: Bool
+    let onTapCar: (() -> Void)?
     let onTopViewChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onTopViewChange: onTopViewChange)
+        Coordinator(fixedTopView: fixedTopView, onTapCar: onTapCar, onTopViewChange: onTopViewChange)
     }
 
     func makeUIView(context: Context) -> SCNView {
@@ -160,8 +168,13 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
-        Coordinator.setCamera(camNode, position: SCNVector3(3.35, 1.4, 3.35),
-                              target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
+        if fixedTopView {
+            Coordinator.setCamera(camNode, position: SCNVector3(0, 6.0, 0.02),
+                                  target: SCNVector3(0, 0.3, 0), up: SCNVector3(0, 0, -1))
+        } else {
+            Coordinator.setCamera(camNode, position: SCNVector3(3.35, 1.4, 3.35),
+                                  target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
+        }
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
@@ -220,7 +233,13 @@ private struct SceneCarView: UIViewRepresentable {
             Self.applyMaterials(pivot)
             scene.rootNode.addChildNode(pivot)
             context.coordinator.setCarPivot(pivot)
-            context.coordinator.startAutoRotate(pivot)
+            if fixedTopView {
+                pivot.eulerAngles = SCNVector3(0, Coordinator.topViewYawBase, 0)
+                let cb = onTopViewChange
+                DispatchQueue.main.async { cb(true) }
+            } else {
+                context.coordinator.startAutoRotate(pivot)
+            }
         }
         return view
     }
@@ -362,17 +381,20 @@ private struct SceneCarView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let onTopViewChange: (Bool) -> Void
+        let fixedTopView: Bool
+        let onTapCar: (() -> Void)?
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
-        private var topView = false
         private var yaw: Float = 0
         private var lastPanEnd: Date = .distantPast
         private var resumeWork: DispatchWorkItem?
 
         /// 俯视时车头朝上的目标 yaw（模型原始朝向车头 +Z，俯视相机屏幕上 = -Z，故转 π）
-        private let topViewYawBase: Float = .pi
+        static let topViewYawBase: Float = .pi
 
-        init(onTopViewChange: @escaping (Bool) -> Void) {
+        init(fixedTopView: Bool, onTapCar: (() -> Void)?, onTopViewChange: @escaping (Bool) -> Void) {
+            self.fixedTopView = fixedTopView
+            self.onTapCar = onTapCar
             self.onTopViewChange = onTopViewChange
         }
 
@@ -403,6 +425,7 @@ private struct SceneCarView: UIViewRepresentable {
         }
 
         func attach(view: SCNView) {
+            if fixedTopView { return }
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             pan.delegate = self
             view.addGestureRecognizer(pan)
@@ -427,7 +450,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 拖动旋转：只允许与自转同轴的横向旋转（yaw），约 0.32°/pt，从构造上杜绝翻出车底。
         /// 拖动时暂停自转，松手 3 秒后恢复。
         @objc private func handlePan(_ g: UIPanGestureRecognizer) {
-            guard !topView, let pivot = carPivot, let view = g.view else { return }
+            guard let pivot = carPivot, let view = g.view else { return }
             switch g.state {
             case .began:
                 resumeWork?.cancel()
@@ -452,36 +475,10 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
         }
 
-        /// 单击车辆：切换俯视。俯视时车头固定朝上、相机更低（模型更大）、自转暂停；
-        /// 再单击回到 3/4 视角并恢复自转。刚拖动结束的那一下不触发（防误触）。
+        /// 单击车辆（首页模式）：进入俯视二级页。刚拖动结束的那一下不触发（防误触）。
         @objc private func handleTap(_ g: UITapGestureRecognizer) {
-            guard let cam = cameraNode, let pivot = carPivot else { return }
             if Date().timeIntervalSince(lastPanEnd) < 0.25 { return }
-            topView.toggle()
-            resumeWork?.cancel()
-            pivot.removeAction(forKey: "spin")
-            // 先同步真实角度：自转一直在改 pivot，本地 yaw 变量会过期，必须以节点当前值为准
-            yaw = pivot.eulerAngles.y
-            SCNTransaction.begin()
-            SCNTransaction.animationDuration = 0.8
-            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            if topView {
-                // yaw 就近对齐到车头朝上；相机朝向用显式 up 锁定，杜绝俯视正上方 lookAt 的滚转歧义
-                let twoPi: Float = .pi * 2
-                let target = topViewYawBase + twoPi * ((yaw - topViewYawBase) / twoPi).rounded()
-                yaw = target
-                pivot.eulerAngles = SCNVector3(0, target, 0)
-                Coordinator.setCamera(cam, position: SCNVector3(0, 6.0, 0.02),
-                                      target: SCNVector3(0, 0.3, 0), up: SCNVector3(0, 0, -1))
-            } else {
-                Coordinator.setCamera(cam, position: SCNVector3(3.35, 1.4, 3.35),
-                                      target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
-            }
-            SCNTransaction.commit()
-            if !topView {
-                startAutoRotate(pivot)
-            }
-            onTopViewChange(topView)
+            onTapCar?()
         }
     }
 }

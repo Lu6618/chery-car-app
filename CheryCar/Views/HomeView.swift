@@ -22,7 +22,7 @@ struct HomeView: View {
             statusStrip
                 .padding(.top, 22)
                 .entrance(0)
-            CarShowcase()
+            CarShowcase(onTapCar: { go(.topView) })
                 .frame(height: 308)
                 .padding(.top, 10)
                 .padding(.horizontal, -Space.pagePad)
