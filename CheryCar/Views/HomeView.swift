@@ -1,47 +1,39 @@
 import SwiftUI
+import CoreLocation
 
-/// 首页 v2（照官方气质参考重排）：纯黑底、扁平 tile、单色为主、冰川蓝只做小点缀。
-/// 顶栏 → 状态行 → 油量行 → 车图（完整展示）→ 快捷操作 → 信息行列表。
-/// 所有数据来自 getVehicleConditionData，不虚构字段。
+/// 首页 v5（对齐参考视频）：近黑底、纵向布局、大量留白、无卡片盒子。
+/// 顶栏（车名→详情 / 刷新 / 菜单→我的）→ 油量+续航 → 车辆展示区（3D 或占位图）
+/// → 分页核心图标行 → 执行反馈 → 信息行列表（温度/地点/安全性/驾驶员/车辆信息）。
+/// 所有数据来自真实状态接口；控制走 B 线（BLineStore），鉴权失败自动回退 A 线。
 struct HomeView: View {
     @EnvironmentObject private var store: AppStore
-    var selectTab: (AppTab) -> Void = { _ in }
-    @State private var heroBreathing = false
+    @EnvironmentObject private var bline: BLineStore
+    let go: (ShellPage) -> Void
+
+    @State private var iconPage = 0
+    @State private var addressText: String?
+    @StateObject private var locator = OneShotLocation()
 
     var body: some View {
         ScrollView {
             VStack(spacing: 0) {
                 header
                     .entrance(0)
-                statusLine
-                    .padding(.top, 10)
+                statusStrip
+                    .padding(.top, 22)
                     .entrance(0)
-                if store.condition != nil {
-                    fuelRow
-                        .padding(.top, 16)
-                        .entrance(1)
-                }
-                hero
-                    .padding(.top, 8)
+                CarShowcase()
+                    .frame(height: 308)
+                    .padding(.top, 10)
                     .entrance(1)
-                quickActions
-                    .padding(.top, 12)
+                iconPages
+                    .padding(.top, 6)
                     .entrance(2)
-                phaseFeedback
+                feedback
+                    .padding(.top, 10)
+                infoList
                     .padding(.top, 12)
-                if store.condition != nil {
-                    infoList
-                        .padding(.top, 10)
-                        .entrance(3)
-                } else if store.isRefreshing {
-                    ProgressView()
-                        .tint(Color.titanium)
-                        .padding(.top, 30)
-                } else {
-                    emptyState
-                        .padding(.top, 10)
-                        .entrance(3)
-                }
+                    .entrance(3)
                 if let err = store.refreshError {
                     Text(err)
                         .font(.system(size: 12))
@@ -49,266 +41,338 @@ struct HomeView: View {
                         .padding(.top, 12)
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, Space.tabBarHeight + 16)
+            .padding(.horizontal, Space.pagePad)
+            .padding(.top, 10)
+            .padding(.bottom, 34)
         }
-        .refreshable { await store.refresh() }
+        .refreshable {
+            await store.refresh()
+            await bline.refreshRt(store)
+        }
+        .task(id: coordKey) {
+            await updatePlaceInfo()
+        }
     }
 
     // MARK: 顶栏
 
     private var header: some View {
         HStack(alignment: .center) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(store.session?.carName.isEmpty == false ? store.session!.carName : "我的车辆")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Color.softWhite)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                Text(store.session?.plate ?? "")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.dimText)
-                    .tracking(1.5)
+            Button { go(.detail) } label: {
+                HStack(spacing: 6) {
+                    Text(store.session?.carName.isEmpty == false ? store.session!.carName : "艾瑞泽8")
+                        .font(.system(size: 19, weight: .semibold))
+                        .foregroundStyle(Color.softWhite)
+                        .lineLimit(1)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.dimText)
+                }
             }
+            .buttonStyle(PressableButtonStyle())
             Spacer()
             Button {
-                Task { await store.refresh() }
+                Task {
+                    await store.refresh()
+                    await bline.refreshRt(store)
+                }
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Color.titanium)
-                    .padding(8)
+                    .frame(width: 38, height: 38)
+            }
+            .buttonStyle(PressableButtonStyle())
+            Button { go(.profile) } label: {
+                Image(systemName: "line.3.horizontal")
+                    .font(.system(size: 16, weight: .medium))
+                    .foregroundStyle(Color.titanium)
+                    .frame(width: 38, height: 38)
             }
             .buttonStyle(PressableButtonStyle())
         }
     }
 
-    // MARK: 状态行
+    // MARK: 油量 + 续航（左：小横条 + 油量%；右：续航）
 
-    private var statusLine: some View {
-        HStack(spacing: 7) {
-            Circle()
-                .fill(store.condition == nil ? Color.dimText : (store.isOnline ? Color.mint : Color.amberSoft))
-                .frame(width: 7, height: 7)
-            Text(statusLineText)
-                .font(.system(size: 12))
-                .foregroundStyle(Color.dimText)
+    private var statusStrip: some View {
+        HStack(alignment: .top, spacing: 14) {
+            RoundedRectangle(cornerRadius: 1.5)
+                .fill(Color.softWhite)
+                .frame(width: 3, height: 34)
+                .padding(.top, 4)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    RollingNumber(text: store.condStr("oilSurplus"))
+                        .font(.system(size: 27, weight: .light))
+                        .foregroundStyle(Color.softWhite)
+                    Text("%")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.dimText)
+                    Text("油量")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.leading, 2)
+                }
+                HStack(spacing: 6) {
+                    BreathingDot(active: store.isOnline)
+                    Text(statusText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                }
+            }
             Spacer()
+            VStack(alignment: .trailing, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    RollingNumber(text: store.condStr("mileageSurplus"))
+                        .font(.system(size: 27, weight: .light))
+                        .foregroundStyle(Color.softWhite)
+                    Text("km")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.dimText)
+                }
+                Text("续航里程")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+            }
         }
     }
 
-    private var statusLineText: String {
+    private var statusText: String {
         guard store.condition != nil else { return "正在连接车辆…" }
-        let base = store.isOnline ? "在线" : "离线"
-        let t = store.condStr("time")
-        return t == "-" ? base : "\(base) · 数据时间 \(t)"
-    }
-
-    // MARK: 油量行（细进度条 + 文字）
-
-    private var fuelRow: some View {
-        HStack(spacing: 12) {
-            fuelBar
-            Text("油量 \(store.condStr("oilSurplus"))% · 续航 \(store.condStr("mileageSurplus")) km")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.titanium)
-                .fixedSize(horizontal: true, vertical: false)
+        if !store.isOnline {
+            let t = store.condStr("time")
+            return t == "-" ? "离线" : "离线 · 数据时间 \(t)"
+        }
+        switch store.condStr("engineState") {
+        case "0": return "已驻车"
+        case "-": return "车辆在线"
+        default: return "发动机运行中"
         }
     }
 
-    private var fuelBar: some View {
-        let pct = Double(store.condStr("oilSurplus")) ?? 0
-        return GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.08))
-                Capsule()
-                    .fill(Color.glacier)
-                    .frame(width: max(4, geo.size.width * min(max(pct, 0), 100) / 100))
+    // MARK: 分页图标行（第一页：解锁/上锁/空调/寻车；第二页：后备箱/车窗通风/车况/位置）
+
+    private var iconPages: some View {
+        VStack(spacing: 2) {
+            TabView(selection: $iconPage) {
+                HStack(alignment: .top, spacing: 0) {
+                    iconAction(icon: "lock.open.fill", label: "解锁",
+                               indicator: bline.doorLockText(store) == "未锁") {
+                        bline.lock(store, lock: false)
+                    }
+                    iconAction(icon: "lock.fill", label: "上锁",
+                               indicator: bline.doorLockText(store) == "已锁") {
+                        bline.lock(store, lock: true)
+                    }
+                    iconAction(icon: "fan.fill", label: "空调") { go(.ac) }
+                    iconAction(icon: "speaker.wave.3.fill", label: "寻车") {
+                        bline.findCar(store)
+                    }
+                }
+                .tag(0)
+                HStack(alignment: .top, spacing: 0) {
+                    iconAction(icon: "car.rear.fill", label: "后备箱") {
+                        bline.tailgate(store)
+                    }
+                    iconAction(icon: "wind", label: "车窗通风") {
+                        bline.windowVent(store)
+                    }
+                    iconAction(icon: "car.fill", label: "车况") { go(.detail) }
+                    iconAction(icon: "location.fill", label: "位置") { go(.location) }
+                }
+                .tag(1)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            .frame(height: 84)
+
+            HStack(spacing: 5) {
+                ForEach(0..<2, id: \.self) { i in
+                    Capsule()
+                        .fill(iconPage == i ? Color.softWhite : Color.white.opacity(0.18))
+                        .frame(width: iconPage == i ? 14 : 5, height: 3)
+                        .animation(.easeInOut(duration: 0.25), value: iconPage)
+                }
             }
         }
-        .frame(height: 4)
-        .animation(.easeInOut(duration: 0.6), value: pct)
     }
 
-    // MARK: 车图（完整展示，不裁切）
-
-    private var hero: some View {
-        ZStack {
-            Ellipse()
-                .fill(Color.glacier.opacity(0.06))
-                .frame(width: 300, height: 84)
-                .blur(radius: 42)
-                .offset(y: 52)
-            Image("HeroCar")
-                .resizable()
-                .scaledToFit()
-                .frame(height: 200)
-                .scaleEffect(heroBreathing ? 1.015 : 1.0)
-        }
-        .onAppear {
-            withAnimation(.easeInOut(duration: 5.5).repeatForever(autoreverses: true)) {
-                heroBreathing = true
-            }
-        }
-    }
-
-    // MARK: 快捷操作（4 个等宽扁平 tile）
-
-    private var doorRunning: Bool {
-        if case .running = store.doorPhase { return true }
-        return false
-    }
-
-    private var quickActions: some View {
-        HStack(spacing: 12) {
-            quickTile(icon: "lock.open.fill", label: "解锁", disabled: doorRunning) {
-                store.requestDoor(lock: false)
-            }
-            quickTile(icon: "lock.fill", label: "上锁", disabled: doorRunning) {
-                store.requestDoor(lock: true)
-            }
-            quickTile(icon: "waveform.path.ecg", label: "车况") {
-                selectTab(.control)
-            }
-            quickTile(icon: "location.fill", label: "位置") {
-                selectTab(.location)
-            }
-        }
-        .sensoryFeedback(.impact(weight: .medium), trigger: doorRunning)
-    }
-
-    private func quickTile(icon: String, label: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+    private func iconAction(icon: String, label: String, indicator: Bool = false,
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 8) {
+            VStack(spacing: 7) {
                 Image(systemName: icon)
-                    .font(.system(size: 22, weight: .medium))
+                    .font(.system(size: 23, weight: .light))
                     .foregroundStyle(Color.softWhite)
+                    .frame(height: 28)
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11))
                     .foregroundStyle(Color.titanium)
+                RoundedRectangle(cornerRadius: 1)
+                    .fill(indicator ? Color.softWhite : Color.clear)
+                    .frame(width: 18, height: 2)
             }
             .frame(maxWidth: .infinity)
-            .frame(height: 76)
-            .background(Color.tile, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .padding(.top, 6)
         }
         .buttonStyle(PressableButtonStyle())
-        .disabled(disabled)
-        .opacity(disabled ? 0.55 : 1)
     }
 
-    // MARK: 执行反馈（与控制页同一套 doorPhase 语义）
+    // MARK: 执行反馈（B 线 phase + A 线 doorPhase 两条线各自呈现）
 
     @ViewBuilder
-    private var phaseFeedback: some View {
-        switch store.doorPhase {
-        case .idle:
-            EmptyView()
-        case .running(let msg):
-            HStack(spacing: 8) {
-                ProgressView().tint(Color.titanium)
-                Text(msg)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.titanium)
+    private var feedback: some View {
+        VStack(spacing: 6) {
+            switch bline.phase {
+            case .idle:
+                EmptyView()
+            case .running(let m):
+                PhaseFeedbackLine(kind: .running, text: m)
+            case .success(let m):
+                PhaseFeedbackLine(kind: .success, text: m)
+            case .failed(let m):
+                PhaseFeedbackLine(kind: .failed, text: m)
             }
-            .frame(maxWidth: .infinity, alignment: .center)
-        case .success(let msg):
-            Label(msg, systemImage: "checkmark.circle.fill")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.mint)
-                .frame(maxWidth: .infinity, alignment: .center)
-                .transition(.scale.combined(with: .opacity))
-        case .failed(let msg):
-            Label(msg, systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.redSoft)
-                .frame(maxWidth: .infinity, alignment: .center)
+            switch store.doorPhase {
+            case .idle:
+                EmptyView()
+            case .running(let m):
+                PhaseFeedbackLine(kind: .running, text: m)
+            case .success(let m):
+                PhaseFeedbackLine(kind: .success, text: m)
+            case .failed(let m):
+                PhaseFeedbackLine(kind: .failed, text: m)
+            }
         }
+        .animation(.easeInOut(duration: 0.25), value: bline.phase)
     }
 
-    // MARK: 信息行列表（扁平，发丝线分隔）
+    // MARK: 信息行列表
 
     private var infoList: some View {
         VStack(spacing: 0) {
-            infoRow(icon: "fan.fill", title: "空调", subtitle: airStateText)
+            infoRow(icon: "thermometer.medium", title: "温度", subtitle: airStateText) { go(.ac) }
             Divider().overlay(Color.hairline)
-            infoRow(icon: "location.fill", title: "地点", subtitle: locationSubtitle) {
-                selectTab(.location)
-            }
+            infoRow(icon: "location.fill", title: "地点", subtitle: placeText) { go(.location) }
             Divider().overlay(Color.hairline)
-            infoRow(icon: "lock.shield.fill", title: "安全性", subtitle: "车控密码保护 · 操作需验证")
+            infoRow(icon: "shield.fill", title: "安全性", subtitle: "车控密码保护 · 远程网络控制") { go(.security) }
             Divider().overlay(Color.hairline)
-            infoRow(icon: "car.fill", title: "车辆", subtitle: vehicleSubtitle) {
-                selectTab(.profile)
-            }
+            infoRow(icon: "person.fill", title: "驾驶员", subtitle: "主人") { go(.profile) }
+            Divider().overlay(Color.hairline)
+            infoRow(icon: "car.fill", title: "车辆信息", subtitle: vehicleInfoText) { go(.detail) }
         }
     }
 
-    @ViewBuilder
-    private func infoRow(icon: String, title: String, subtitle: String, action: (() -> Void)? = nil) -> some View {
-        if let action {
-            Button(action: action) {
-                infoRowContent(icon: icon, title: title, subtitle: subtitle, chevron: true)
-            }
-            .buttonStyle(PressableButtonStyle())
-        } else {
-            infoRowContent(icon: icon, title: title, subtitle: subtitle, chevron: false)
-        }
-    }
-
-    private func infoRowContent(icon: String, title: String, subtitle: String, chevron: Bool) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(Color.titanium)
-                .frame(width: 24, alignment: .center)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                    .lineLimit(1)
-            }
-            Spacer()
-            if chevron {
+    private func infoRow(icon: String, title: String, subtitle: String,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .light))
+                    .foregroundStyle(Color.titanium)
+                    .frame(width: 24, alignment: .center)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(title)
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.softWhite)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .lineLimit(1)
+                }
+                Spacer()
                 Image(systemName: "chevron.right")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color.dimText)
             }
+            .padding(.vertical, 14)
+            .contentShape(Rectangle())
         }
-        .padding(.vertical, 13)
-        .contentShape(Rectangle())
+        .buttonStyle(PressableButtonStyle())
     }
 
     private var airStateText: String {
-        let v = store.condStr("airState")
+        let v = bline.str("airState", fallback: store)
         if v == "-" { return "—" }
-        return v == "0" ? "已关闭" : "运行中"
+        return v == "0" ? "空调已关闭" : "空调运行中"
     }
 
-    private var locationSubtitle: String {
-        guard let c = store.coordinate else { return "查看地图" }
-        return String(format: "%.4f, %.4f", c.latitude, c.longitude)
-    }
-
-    private var vehicleSubtitle: String {
-        let odo = store.condStr("odometer")
-        let plate = store.session?.plate ?? ""
-        if odo != "-" { return "总里程 \(odo) km · \(plate)" }
-        return plate.isEmpty ? "—" : plate
-    }
-
-    private var emptyState: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "car.fill")
-                .font(.system(size: 30))
-                .foregroundStyle(Color.dimText)
-            Text("暂无状态数据，下拉刷新试试")
-                .font(.system(size: 14))
-                .foregroundStyle(Color.dimText)
+    private var placeText: String {
+        if let km = locator.distanceKm {
+            return "距您 \(String(format: "%.1f", km)) 公里"
         }
-        .padding(.top, 26)
+        if let addressText { return addressText }
+        return store.coordinate == nil ? "暂无定位" : "查看位置"
+    }
+
+    private var vehicleInfoText: String {
+        let plate = store.session?.plate ?? ""
+        let odo = store.condStr("odometer")
+        if odo != "-" { return plate.isEmpty ? "总里程 \(odo) km" : "\(plate) · 总里程 \(odo) km" }
+        return plate.isEmpty ? "车辆详情" : plate
+    }
+
+    // MARK: 地点信息（逆地理编码 + 与车辆距离；均失败静默）
+
+    private var coordKey: String {
+        guard let c = store.coordinate else { return "none" }
+        return String(format: "%.5f,%.5f", c.latitude, c.longitude)
+    }
+
+    private func updatePlaceInfo() async {
+        guard let coord = store.coordinate else { return }
+        locator.requestDistance(to: coord)
+        let location = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
+        let placemarks = try? await CLGeocoder().reverseGeocodeLocation(location)
+        if let placemark = placemarks?.first {
+            let parts = [placemark.locality, placemark.subLocality, placemark.thoroughfare]
+                .compactMap { $0 }
+                .filter { !$0.isEmpty }
+            if !parts.isEmpty {
+                addressText = parts.joined()
+            }
+        }
+    }
+}
+
+/// 一次性定位：只为算「我与车的距离」，拒权/失败静默（回退显示地址）。
+final class OneShotLocation: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var distanceKm: Double?
+    private let manager = CLLocationManager()
+    private var target: CLLocationCoordinate2D?
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+    }
+
+    func requestDistance(to coord: CLLocationCoordinate2D) {
+        target = coord
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            manager.requestLocation()
+        default:
+            break
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        if manager.authorizationStatus == .authorizedWhenInUse
+            || manager.authorizationStatus == .authorizedAlways {
+            manager.requestLocation()
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let me = locations.last, let target else { return }
+        let car = CLLocation(latitude: target.latitude, longitude: target.longitude)
+        distanceKm = me.distance(from: car) / 1000.0
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        // 静默：地点行回退显示地址
     }
 }

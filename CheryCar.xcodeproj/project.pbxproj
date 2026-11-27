@@ -8,6 +8,11 @@
 
 /* Begin PBXFileReference section */
 		AA0000000000000000000001 /* CheryCar.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = CheryCar.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB00000000000000000000A1 /* CheryCarWidgets.appex */ = {isa = PBXFileReference; explicitFileType = wrapper.app-extension; includeInIndex = 0; path = CheryCarWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		BB00000000000000000000A2 /* AppInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = AppInfo.plist; sourceTree = "<group>"; };
+		BB00000000000000000000A3 /* CheryCar.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = CheryCar.entitlements; sourceTree = "<group>"; };
+		BB00000000000000000000A4 /* WidgetsInfo.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = WidgetsInfo.plist; sourceTree = "<group>"; };
+		BB00000000000000000000A5 /* CheryCarWidgets.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = CheryCarWidgets.entitlements; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -16,10 +21,22 @@
 			path = CheryCar;
 			sourceTree = "<group>";
 		};
+		BB00000000000000000000B1 /* CheryCarWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = CheryCarWidgets;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		AA0000000000000000000003 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BB00000000000000000000C3 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -33,6 +50,11 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000002 /* CheryCar */,
+				BB00000000000000000000B1 /* CheryCarWidgets */,
+				BB00000000000000000000A2 /* AppInfo.plist */,
+				BB00000000000000000000A3 /* CheryCar.entitlements */,
+				BB00000000000000000000A4 /* WidgetsInfo.plist */,
+				BB00000000000000000000A5 /* CheryCarWidgets.entitlements */,
 				AA0000000000000000000005 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -41,6 +63,7 @@
 			isa = PBXGroup;
 			children = (
 				AA0000000000000000000001 /* CheryCar.app */,
+				BB00000000000000000000A1 /* CheryCarWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -55,10 +78,12 @@
 				AA0000000000000000000008 /* Sources */,
 				AA0000000000000000000003 /* Frameworks */,
 				AA0000000000000000000009 /* Resources */,
+				BB00000000000000000000D3 /* Embed App Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				BB00000000000000000000D2 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000000000000000000002 /* CheryCar */,
@@ -69,6 +94,28 @@
 			productName = CheryCar;
 			productReference = AA0000000000000000000001 /* CheryCar.app */;
 			productType = "com.apple.product-type.application";
+		};
+		BB00000000000000000000C1 /* CheryCarWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = BB00000000000000000000C5 /* Build configuration list for PBXNativeTarget "CheryCarWidgets" */;
+			buildPhases = (
+				BB00000000000000000000C2 /* Sources */,
+				BB00000000000000000000C3 /* Frameworks */,
+				BB00000000000000000000C4 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				BB00000000000000000000B1 /* CheryCarWidgets */,
+			);
+			name = CheryCarWidgets;
+			packageProductDependencies = (
+			);
+			productName = CheryCarWidgets;
+			productReference = BB00000000000000000000A1 /* CheryCarWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
 		};
 /* End PBXNativeTarget section */
 
@@ -81,6 +128,9 @@
 				LastUpgradeCheck = 2600;
 				TargetAttributes = {
 					AA0000000000000000000006 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+					BB00000000000000000000C1 = {
 						CreatedOnToolsVersion = 26.0;
 					};
 				};
@@ -102,12 +152,20 @@
 			projectRoot = "";
 			targets = (
 				AA0000000000000000000006 /* CheryCar */,
+				BB00000000000000000000C1 /* CheryCarWidgets */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		AA0000000000000000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BB00000000000000000000C4 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -124,7 +182,50 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		BB00000000000000000000C2 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXBuildFile section */
+		BB00000000000000000000D4 /* CheryCarWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000A1 /* CheryCarWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		BB00000000000000000000D1 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AA000000000000000000000A /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BB00000000000000000000C1;
+			remoteInfo = CheryCarWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		BB00000000000000000000D3 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				BB00000000000000000000D4 /* CheryCarWidgets.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		BB00000000000000000000D2 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BB00000000000000000000C1 /* CheryCarWidgets */;
+			targetProxy = BB00000000000000000000D1 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		AA000000000000000000000C /* Debug */ = {
@@ -156,7 +257,9 @@
 				CODE_SIGNING_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
+				CODE_SIGN_ENTITLEMENTS = CheryCar.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "奇瑞车控";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -181,7 +284,9 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGNING_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 1;
+				CODE_SIGN_ENTITLEMENTS = CheryCar.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = AppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "奇瑞车控";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UILaunchScreen_Generation = YES;
@@ -195,6 +300,56 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.lu6618.cherycar;
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		BB00000000000000000000E1 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_STYLE = Manual;
+				CODE_SIGN_ENTITLEMENTS = CheryCarWidgets.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = WidgetsInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "奇瑞车控";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lu6618.cherycar.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		BB00000000000000000000E2 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGNING_STYLE = Manual;
+				CODE_SIGN_ENTITLEMENTS = CheryCarWidgets.entitlements;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = WidgetsInfo.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "奇瑞车控";
+				IPHONEOS_DEPLOYMENT_TARGET = 26.0;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.lu6618.cherycar.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
 				SWIFT_VERSION = 5.0;
 				TARGETED_DEVICE_FAMILY = "1,2";
 			};
@@ -217,6 +372,15 @@
 			buildConfigurations = (
 				AA000000000000000000000E /* Debug */,
 				AA000000000000000000000F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		BB00000000000000000000C5 /* Build configuration list for PBXNativeTarget "CheryCarWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				BB00000000000000000000E1 /* Debug */,
+				BB00000000000000000000E2 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

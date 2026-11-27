@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 设计 Token —— B+D 融合：未来科技豪华 + iOS 26 Liquid Glass
-/// 深空黑底 / 冰川蓝强调 / 钛银与柔和白文字；禁止高饱和霓虹与蓝紫渐变。
+/// 设计 Token —— v5 极简黑（对齐参考视频）：
+/// 近黑底、大量留白、白色细线条图标、无卡片盒子、无玻璃拟态、无蓝紫渐变。
+/// 色彩只用白 / 钛银 / 灰阶，状态语义色（在线绿、警告琥珀、失败红）克制使用。
 extension Color {
     init(hex: UInt32, alpha: Double = 1) {
         self.init(
@@ -13,18 +14,16 @@ extension Color {
         )
     }
 
-    static let bg0 = Color(hex: 0x080A0E)       // 深空黑
-    static let bg1 = Color(hex: 0x11151C)       // 石墨黑
-    static let bg2 = Color(hex: 0x171E28)       // 深灰蓝
-    static let glacier = Color(hex: 0x73CFFF)   // 冰川蓝（强调）
-    static let titanium = Color(hex: 0xC8D0DA)  // 钛金银
-    static let softWhite = Color(hex: 0xF5F7FA) // 柔和白
-    static let mint = Color(hex: 0x6FE3B4)      // 在线：高级薄荷绿
-    static let amberSoft = Color(hex: 0xE8B86D) // 警告：柔和琥珀
-    static let redSoft = Color(hex: 0xD96A5F)   // 危险：克制红
-    static let dimText = Color(hex: 0x8A94A3)   // 辅助文字
-    static let tile = Color(hex: 0x141920)      // v2 扁平 tile 底色（不用玻璃模糊做卡片）
-    static let hairline = Color.white.opacity(0.06) // 发丝线
+    static let bg0 = Color(hex: 0x0B0B0D)       // 近黑底
+    static let bg1 = Color(hex: 0x141417)       // sheet / 输入区底
+    static let tile = Color(hex: 0x141417)      // 极少数需要底衬的元素（PIN 输入框等）
+    static let softWhite = Color(hex: 0xF5F5F7) // 主文字 / 主按钮
+    static let titanium = Color(hex: 0xC9C9D1)  // 次级文字 / 图标
+    static let dimText = Color(hex: 0x8E8E96)   // 辅助文字
+    static let mint = Color(hex: 0x3DD68C)      // 在线 / 成功
+    static let amberSoft = Color(hex: 0xE8B86D) // 警告
+    static let redSoft = Color(hex: 0xD96A5F)   // 失败 / 危险
+    static let hairline = Color.white.opacity(0.08) // 发丝线
 }
 
 enum Space {
@@ -33,65 +32,21 @@ enum Space {
     static let m: CGFloat = 16
     static let l: CGFloat = 24
     static let xl: CGFloat = 32
-    static let cardRadius: CGFloat = 24
-    static let smallRadius: CGFloat = 16
-    static let tabBarHeight: CGFloat = 86
+    static let pagePad: CGFloat = 24
 }
 
-/// 全局背景：深空黑 + 顶部极克制的冰川蓝环境光
+/// 全局背景：纯近黑，仅顶部一层极弱的白色环境光（克制）
 struct AppBackground: View {
     var body: some View {
         ZStack {
             Color.bg0
             RadialGradient(
-                colors: [Color.glacier.opacity(0.10), Color.glacier.opacity(0.0)],
-                center: .init(x: 0.5, y: 0.02),
-                startRadius: 20, endRadius: 420
-            )
-            LinearGradient(
-                colors: [Color.clear, Color.bg1.opacity(0.55)],
-                startPoint: .top, endPoint: .bottom
+                colors: [Color.white.opacity(0.045), Color.white.opacity(0.0)],
+                center: .init(x: 0.5, y: 0.0),
+                startRadius: 10, endRadius: 380
             )
         }
         .ignoresSafeArea()
-    }
-}
-
-/// Liquid Glass 卡片：玻璃材质 + 细腻边缘高光
-struct GlassCard<Content: View>: View {
-    var cornerRadius: CGFloat = Space.cardRadius
-    var padding: CGFloat = 18
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .strokeBorder(
-                        LinearGradient(
-                            colors: [.white.opacity(0.20), .white.opacity(0.03), .white.opacity(0.10)],
-                            startPoint: .topLeading, endPoint: .bottomTrailing
-                        ),
-                        lineWidth: 1
-                    )
-            )
-    }
-}
-
-/// v2 扁平卡片：纯色 tile 底 + 大圆角，无模糊、无描边渐变（官方气质的克制做法）
-struct FlatCard<Content: View>: View {
-    var cornerRadius: CGFloat = 20
-    var padding: CGFloat = 18
-    @ViewBuilder var content: Content
-
-    var body: some View {
-        content
-            .padding(padding)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.tile, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 
@@ -103,9 +58,9 @@ struct Entrance: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 16)
+            .offset(y: shown ? 0 : 14)
             .onAppear {
-                withAnimation(.easeOut(duration: 0.55).delay(Double(index) * 0.07)) {
+                withAnimation(.easeOut(duration: 0.5).delay(Double(index) * 0.06)) {
                     shown = true
                 }
             }
@@ -118,12 +73,13 @@ extension View {
     }
 }
 
-/// 按压缩放反馈
+/// 按压反馈：轻微缩放 + 亮度变化（对齐规格「点击按钮轻微缩放、亮度变化」）
 struct PressableButtonStyle: ButtonStyle {
-    var scale: CGFloat = 0.965
+    var scale: CGFloat = 0.96
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .scaleEffect(configuration.isPressed ? scale : 1)
+            .brightness(configuration.isPressed ? 0.18 : 0)
             .animation(.spring(response: 0.28, dampingFraction: 0.75), value: configuration.isPressed)
     }
 }
@@ -137,11 +93,11 @@ struct BreathingDot: View {
         ZStack {
             Circle()
                 .fill((active ? Color.mint : Color.dimText).opacity(pulse ? 0.0 : 0.35))
-                .frame(width: 16, height: 16)
+                .frame(width: 15, height: 15)
                 .scaleEffect(pulse ? 1.5 : 0.7)
             Circle()
                 .fill(active ? Color.mint : Color.dimText)
-                .frame(width: 8, height: 8)
+                .frame(width: 7, height: 7)
         }
         .onAppear {
             guard active else { return }
@@ -152,42 +108,89 @@ struct BreathingDot: View {
     }
 }
 
-/// 状态小标题
-struct CardLabel: View {
-    let text: String
-    var icon: String? = nil
-
-    var body: some View {
-        HStack(spacing: 6) {
-            if let icon {
-                Image(systemName: icon)
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.glacier)
-            }
-            Text(text)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.dimText)
-                .tracking(1.2)
-        }
-    }
-}
-
-/// 只读状态行（控制页 / 我的页共用）
+/// 只读状态行（发丝线分隔的扁平列表用）
 struct StatusRow: View {
     let label: String
     let value: String
     var valueColor: Color = .titanium
 
     var body: some View {
-        HStack {
+        HStack(alignment: .firstTextBaseline) {
             Text(label)
                 .font(.system(size: 15))
                 .foregroundStyle(Color.softWhite)
-            Spacer()
+            Spacer(minLength: 16)
             Text(value)
                 .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(valueColor)
+                .multilineTextAlignment(.trailing)
         }
         .padding(.vertical, 13)
+    }
+}
+
+/// 数字滚动动画文本（续航 / 油量 / 里程等数值变化时滚动，≤0.6s，克制）
+struct RollingNumber: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .contentTransition(.numericText())
+            .animation(.easeOut(duration: 0.6), value: text)
+    }
+}
+
+/// 子页页眉：左返回 chevron + 居中标题（仿视频子页感）
+struct SubPageHeader: View {
+    let title: String
+    let onBack: () -> Void
+
+    var body: some View {
+        ZStack {
+            Text(title)
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+            HStack {
+                Button(action: onBack) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.softWhite)
+                        .frame(width: 40, height: 40, alignment: .leading)
+                }
+                .buttonStyle(PressableButtonStyle())
+                Spacer()
+            }
+        }
+        .padding(.horizontal, Space.pagePad - 4)
+        .padding(.top, 6)
+        .padding(.bottom, 4)
+    }
+}
+
+/// 执行反馈行（A 线 doorPhase 与 B 线 phase 共用呈现）
+struct PhaseFeedbackLine: View {
+    enum Kind { case running, success, failed, note }
+    let kind: Kind
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            switch kind {
+            case .running:
+                ProgressView().tint(Color.titanium)
+            case .success:
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(Color.mint)
+            case .failed:
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Color.redSoft)
+            case .note:
+                EmptyView()
+            }
+            Text(text)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(kind == .success ? Color.mint : kind == .failed ? Color.redSoft : Color.dimText)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
+        .transition(.opacity)
     }
 }

@@ -1,32 +1,34 @@
 import SwiftUI
 
-/// 我的页 v2：扁平 tile 分组卡（车辆信息 + 账号打码 + 关于）+ 退出登录。
+/// 我的页 v5：极简扁平——主人信息 + 车辆/账号/关于发丝线行 + 退出登录。
 struct ProfileView: View {
     @EnvironmentObject private var store: AppStore
     @State private var confirmLogout = false
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
-                HStack {
-                    Text("我的")
-                        .font(.system(size: 29, weight: .bold))
-                        .foregroundStyle(Color.softWhite)
-                    Spacer()
+            VStack(alignment: .leading, spacing: 0) {
+                ownerHead
+                    .entrance(0)
+                section("车辆") {
+                    StatusRow(label: "车型", value: "艾瑞泽 8 高能版 2.0T")
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "车名", value: store.session?.carName ?? "-")
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "车牌", value: store.session?.plate ?? "-")
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "VIN", value: maskedVin)
                 }
-                .entrance(0)
-
-                vehicleCard
-                    .entrance(1)
-
-                groupCard(title: "账号") {
+                .entrance(1)
+                section("账号") {
+                    StatusRow(label: "驾驶员", value: "主人")
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "手机号", value: maskedPhone)
                     Divider().overlay(Color.hairline)
                     StatusRow(label: "登录状态", value: "已登录", valueColor: .mint)
                 }
                 .entrance(2)
-
-                groupCard(title: "关于") {
+                section("关于") {
                     StatusRow(label: "应用", value: "奇瑞车控")
                     Divider().overlay(Color.hairline)
                     StatusRow(label: "版本", value: "1.0")
@@ -43,9 +45,9 @@ struct ProfileView: View {
                         .foregroundStyle(Color.redSoft)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 15)
-                        .background(Color.tile, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
                 .buttonStyle(PressableButtonStyle())
+                .padding(.top, 22)
                 .entrance(4)
                 .confirmationDialog("退出登录？", isPresented: $confirmLogout, titleVisibility: .visible) {
                     Button("退出登录", role: .destructive) { store.logout() }
@@ -54,51 +56,44 @@ struct ProfileView: View {
                     Text("退出后需要重新短信登录。车控 PIN 从未保存在本机。")
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 14)
-            .padding(.bottom, Space.tabBarHeight + 16)
+            .padding(.horizontal, Space.pagePad)
+            .padding(.top, 8)
+            .padding(.bottom, 34)
         }
     }
 
-    private var vehicleCard: some View {
-        FlatCard {
-            HStack(spacing: 16) {
-                Image(systemName: "car.fill")
-                    .font(.system(size: 26))
+    private var ownerHead: some View {
+        HStack(spacing: 14) {
+            ZStack {
+                Circle()
+                    .fill(Color.white.opacity(0.08))
+                    .frame(width: 52, height: 52)
+                Image(systemName: "person.fill")
+                    .font(.system(size: 21, weight: .light))
                     .foregroundStyle(Color.titanium)
-                    .frame(width: 54, height: 54)
-                    .background(Color.bg2, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(store.session?.carName.isEmpty == false ? store.session!.carName : "我的车辆")
-                        .font(.system(size: 19, weight: .bold))
-                        .foregroundStyle(Color.softWhite)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.75)
-                    Text(store.session?.plate ?? "")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Color.titanium)
-                        .tracking(1.5)
-                    Text("VIN \(maskedVin)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.dimText)
-                }
-                Spacer()
             }
+            VStack(alignment: .leading, spacing: 3) {
+                Text("主人")
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                Text(store.session?.carName.isEmpty == false ? store.session!.carName : "艾瑞泽8")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+            }
+            Spacer()
         }
+        .padding(.bottom, 8)
     }
 
-    private func groupCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
             Text(title)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.dimText)
                 .tracking(1.2)
-                .padding(.horizontal, 4)
-            FlatCard(padding: 0) {
-                VStack(spacing: 0) { content() }
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 4)
-            }
+                .padding(.top, 18)
+                .padding(.bottom, 2)
+            content()
         }
     }
 

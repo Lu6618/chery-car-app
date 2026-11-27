@@ -10,9 +10,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Inject THIRD_KEY
+      - name: Inject keys
         env:
           CHERY_THIRD_KEY: ${{ secrets.CHERY_THIRD_KEY }}
+          CHERY_ASC_KEY: ${{ secrets.CHERY_ASC_KEY }}
         run: |
           python3 - <<'PYEOF'
           import os, pathlib
@@ -21,8 +22,13 @@ jobs:
           key = os.environ["CHERY_THIRD_KEY"]
           assert len(key) == 64, "unexpected key length"
           assert "INJECTED_AT_BUILD" in s, "placeholder missing"
-          p.write_text(s.replace("INJECTED_AT_BUILD", key))
-          print("THIRD_KEY injected")
+          s = s.replace("INJECTED_AT_BUILD", key)
+          asc = os.environ["CHERY_ASC_KEY"]
+          assert len(asc) == 32, "unexpected asc key length"
+          assert "INJECTED_ASC_AT_BUILD" in s, "asc placeholder missing"
+          s = s.replace("INJECTED_ASC_AT_BUILD", asc)
+          p.write_text(s)
+          print("keys injected")
           PYEOF
 
       - name: Select Xcode

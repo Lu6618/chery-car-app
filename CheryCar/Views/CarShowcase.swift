@@ -1,0 +1,380 @@
+import SwiftUI
+import SceneKit
+
+/// 车辆展示区（首页中央，约屏幕 38% 高）。
+///
+/// 真实 3D 路线：若 bundle 内存在艾瑞泽 8 模型文件（arrizo8.usdz/.obj/.stl/.scn，
+/// 放 CheryCar/Models/ 或资源根目录），用 SceneKit 呈现——真实光照/材质、
+/// 缓慢自转（交互暂停、3 秒后恢复）、拖动 360°、捏合缩放、双击切换俯视图
+/// （俯视时四角叠加真实胎压标签）。
+///
+/// 现状（本版）：三路公开来源均需账号登录才能下载模型（Sketchfab 401 /
+/// Cults 需登录 / GitHub 无模型文件），模型未取得 → 回退现有羽化银车图占位，
+/// 点图可展开四轮胎压面板（真实数据）。模型文件到位后放入包内即自动启用 3D。
+struct CarShowcase: View {
+    @EnvironmentObject private var store: AppStore
+    @State private var topView = false
+    @State private var showTires = false
+
+    var body: some View {
+        ZStack {
+            if let url = Self.modelURL {
+                SceneCarView(modelURL: url) { top in
+                    topView = top
+                    showTires = top
+                }
+                if topView {
+                    tireCorners
+                }
+            } else {
+                Image("HeroCar")
+                    .resizable()
+                    .scaledToFit()
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        withAnimation(.easeInOut(duration: 0.3)) { showTires.toggle() }
+                    }
+                if showTires {
+                    VStack {
+                        Spacer()
+                        tireGrid
+                            .padding(.horizontal, 8)
+                            .padding(.bottom, 2)
+                    }
+                    .transition(.opacity)
+                }
+            }
+        }
+    }
+
+    // MARK: - 模型探测（bundle 内任意 arrizo8 模型文件）
+
+    static var modelURL: URL? {
+        for ext in ["usdz", "obj", "stl", "scn"] {
+            guard let urls = Bundle.main.urls(forResourcesWithExtension: ext, subdirectory: nil)
+            else { continue }
+            if let hit = urls.first(where: { $0.lastPathComponent.lowercased().contains("arrizo") }) {
+                return hit
+            }
+            if let first = urls.first { return first }
+        }
+        return nil
+    }
+
+    // MARK: - 胎压（真实数据：kPa → bar 两位小数；温度字段存在才显示）
+
+    private func tireText(kpa key: String, tempKeys: [String]) -> String {
+        let raw = store.condStr(key)
+        guard let v = Double(raw) else { return "-" }
+        var s = String(format: "%.2f bar", v / 100.0)
+        for tk in tempKeys {
+            let t = store.condStr(tk)
+            if t != "-" { s += " · \(t)℃"; break }
+        }
+        return s
+    }
+
+    private var lf: String { tireText(kpa: "leftFrontTyrekPa", tempKeys: ["leftFrontTyreTemp", "leftFrontTireTemp", "leftFrontTyreTemperature", "leftFrontTemperature"]) }
+    private var rf: String { tireText(kpa: "rightFrontTyrekPa", tempKeys: ["rightFrontTyreTemp", "rightFrontTireTemp", "rightFrontTyreTemperature", "rightFrontTemperature"]) }
+    private var lr: String { tireText(kpa: "leftRearTyrekPa", tempKeys: ["leftRearTyreTemp", "leftRearTireTemp", "leftRearTyreTemperature", "leftRearTemperature"]) }
+    private var rr: String { tireText(kpa: "rightRearTyrekPa", tempKeys: ["rightRearTyreTemp", "rightRearTireTemp", "rightRearTyreTemperature", "rightRearTemperature"]) }
+
+    private func tireLabel(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+            Text(value)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(Color.black.opacity(0.45), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+
+    /// 俯视图四角标签（车头朝上：左前 / 右前 / 左后 / 右后）
+    private var tireCorners: some View {
+        VStack {
+            HStack {
+                tireLabel("左前", lf)
+                Spacer()
+                tireLabel("右前", rf)
+            }
+            Spacer()
+            HStack {
+                tireLabel("左后", lr)
+                Spacer()
+                tireLabel("右后", rr)
+            }
+        }
+        .padding(6)
+        .transition(.opacity)
+    }
+
+    /// 占位图模式的胎压面板（2×2）
+    private var tireGrid: some View {
+        HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 8) {
+                tireLabel("左前", lf)
+                tireLabel("左后", lr)
+            }
+            Spacer()
+            VStack(alignment: .trailing, spacing: 8) {
+                tireLabel("右前", rf)
+                tireLabel("右后", rr)
+            }
+        }
+    }
+}
+
+// MARK: - SceneKit 视图（仅当模型文件在包内时才会实例化）
+
+private struct SceneCarView: UIViewRepresentable {
+    let modelURL: URL
+    let onTopViewChange: (Bool) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onTopViewChange: onTopViewChange)
+    }
+
+    func makeUIView(context: Context) -> SCNView {
+        let view = SCNView()
+        view.backgroundColor = .clear
+        view.antialiasingMode = .multisampling4X
+        view.allowsCameraControl = true
+        view.autoenablesDefaultLighting = false
+        view.rendersContinuously = true
+
+        let scene = SCNScene()
+        view.scene = scene
+        context.coordinator.attach(view: view)
+
+        // 环境反射（PBR 金属漆面需要）：代码生成的暗色渐变环境图
+        scene.lightingEnvironment.contents = Self.environmentImage()
+        scene.lightingEnvironment.intensity = 0.55
+
+        // 相机（默认前 3/4 视角）
+        let camNode = SCNNode()
+        camNode.camera = SCNCamera()
+        camNode.camera?.zFar = 100
+        camNode.position = SCNVector3(4.6, 1.9, 4.6)
+        camNode.look(at: SCNVector3(0, 0.35, 0))
+        scene.rootNode.addChildNode(camNode)
+        context.coordinator.cameraNode = camNode
+
+        // 灯光：环境 + 主方向光 + 顶部 spot（落影）
+        let ambient = SCNNode()
+        ambient.light = SCNLight()
+        ambient.light?.type = .ambient
+        ambient.light?.intensity = 320
+        scene.rootNode.addChildNode(ambient)
+
+        let key = SCNNode()
+        key.light = SCNLight()
+        key.light?.type = .directional
+        key.light?.intensity = 850
+        key.position = SCNVector3(6, 10, 4)
+        key.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(key)
+
+        let spot = SCNNode()
+        spot.light = SCNLight()
+        spot.light?.type = .spot
+        spot.light?.intensity = 650
+        spot.light?.spotInnerAngle = 28
+        spot.light?.spotOuterAngle = 62
+        spot.light?.castsShadow = true
+        spot.light?.shadowRadius = 6
+        spot.light?.shadowMapSize = CGSize(width: 1024, height: 1024)
+        spot.position = SCNVector3(0, 9, 2.5)
+        spot.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(spot)
+
+        // 地面：径向渐暗圆面承接倒影感 + 车底接触阴影
+        let ground = SCNNode(geometry: SCNPlane(width: 30, height: 30))
+        ground.geometry?.firstMaterial?.diffuse.contents = Self.groundImage()
+        ground.geometry?.firstMaterial?.roughness.contents = 1.0
+        ground.eulerAngles.x = -.pi / 2
+        ground.position.y = -0.01
+        scene.rootNode.addChildNode(ground)
+
+        let blob = SCNNode(geometry: SCNPlane(width: 5.8, height: 2.7))
+        blob.geometry?.firstMaterial?.diffuse.contents = Self.shadowBlobImage()
+        blob.geometry?.firstMaterial?.writesToDepthBuffer = false
+        blob.eulerAngles.x = -.pi / 2
+        blob.position.y = 0.005
+        scene.rootNode.addChildNode(blob)
+
+        // 模型：加载 → 归一化尺寸/中心 → 按件赋材质 → 挂自转
+        if let carScene = try? SCNScene(url: modelURL, options: nil) {
+            let pivot = SCNNode()
+            for child in carScene.rootNode.childNodes {
+                child.removeFromParentNode()
+                pivot.addChildNode(child)
+            }
+            Self.normalize(pivot)
+            Self.applyMaterials(pivot)
+            scene.rootNode.addChildNode(pivot)
+            context.coordinator.startAutoRotate(pivot)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: SCNView, context: Context) {}
+
+    // MARK: 模型处理
+
+    /// 归一化：最长边 → 4.4 单位，x/z 居中，底部贴地
+    private static func normalize(_ node: SCNNode) {
+        let (minB, maxB) = node.boundingBox
+        let size = SCNVector3(maxB.x - minB.x, maxB.y - minB.y, maxB.z - minB.z)
+        let longest = max(size.x, size.z, 0.001)
+        let scale = 4.4 / longest
+        node.scale = SCNVector3(scale, scale, scale)
+        node.position = SCNVector3(-(minB.x + maxB.x) / 2 * scale, -minB.y * scale, -(minB.z + maxB.z) / 2 * scale)
+    }
+
+    /// 按件赋材质：车身钻石银 PBR / 玻璃深色半透 / 轮胎近黑粗糙 / 轮毂亮银金属
+    private static func applyMaterials(_ root: SCNNode) {
+        root.enumerateChildNodes { node, _ in
+            guard let geo = node.geometry else { return }
+            let name = (node.name ?? "").lowercased()
+            for mat in geo.materials {
+                mat.lightingModel = .physicallyBased
+                if name.contains("glass") || name.contains("window") {
+                    mat.diffuse.contents = UIColor(red: 0.05, green: 0.08, blue: 0.10, alpha: 1)
+                    mat.metalness.contents = 0.2
+                    mat.roughness.contents = 0.08
+                    mat.transparency = 0.88
+                } else if name.contains("tire") || name.contains("tyre") {
+                    mat.diffuse.contents = UIColor(white: 0.03, alpha: 1)
+                    mat.metalness.contents = 0.0
+                    mat.roughness.contents = 0.92
+                } else if name.contains("rim") || name.contains("wheel") {
+                    mat.diffuse.contents = UIColor(red: 0.82, green: 0.84, blue: 0.88, alpha: 1)
+                    mat.metalness.contents = 1.0
+                    mat.roughness.contents = 0.25
+                } else {
+                    // 车身：钻石银
+                    mat.diffuse.contents = UIColor(red: 0.85, green: 0.87, blue: 0.90, alpha: 1)
+                    mat.metalness.contents = 0.85
+                    mat.roughness.contents = 0.32
+                }
+            }
+        }
+    }
+
+    // MARK: 程序生成贴图（环境 / 地面 / 接触阴影）
+
+    private static func gradientImage(size: CGSize, stops: [(CGFloat, UIColor)]) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let colors = stops.map { $0.1.cgColor } as CFArray
+            let locations = stops.map { $0.0 }
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: locations) {
+                ctx.cgContext.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0),
+                                                 end: CGPoint(x: 0, y: size.height), options: [])
+            }
+        }
+    }
+
+    private static func environmentImage() -> UIImage {
+        gradientImage(size: CGSize(width: 256, height: 128), stops: [
+            (0.0, UIColor(white: 0.10, alpha: 1)),
+            (0.45, UIColor(red: 0.35, green: 0.42, blue: 0.52, alpha: 1)),
+            (0.55, UIColor(red: 0.55, green: 0.62, blue: 0.72, alpha: 1)),
+            (1.0, UIColor(white: 0.04, alpha: 1)),
+        ])
+    }
+
+    private static func radialImage(size: CGSize, center: UIColor, edge: UIColor) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let colors = [center.cgColor, edge.cgColor] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
+                let c = CGPoint(x: size.width / 2, y: size.height / 2)
+                ctx.cgContext.drawRadialGradient(grad, startCenter: c, startRadius: 0,
+                                                 endCenter: c, endRadius: size.width / 2, options: [])
+            }
+        }
+    }
+
+    private static func groundImage() -> UIImage {
+        radialImage(size: CGSize(width: 512, height: 512),
+                    center: UIColor(red: 0.15, green: 0.15, blue: 0.17, alpha: 1),
+                    edge: UIColor(red: 0.043, green: 0.043, blue: 0.051, alpha: 1))
+    }
+
+    private static func shadowBlobImage() -> UIImage {
+        radialImage(size: CGSize(width: 256, height: 128),
+                    center: UIColor(white: 0, alpha: 0.55),
+                    edge: UIColor(white: 0, alpha: 0))
+    }
+
+    // MARK: Coordinator（自转暂停/恢复 + 双击俯视）
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        let onTopViewChange: (Bool) -> Void
+        weak var cameraNode: SCNNode?
+        private weak var carPivot: SCNNode?
+        private var topView = false
+        private var resumeWork: DispatchWorkItem?
+
+        init(onTopViewChange: @escaping (Bool) -> Void) {
+            self.onTopViewChange = onTopViewChange
+        }
+
+        func attach(view: SCNView) {
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+            pan.delegate = self
+            view.addGestureRecognizer(pan)
+            let dbl = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
+            dbl.numberOfTapsRequired = 2
+            view.addGestureRecognizer(dbl)
+        }
+
+        func gestureRecognizer(_ g: UIGestureRecognizer,
+                               shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+
+        func startAutoRotate(_ pivot: SCNNode) {
+            carPivot = pivot
+            let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, duration: 44)
+            pivot.runAction(SCNAction.repeatForever(spin), forKey: "spin")
+        }
+
+        @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+            switch g.state {
+            case .began:
+                resumeWork?.cancel()
+                carPivot?.removeAction(forKey: "spin")
+            case .ended, .cancelled, .failed:
+                resumeWork?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, let pivot = self.carPivot else { return }
+                    self.startAutoRotate(pivot)
+                }
+                resumeWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+            default:
+                break
+            }
+        }
+
+        @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) {
+            guard let cam = cameraNode else { return }
+            topView.toggle()
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.8
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            if topView {
+                cam.position = SCNVector3(0, 10.5, 0.02)
+            } else {
+                cam.position = SCNVector3(4.6, 1.9, 4.6)
+            }
+            cam.look(at: SCNVector3(0, 0.3, 0))
+            SCNTransaction.commit()
+            onTopViewChange(topView)
+        }
+    }
+}

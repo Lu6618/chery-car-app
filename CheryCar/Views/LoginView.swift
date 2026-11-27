@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// 登录页 v2：纯黑底 + 银色车图（显式宽度容器，底部渐隐）+ 扁平表单 tile + 柔和白主按钮。
-/// 与官方 App 同一账号（手机号 + 短信验证码）。
+/// 登录页 v5：近黑底极简 + 银色车图（显式宽度容器，底部渐隐）+ 白色主按钮（黑字）。
+/// 与官方 App 同一账号（手机号 + 短信验证码），登录链与凭证初始化沿用现有实现。
 struct LoginView: View {
     @EnvironmentObject private var store: AppStore
     @State private var phone = ""
@@ -16,19 +16,19 @@ struct LoginView: View {
             VStack(spacing: 0) {
                 hero
                 titleBlock
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, Space.pagePad)
                     .padding(.top, 24)
-                formTile
-                    .padding(.horizontal, 20)
-                    .padding(.top, 22)
+                formBlock
+                    .padding(.horizontal, Space.pagePad)
+                    .padding(.top, 26)
                 loginButton
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
+                    .padding(.horizontal, Space.pagePad)
+                    .padding(.top, 22)
                 Text("使用奇瑞汽车 App 同一手机号登录 · 登录后自动初始化车控凭证")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.dimText)
                     .multilineTextAlignment(.center)
-                    .padding(.horizontal, 40)
+                    .padding(.horizontal, 44)
                     .padding(.top, 18)
             }
             .padding(.bottom, 30)
@@ -68,52 +68,53 @@ struct LoginView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // MARK: 表单 tile
+    // MARK: 表单（无盒子：发丝线分隔的输入行）
 
-    private var formTile: some View {
-        FlatCard(cornerRadius: 20, padding: 20) {
-            VStack(alignment: .leading, spacing: 18) {
-                field(label: "手机号") {
-                    TextField("请输入手机号", text: $phone)
+    private var formBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            field(label: "手机号") {
+                TextField("请输入手机号", text: $phone)
+                    .keyboardType(.numberPad)
+                    .textContentType(.telephoneNumber)
+                    .font(.system(size: 17))
+                    .foregroundStyle(Color.softWhite)
+            }
+            Divider().overlay(Color.hairline)
+                .padding(.vertical, 8)
+            field(label: "短信验证码") {
+                HStack(spacing: 12) {
+                    TextField("请输入验证码", text: $code)
                         .keyboardType(.numberPad)
-                        .textContentType(.telephoneNumber)
+                        .textContentType(.oneTimeCode)
                         .font(.system(size: 17))
                         .foregroundStyle(Color.softWhite)
-                }
-                Divider().overlay(Color.hairline)
-                field(label: "短信验证码") {
-                    HStack(spacing: 12) {
-                        TextField("请输入验证码", text: $code)
-                            .keyboardType(.numberPad)
-                            .textContentType(.oneTimeCode)
-                            .font(.system(size: 17))
-                            .foregroundStyle(Color.softWhite)
-                        Button {
-                            Task { await sendSms() }
-                        } label: {
-                            Text(countdown > 0 ? "\(countdown)s" : (sending ? "发送中" : "获取验证码"))
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(countdown > 0 || sending ? Color.dimText : Color.glacier)
-                        }
-                        .disabled(countdown > 0 || sending)
-                        .buttonStyle(PressableButtonStyle())
+                    Button {
+                        Task { await sendSms() }
+                    } label: {
+                        Text(countdown > 0 ? "\(countdown)s" : (sending ? "发送中" : "获取验证码"))
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(countdown > 0 || sending ? Color.dimText : Color.softWhite)
                     }
+                    .disabled(countdown > 0 || sending)
+                    .buttonStyle(PressableButtonStyle())
                 }
-                if let smsHint {
-                    Text(smsHint)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.mint)
-                }
-                if let smsError {
-                    Text(smsError)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.redSoft)
-                }
-                if let loginError = store.loginError {
-                    Text(loginError)
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.redSoft)
-                }
+            }
+            Divider().overlay(Color.hairline)
+                .padding(.vertical, 8)
+            if let smsHint {
+                Text(smsHint)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.mint)
+            }
+            if let smsError {
+                Text(smsError)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.redSoft)
+            }
+            if let loginError = store.loginError {
+                Text(loginError)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.redSoft)
             }
         }
     }

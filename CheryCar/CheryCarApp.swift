@@ -3,11 +3,13 @@ import SwiftUI
 @main
 struct CheryCarApp: App {
     @StateObject private var store = AppStore()
+    @StateObject private var bline = BLineStore()
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
+                .environmentObject(bline)
                 .preferredColorScheme(.dark)
         }
     }
@@ -23,7 +25,7 @@ struct RootView: View {
                 LoginView()
                     .transition(.opacity)
             } else {
-                MainTabView()
+                MainShellView()
                     .transition(.opacity)
             }
         }
