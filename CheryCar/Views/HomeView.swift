@@ -187,7 +187,7 @@ struct HomeView: View {
             HStack(spacing: 5) {
                 ForEach(0..<2, id: \.self) { i in
                     Capsule()
-                        .fill(iconPage == i ? Color.softWhite : Color.white.opacity(0.18))
+                        .fill(iconPage == i ? Color.softWhite : Color.black.opacity(0.18))
                         .frame(width: iconPage == i ? 14 : 5, height: 3)
                         .animation(.easeInOut(duration: 0.25), value: iconPage)
                 }

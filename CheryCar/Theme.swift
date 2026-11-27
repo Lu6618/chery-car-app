@@ -14,16 +14,17 @@ extension Color {
         )
     }
 
-    static let bg0 = Color(hex: 0x0B0B0D)       // 近黑底
-    static let bg1 = Color(hex: 0x141417)       // sheet / 输入区底
-    static let tile = Color(hex: 0x141417)      // 极少数需要底衬的元素（PIN 输入框等）
-    static let softWhite = Color(hex: 0xF5F5F7) // 主文字 / 主按钮
-    static let titanium = Color(hex: 0xC9C9D1)  // 次级文字 / 图标
-    static let dimText = Color(hex: 0x8E8E96)   // 辅助文字
-    static let mint = Color(hex: 0x3DD68C)      // 在线 / 成功
-    static let amberSoft = Color(hex: 0xE8B86D) // 警告
-    static let redSoft = Color(hex: 0xD96A5F)   // 失败 / 危险
-    static let hairline = Color.white.opacity(0.08) // 发丝线
+    // v10 浅灰主题：整 app 背景与 3D 模型背景同色（#B3AEA8），一体感；文字转深灰阶。
+    static let bg0 = Color(hex: 0xB3AEA8)       // 浅灰主背景（与模型背景同色）
+    static let bg1 = Color(hex: 0xC2BEB8)       // sheet / 输入区底（略亮）
+    static let tile = Color(hex: 0xAAA59E)      // 极少数需要底衬的元素（PIN 输入框等，略深）
+    static let softWhite = Color(hex: 0x17181A) // 主文字 / 主按钮（深近黑）
+    static let titanium = Color(hex: 0x3F4045)  // 次级文字 / 图标
+    static let dimText = Color(hex: 0x55565A)   // 辅助文字
+    static let mint = Color(hex: 0x1E9E5A)      // 在线 / 成功
+    static let amberSoft = Color(hex: 0xB07E2E) // 警告
+    static let redSoft = Color(hex: 0xC04436)   // 失败 / 危险
+    static let hairline = Color.black.opacity(0.12) // 发丝线
 }
 
 enum Space {
@@ -41,7 +42,7 @@ struct AppBackground: View {
         ZStack {
             Color.bg0
             RadialGradient(
-                colors: [Color.white.opacity(0.045), Color.white.opacity(0.0)],
+                colors: [Color.white.opacity(0.10), Color.white.opacity(0.0)],
                 center: .init(x: 0.5, y: 0.0),
                 startRadius: 10, endRadius: 380
             )

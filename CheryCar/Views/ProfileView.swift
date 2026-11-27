@@ -66,7 +66,7 @@ struct ProfileView: View {
         HStack(spacing: 14) {
             ZStack {
                 Circle()
-                    .fill(Color.white.opacity(0.08))
+                    .fill(Color.black.opacity(0.07))
                     .frame(width: 52, height: 52)
                 Image(systemName: "person.fill")
                     .font(.system(size: 21, weight: .light))

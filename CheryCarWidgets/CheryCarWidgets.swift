@@ -86,7 +86,7 @@ struct WidgetView: View {
                 emptyView
             }
         }
-        .containerBackground(for: .widget) { Color.black }
+        .containerBackground(for: .widget) { Color(red: 0.702, green: 0.682, blue: 0.659) }
     }
 
     private var carName: String {
@@ -98,14 +98,14 @@ struct WidgetView: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("奇瑞车控")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
             Text("打开 App 同步数据")
                 .font(.system(size: 12))
-                .foregroundStyle(Color(white: 0.55))
+                .foregroundStyle(Color(white: 0.32))
             Spacer()
             Image(systemName: "car.fill")
                 .font(.system(size: 20, weight: .light))
-                .foregroundStyle(Color(white: 0.55))
+                .foregroundStyle(Color(white: 0.32))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .widgetURL(URL(string: "cherycar://status"))
@@ -116,18 +116,18 @@ struct WidgetView: View {
         VStack(alignment: .leading, spacing: 5) {
             Text(carName)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
                 .lineLimit(1)
             Text(s.statusText)
                 .font(.system(size: 11))
-                .foregroundStyle(Color(white: 0.6))
+                .foregroundStyle(Color(white: 0.36))
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(s.oilSurplus)
                     .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
                 Text("% 油量")
                     .font(.system(size: 10))
-                    .foregroundStyle(Color(white: 0.6))
+                    .foregroundStyle(Color(white: 0.36))
             }
             Spacer()
             HStack(spacing: 0) {
@@ -144,7 +144,7 @@ struct WidgetView: View {
     private func miniIcon(_ name: String) -> some View {
         Image(systemName: name)
             .font(.system(size: 14, weight: .light))
-            .foregroundStyle(.white)
+            .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
             .frame(maxWidth: .infinity)
     }
 
@@ -159,20 +159,20 @@ struct WidgetView: View {
                         .frame(height: 56)
                     Text(carName)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
                         .lineLimit(1)
                 }
                 .frame(width: 128, alignment: .leading)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(s.fuelRangeText)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
                     Text("空调 \(s.airText) · 总里程 \(s.odometer) km")
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.6))
+                        .foregroundStyle(Color(white: 0.36))
                     Text(s.statusText)
                         .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.6))
+                        .foregroundStyle(Color(white: 0.36))
                 }
                 Spacer()
             }
@@ -197,14 +197,14 @@ struct WidgetView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(carName)
                         .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
                         .lineLimit(1)
                     Text(s.plate)
                         .font(.system(size: 12))
-                        .foregroundStyle(Color(white: 0.6))
+                        .foregroundStyle(Color(white: 0.36))
                     Text(s.statusText)
                         .font(.system(size: 12))
-                        .foregroundStyle(Color(white: 0.6))
+                        .foregroundStyle(Color(white: 0.36))
                 }
                 Spacer()
             }
@@ -231,11 +231,11 @@ struct WidgetView: View {
         HStack {
             Text(label)
                 .font(.system(size: 12))
-                .foregroundStyle(Color(white: 0.6))
+                .foregroundStyle(Color(white: 0.36))
             Spacer()
             Text(value)
                 .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
         }
     }
 
@@ -249,10 +249,10 @@ struct WidgetView: View {
                         Text(item.1)
                             .font(.system(size: 10))
                     }
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 7)
-                    .background(Color.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .background(Color.black.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 }
             }
         }

@@ -83,10 +83,10 @@ struct CarShowcase: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(title)
                 .font(.system(size: 11))
-                .foregroundStyle(Color.dimText)
+                .foregroundStyle(Color.white.opacity(0.65))
             Text(value)
                 .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.softWhite)
+                .foregroundStyle(Color.white)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
@@ -147,6 +147,8 @@ private struct SceneCarView: UIViewRepresentable {
         view.rendersContinuously = true
 
         let scene = SCNScene()
+        // 场景背景与 app 背景同色（#B3AEA8），展示区与页面无缝一体
+        scene.background.contents = UIColor(red: 0.702, green: 0.682, blue: 0.659, alpha: 1)
         view.scene = scene
         context.coordinator.attach(view: view)
 
@@ -158,8 +160,8 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
-        camNode.position = SCNVector3(3.35, 1.4, 3.35)
-        camNode.look(at: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, 1))
+        Coordinator.setCamera(camNode, position: SCNVector3(3.35, 1.4, 3.35),
+                              target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
@@ -346,8 +348,8 @@ private struct SceneCarView: UIViewRepresentable {
     private static func groundImage() -> UIImage {
         // 边缘淡出到全透明：地面与页面底色无缝衔接，不再出现矩形边
         radialImage(size: CGSize(width: 512, height: 512),
-                    center: UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 1),
-                    edge: UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 0))
+                    center: UIColor(red: 0.74, green: 0.72, blue: 0.70, alpha: 1),
+                    edge: UIColor(red: 0.702, green: 0.682, blue: 0.659, alpha: 1))
     }
 
     private static func shadowBlobImage() -> UIImage {
@@ -372,6 +374,32 @@ private struct SceneCarView: UIViewRepresentable {
 
         init(onTopViewChange: @escaping (Bool) -> Void) {
             self.onTopViewChange = onTopViewChange
+        }
+
+        /// 手动设定相机位置与朝向：由 position/target/up 唯一确定旋转矩阵。
+        /// 不用 look(at:)——它对相机节点的 localFront 约定在 v9 把相机转得背对场景（看不到车），
+        /// 且正上方时 up 歧义会把滚转带进正常视角。手动基向量构造无歧义。
+        static func setCamera(_ cam: SCNNode, position: SCNVector3, target: SCNVector3, up: SCNVector3) {
+            func sub(_ a: SCNVector3, _ b: SCNVector3) -> SCNVector3 {
+                SCNVector3(a.x - b.x, a.y - b.y, a.z - b.z)
+            }
+            func cross(_ a: SCNVector3, _ b: SCNVector3) -> SCNVector3 {
+                SCNVector3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+            }
+            func norm(_ a: SCNVector3) -> SCNVector3 {
+                let l = sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+                return SCNVector3(a.x / l, a.y / l, a.z / l)
+            }
+            let z = norm(sub(position, target))   // 相机 +Z：由目标指向相机（视线反方向）
+            let x = norm(cross(up, z))            // 相机 +X（右）
+            let y = cross(z, x)                   // 相机 +Y（屏幕上）
+            var m = SCNMatrix4()
+            m.m11 = x.x; m.m12 = x.y; m.m13 = x.z; m.m14 = 0
+            m.m21 = y.x; m.m22 = y.y; m.m23 = y.z; m.m24 = 0
+            m.m31 = z.x; m.m32 = z.y; m.m33 = z.z; m.m34 = 0
+            m.m41 = 0; m.m42 = 0; m.m43 = 0; m.m44 = 1
+            cam.transform = m
+            cam.position = position
         }
 
         func attach(view: SCNView) {
@@ -443,11 +471,11 @@ private struct SceneCarView: UIViewRepresentable {
                 let target = topViewYawBase + twoPi * ((yaw - topViewYawBase) / twoPi).rounded()
                 yaw = target
                 pivot.eulerAngles = SCNVector3(0, target, 0)
-                cam.position = SCNVector3(0, 6.0, 0.02)
-                cam.look(at: SCNVector3(0, 0.3, 0), up: SCNVector3(0, 0, -1), localFront: SCNVector3(0, 0, 1))
+                Coordinator.setCamera(cam, position: SCNVector3(0, 6.0, 0.02),
+                                      target: SCNVector3(0, 0.3, 0), up: SCNVector3(0, 0, -1))
             } else {
-                cam.position = SCNVector3(3.35, 1.4, 3.35)
-                cam.look(at: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, 1))
+                Coordinator.setCamera(cam, position: SCNVector3(3.35, 1.4, 3.35),
+                                      target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
             }
             SCNTransaction.commit()
             if !topView {
