@@ -339,7 +339,7 @@ private struct SceneCarView: UIViewRepresentable {
 
         func startAutoRotate(_ pivot: SCNNode) {
             carPivot = pivot
-            let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, duration: 44)
+            let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 44)
             pivot.runAction(SCNAction.repeatForever(spin), forKey: "spin")
         }
 
