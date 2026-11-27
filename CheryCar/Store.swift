@@ -1,0 +1,189 @@
+import Foundation
+import CoreLocation
+
+/// 全局状态：调用时机与 Scripting 原型 index.tsx 保持一致
+/// （进 App 自动拉状态、控制成功后自动刷新、PIN 验证后 10 分钟免输）。
+/// PIN 只在内存中短暂存在，验证完成立即丢弃；jtwToken 同样只存内存。
+@MainActor
+final class AppStore: ObservableObject {
+    @Published var session: Session?
+    @Published var condition: [String: Any]?
+    @Published var isLoggingIn = false
+    @Published var isRefreshing = false
+    @Published var loginError: String?
+    @Published var refreshError: String?
+
+    enum DoorPhase: Equatable {
+        case idle
+        case running(String)
+        case success(String)
+        case failed(String)
+    }
+    @Published var doorPhase: DoorPhase = .idle
+    @Published var pinSheetPresented = false
+    @Published var pinError: String?
+    @Published var pinVerifying = false
+    /// PIN 已验证且在有效期内（仅 UI 提示用）
+    @Published var pinVerified = false
+
+    private var jtwToken: String?
+    private var jtwUntil: Date?
+    private var pendingLock: Bool?
+
+    init() {
+        session = CheryAPI.loadSession()
+        if session != nil {
+            Task { await refresh() }
+        }
+    }
+
+    // MARK: - 登录
+
+    func sendSms(phone: String) async -> String? {
+        do {
+            return try await CheryAPI.sendSms(phone: phone)
+        } catch {
+            return (error as? APIError)?.message ?? error.localizedDescription
+        }
+    }
+
+    func login(phone: String, code: String) async {
+        isLoggingIn = true
+        loginError = nil
+        defer { isLoggingIn = false }
+        do {
+            let sess = try await CheryAPI.loginAndBootstrap(phone: phone, code: code)
+            session = sess
+            await refresh()
+        } catch {
+            loginError = (error as? APIError)?.message ?? error.localizedDescription
+        }
+    }
+
+    func logout() {
+        CheryAPI.clearSession()
+        session = nil
+        condition = nil
+        jtwToken = nil
+        jtwUntil = nil
+        pinVerified = false
+        doorPhase = .idle
+    }
+
+    // MARK: - 状态
+
+    func refresh() async {
+        guard let sess = session, !isRefreshing else { return }
+        isRefreshing = true
+        refreshError = nil
+        defer { isRefreshing = false }
+        do {
+            condition = try await CheryAPI.getCondition(sess)
+        } catch {
+            refreshError = (error as? APIError)?.message ?? error.localizedDescription
+        }
+    }
+
+    // MARK: - 车控（上锁 / 解锁）
+
+    private var pinStillValid: Bool {
+        if let until = jtwUntil, Date() < until, jtwToken != nil { return true }
+        pinVerified = false
+        return false
+    }
+
+    /// 点上锁/解锁：PIN 有效期内直接执行，否则先弹 PIN 输入
+    func requestDoor(lock: Bool) {
+        guard session != nil else { return }
+        if case .running = doorPhase { return }
+        if pinStillValid {
+            Task { await executeDoor(lock: lock) }
+        } else {
+            pendingLock = lock
+            pinError = nil
+            pinSheetPresented = true
+        }
+    }
+
+    func cancelPin() {
+        pendingLock = nil
+        pinSheetPresented = false
+        pinError = nil
+    }
+
+    /// 在 PIN sheet 里提交：验证成功后立刻执行挂起的指令；PIN 用完即弃
+    func submitPin(_ pin: String) async {
+        guard let sess = session else { return }
+        guard pin.range(of: #"^\d{4,8}$"#, options: .regularExpression) != nil else {
+            pinError = "PIN 为 4–8 位数字"
+            return
+        }
+        pinVerifying = true
+        pinError = nil
+        defer { pinVerifying = false }
+        do {
+            let key = try await CheryAPI.getPublicKey(sess)
+            let r = try await CheryAPI.pinValid(sess, pin: pin, publicKeyB64: key)
+            jtwToken = r.jtwToken
+            jtwUntil = Date().addingTimeInterval(TimeInterval(r.expiresIn) / 1000 - 30)
+            pinVerified = true
+            pinSheetPresented = false
+            if let lock = pendingLock {
+                pendingLock = nil
+                await executeDoor(lock: lock)
+            }
+        } catch {
+            pinError = (error as? APIError)?.message ?? error.localizedDescription
+        }
+    }
+
+    private func executeDoor(lock: Bool) async {
+        guard let sess = session else { return }
+        let name = lock ? "上锁" : "解锁"
+        doorPhase = .running("\(name)指令已下发，等待车辆执行…")
+        do {
+            let seq = try await CheryAPI.doorCommand(sess, lock: lock)
+            var result = -1
+            for _ in 0..<10 {
+                await CheryAPI.sleep(ms: 2000)
+                result = try await CheryAPI.findResult(sess, seq: seq)
+                if result == 0 { break }
+            }
+            if result == 0 {
+                doorPhase = .success("\(name)成功")
+                await refresh()
+            } else {
+                doorPhase = .failed("执行结果未确认（result=\(result)）")
+            }
+        } catch {
+            doorPhase = .failed((error as? APIError)?.message ?? error.localizedDescription)
+        }
+    }
+
+    // MARK: - 状态字段读取（对应原型 g() / doorText / winText）
+
+    func condStr(_ key: String) -> String {
+        guard let v = condition?[key] else { return "-" }
+        if let s = v as? String { return s.isEmpty ? "-" : s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return "-"
+    }
+
+    func doorText(_ v: String) -> String {
+        v == "0" ? "关闭" : v == "1" ? "打开" : v
+    }
+
+    func winText(_ v: String) -> String {
+        v == "2" ? "关闭" : v == "1" ? "打开" : v
+    }
+
+    var isOnline: Bool { condStr("online") == "1" }
+
+    var coordinate: CLLocationCoordinate2D? {
+        let latS = condStr("lat"), lonS = condStr("lon")
+        guard let lat = Double(latS), let lon = Double(lonS),
+              (-90...90).contains(lat), (-180...180).contains(lon),
+              !(lat == 0 && lon == 0) else { return nil }
+        return CLLocationCoordinate2D(latitude: lat, longitude: lon)
+    }
+}

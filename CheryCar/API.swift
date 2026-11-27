@@ -1,0 +1,305 @@
+import Foundation
+
+/// 奇瑞车控（雄狮智云 Lion Cloud）协议层 —— 与 Scripting 原型 api.ts 逐行对照移植。
+/// 链路：短信登录 → getTspSdkToken 换 sdk_token → cloudrive 状态/控制（SHA-256 签名）
+///       → ASD 领公钥 → RSA PKCS#1 v1.5 加密 PIN → password/valid 换 jtwToken（约 10 分钟）
+/// 接口、参数、字段顺序与原型保持一致，不做任何改动。
+
+struct Session: Codable, Equatable {
+    var phone: String
+    var accessToken: String
+    var refreshToken: String
+    var sdkToken: String
+    var sdkExpire: String
+    var asdId: String
+    var dtspId: String
+    var vin: String
+    var carName: String
+    var plate: String
+}
+
+struct APIError: LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+enum CheryAPI {
+    static let appId = "356309228802482809"
+    private static let uaa = "https://uaa2c.chery.cn"
+    private static let consumer = "https://mobile-consumer-sapp.chery.cn"
+    private static let cloudrive = "https://cloudrivechery.mychery.com"
+    private static let asd = "https://app-lioncloud.mychery.com/asd/v1"
+    private static let sessionAccount = "chery.session.v1"
+
+    // MARK: - 会话持久化（Keychain；PIN 永不落盘）
+
+    static func loadSession() -> Session? {
+        guard let data = Keychain.load(account: sessionAccount),
+              let sess = try? JSONDecoder().decode(Session.self, from: data),
+              !sess.sdkToken.isEmpty else { return nil }
+        return sess
+    }
+
+    static func saveSession(_ sess: Session) {
+        if let data = try? JSONEncoder().encode(sess) {
+            Keychain.save(data, account: sessionAccount)
+        }
+    }
+
+    static func clearSession() {
+        Keychain.delete(account: sessionAccount)
+    }
+
+    // MARK: - HTTP 基础
+
+    private struct HTTPResult {
+        let status: Int
+        let text: String
+        let json: [String: Any]?
+    }
+
+    private static func http(_ url: String, method: String,
+                             headers: [String: String], body: String?) async throws -> HTTPResult {
+        guard let u = URL(string: url) else { throw APIError(message: "URL 无效") }
+        var req = URLRequest(url: u)
+        req.httpMethod = method
+        req.timeoutInterval = 20
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        if let body { req.httpBody = Data(body.utf8) }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let text = String(data: data, encoding: .utf8) ?? ""
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return HTTPResult(status: (resp as? HTTPURLResponse)?.statusCode ?? 0, text: text, json: json)
+    }
+
+    private static func short(_ t: String, _ n: Int = 220) -> String {
+        t.count > n ? String(t.prefix(n)) + "…" : t
+    }
+
+    /// 与 JSON.stringify 同语义的有序 JSON 拼装（字段顺序与原型一致）
+    private static func orderedJSON(_ pairs: [(String, Any)]) -> String {
+        let parts = pairs.map { (k, v) -> String in
+            if let s = v as? String { return "\(escape(k)):\(escape(s))" }
+            if let i = v as? Int { return "\(escape(k)):\(i)" }
+            return "\(escape(k)):null"
+        }
+        return "{" + parts.joined(separator: ",") + "}"
+    }
+
+    private static func escape(_ s: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [s]),
+              let text = String(data: data, encoding: .utf8),
+              text.count >= 2 else { return "\"\"" }
+        return String(text.dropFirst().dropLast())
+    }
+
+    /// JSON 值 → 字符串（NSNumber / String 统一），对应 TS 的 String(x || "")
+    private static func stringify(_ v: Any?) -> String {
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    private static func is200(_ v: Any?) -> Bool {
+        if let n = v as? NSNumber { return n.intValue == 200 }
+        if let s = v as? String { return s == "200" }
+        return false
+    }
+
+    // MARK: - 登录链
+
+    static func sendSms(phone: String) async throws -> String {
+        let r = try await http("\(uaa)/api/v1/common/mobile/sms?client_id=cherygf",
+                               method: "POST",
+                               headers: ["Content-Type": "application/json",
+                                         "accept-language": "zh-CN,zh"],
+                               body: orderedJSON([("mobile", phone), ("template", "login")]))
+        if let json = r.json, is200(json["status"]) { return "验证码已发送" }
+        throw APIError(message: "发短信失败 HTTP \(r.status): \(short(r.text))")
+    }
+
+    static func loginAndBootstrap(phone: String, code: String) async throws -> Session {
+        let r = try await http("\(uaa)/api/v1/uaa/mobile/mobile-code-login",
+                               method: "POST",
+                               headers: ["Content-Type": "application/json",
+                                         "accept-language": "zh-CN,zh"],
+                               body: orderedJSON([("mobile", phone), ("verificationCode", code)]))
+        guard let json = r.json, is200(json["status"]),
+              let data = json["data"] as? [String: Any],
+              !stringify(data["accessToken"]).isEmpty else {
+            throw APIError(message: "登录失败 HTTP \(r.status): \(short(r.text))")
+        }
+        let accessToken = stringify(data["accessToken"])
+        let refreshToken = stringify(data["refreshToken"])
+
+        // 换车控 SDK token（明文通道，与官方 App 请求一致）
+        let t = try await http(
+            "\(consumer)/web/chery/car-service/v2/car-appsdk/getTspSdkToken?access_token=\(accessToken.urlEncoded)",
+            method: "POST",
+            headers: ["Content-Type": "application/json; charset=UTF-8",
+                      "User-Agent": "Dart/3.10 (dart:io)"],
+            body: "{}")
+        guard let tjson = t.json, is200(tjson["status"]),
+              let td = tjson["data"] as? [String: Any],
+              !stringify(td["sdk_token"]).isEmpty else {
+            throw APIError(message: "getTspSdkToken 失败 HTTP \(t.status): \(short(t.text))")
+        }
+
+        // 车辆列表（取 VIN / 车型 / 车牌）
+        var vin = "", carName = "", plate = ""
+        let l = try await http(
+            "\(consumer)/web/chery/car-service/v2/car-manage/list?mergeAuthFlag=1&ntspUrlFlag=1&access_token=\(accessToken.urlEncoded)&terminal=3",
+            method: "GET",
+            headers: ["User-Agent": "Dart/3.10 (dart:io)"],
+            body: nil)
+        if let ljson = l.json, let arr = ljson["data"] as? [[String: Any]], !arr.isEmpty {
+            let v = arr.first(where: { ($0["isDefault"] as? NSNumber)?.intValue == 1 }) ?? arr[0]
+            vin = stringify(v["vin"])
+            carName = stringify(v["standardName"]).isEmpty ? stringify(v["vehicleName"]) : stringify(v["standardName"])
+            plate = stringify(v["licensenum"])
+        }
+
+        let sess = Session(phone: phone,
+                           accessToken: accessToken,
+                           refreshToken: refreshToken,
+                           sdkToken: stringify(td["sdk_token"]),
+                           sdkExpire: stringify(td["sdk_token_expire"]),
+                           asdId: stringify(td["userId"]),
+                           dtspId: stringify(td["dtspUserId"]),
+                           vin: vin, carName: carName, plate: plate)
+        if sess.vin.isEmpty { throw APIError(message: "车辆列表里没拿到 VIN") }
+        if sess.dtspId.isEmpty { throw APIError(message: "getTspSdkToken 没返回 dtspUserId") }
+        saveSession(sess)
+        return sess
+    }
+
+    // MARK: - cloudrive（状态 / 控制）
+
+    private static func signOf(appId: String, data: String, requestId: String, version: String) -> String {
+        let entries = [("appId", appId), ("data", data), ("requestId", requestId), ("version", version)]
+            .sorted { $0.0 < $1.0 }
+        let msg = entries.map { "\($0.0)=\($0.1)&" }.joined() + "secretKey=" + THIRD_KEY
+        return Crypto.sha256Base64Upper(msg)
+    }
+
+    private static func cloudrive(_ sess: Session, path: String,
+                                  dataPairs: [(String, Any)]) async throws -> [String: Any] {
+        let data = orderedJSON(dataPairs)
+        let requestId = Crypto.randomHex(32)
+        let sign = signOf(appId: appId, data: data, requestId: requestId, version: "0100")
+        let env = orderedJSON([("appId", appId), ("data", data), ("requestId", requestId),
+                               ("version", "0100"), ("sign", sign)])
+        let headers: [String: String] = [
+            "Content-Type": "application/json",
+            "userId": sess.dtspId,
+            "timestamp": String(Int(Date().timeIntervalSince1970 * 1000)),
+            "access_token": sess.sdkToken,
+        ]
+        let r = try await http("\(cloudrive)\(path)", method: "POST", headers: headers, body: env)
+        guard let json = r.json else {
+            throw APIError(message: "cloudrive HTTP \(r.status): \(short(r.text))")
+        }
+        guard is200(json["resultCode"]) else {
+            throw APIError(message: "cloudrive 拒绝 resultCode=\(stringify(json["resultCode"])) \(stringify(json["resultMessage"]))")
+        }
+        if let s = json["data"] as? String,
+           let parsed = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] {
+            return parsed
+        }
+        return (json["data"] as? [String: Any]) ?? [:]
+    }
+
+    static func getCondition(_ sess: Session) async throws -> [String: Any] {
+        try await cloudrive(sess,
+                            path: "/cheryAppData/vehicleRealtimeData/getVehicleConditionData",
+                            dataPairs: [("userId", sess.dtspId), ("vin", sess.vin)])
+    }
+
+    static func doorCommand(_ sess: Session, lock: Bool) async throws -> String {
+        let d = try await cloudrive(sess,
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/doorState",
+                                    dataPairs: [("doorState", lock ? "1" : "0"),
+                                                ("userId", sess.dtspId), ("vin", sess.vin)])
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
+        return seq
+    }
+
+    static func findResult(_ sess: Session, seq: String) async throws -> Int {
+        let d = try await cloudrive(sess,
+                                    path: "/cheryAppControl/remoteResult/find",
+                                    dataPairs: [("seq", seq), ("userId", sess.dtspId), ("vin", sess.vin)])
+        if let n = d["result"] as? NSNumber { return n.intValue }
+        return -1
+    }
+
+    // MARK: - ASD（车控密码）
+
+    private static func asdHeaders(_ sess: Session, jtwToken: String?) -> [String: String] {
+        var h: [String: String] = [
+            "Content-Type": "application/json",
+            "Authorization": sess.sdkToken,
+            "userId": sess.asdId,
+            "nonce": Crypto.randomHex(32),
+            "timestamp": String(Int(Date().timeIntervalSince1970 * 1000)),
+            "x-App-Id": "chery",
+        ]
+        if let jtwToken { h["x-Rc-Pwd"] = jtwToken }
+        return h
+    }
+
+    private static func asdPost(_ sess: Session, path: String,
+                                bodyPairs: [(String, Any)], jtwToken: String? = nil) async throws -> Any? {
+        let r = try await http("\(asd)\(path)", method: "POST",
+                               headers: asdHeaders(sess, jtwToken: jtwToken),
+                               body: orderedJSON(bodyPairs))
+        guard let json = r.json else {
+            throw APIError(message: "ASD \(path) HTTP \(r.status): \(short(r.text))")
+        }
+        guard stringify(json["code"]) == "000000" else {
+            throw APIError(message: "ASD \(path) code=\(stringify(json["code"])): \(short(r.text))")
+        }
+        return json["body"]
+    }
+
+    static func getPublicKey(_ sess: Session) async throws -> String {
+        let body = try await asdPost(sess, path: "/password/getPublicKey",
+                                     bodyPairs: [("channelCode", "chery")])
+        let dict = body as? [String: Any]
+        let key = [dict?["publicKey"], dict?["publickey"], dict?["key"]]
+            .compactMap { $0 as? String }.first ?? ""
+        if key.isEmpty {
+            throw APIError(message: "getPublicKey 响应里没找到 publicKey: \(short(String(describing: body ?? ""), 200))")
+        }
+        return key
+    }
+
+    static func pinValid(_ sess: Session, pin: String, publicKeyB64: String) async throws
+        -> (jtwToken: String, expiresIn: Int) {
+        guard let password = Crypto.rsaPkcs1EncryptBase64(publicKeyB64: publicKeyB64, plaintext: pin) else {
+            throw APIError(message: "PIN 加密失败")
+        }
+        let body = try await asdPost(sess, path: "/password/valid",
+                                     bodyPairs: [("platform", 1), ("vin", sess.vin), ("type", 0),
+                                                 ("password", password), ("channelCode", "chery"),
+                                                 ("tid", sess.asdId)])
+        let dict = body as? [String: Any]
+        let token = dict?["jtwToken"] as? String ?? ""
+        if token.isEmpty {
+            throw APIError(message: "password/valid 没返回 jtwToken: \(short(String(describing: body ?? ""), 200))")
+        }
+        let expires = (dict?["expiresIn"] as? NSNumber)?.intValue ?? 600000
+        return (token, expires)
+    }
+
+    static func sleep(ms: Int) async {
+        try? await Task.sleep(nanoseconds: UInt64(ms) * 1_000_000)
+    }
+}
+
+private extension String {
+    /// 对应 TS encodeURIComponent
+    var urlEncoded: String {
+        addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? self
+    }
+}

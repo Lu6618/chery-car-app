@@ -1,0 +1,63 @@
+name: Build iOS
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-26
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Inject THIRD_KEY
+        env:
+          CHERY_THIRD_KEY: ${{ secrets.CHERY_THIRD_KEY }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, pathlib
+          p = pathlib.Path("CheryCar/Secrets.swift")
+          s = p.read_text()
+          key = os.environ["CHERY_THIRD_KEY"]
+          assert len(key) == 64, "unexpected key length"
+          assert "INJECTED_AT_BUILD" in s, "placeholder missing"
+          p.write_text(s.replace("INJECTED_AT_BUILD", key))
+          print("THIRD_KEY injected")
+          PYEOF
+
+      - name: Select Xcode
+        run: |
+          XCODE_APP=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
+          if [ -z "$XCODE_APP" ]; then XCODE_APP=/Applications/Xcode.app; fi
+          echo "Using $XCODE_APP"
+          sudo xcode-select -s "$XCODE_APP"
+          xcodebuild -version
+
+      - name: Build (unsigned, iphoneos)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project CheryCar.xcodeproj \
+            -scheme CheryCar \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build/DD \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            | tail -40
+
+      - name: Package IPA
+        run: |
+          APP_PATH=$(find build/DD/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "App bundle: $APP_PATH"
+          test -n "$APP_PATH"
+          rm -rf Payload
+          mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry CheryCar-unsigned.ipa Payload
+          ls -la CheryCar-unsigned.ipa
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CheryCar-unsigned
+          path: CheryCar-unsigned.ipa
