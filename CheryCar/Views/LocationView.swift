@@ -1,7 +1,7 @@
 import SwiftUI
 import MapKit
 
-/// 位置页：MapKit 打点（状态接口 lat/lon）+ 玻璃信息卡；无数据时优雅空态。
+/// 位置页 v2：MapKit 打点（状态接口 lat/lon）+ 扁平信息卡；无数据时优雅空态。
 struct LocationView: View {
     @EnvironmentObject private var store: AppStore
     @State private var camera: MapCameraPosition = .automatic
@@ -18,9 +18,9 @@ struct LocationView: View {
                 } label: {
                     Image(systemName: "arrow.clockwise")
                         .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.glacier)
+                        .foregroundStyle(Color.titanium)
                         .padding(10)
-                        .glassEffect(.regular, in: Circle())
+                        .background(Color.tile, in: Circle())
                 }
                 .buttonStyle(PressableButtonStyle())
             }
@@ -43,23 +43,24 @@ struct LocationView: View {
         ZStack(alignment: .bottom) {
             Map(position: $camera) {
                 Marker(store.session?.carName ?? "我的车辆", systemImage: "car.fill", coordinate: coord)
-                    .tint(Color.glacier)
+                    .tint(Color.softWhite)
             }
             .mapStyle(.standard(elevation: .realistic))
             .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
             .padding(.horizontal, 14)
 
-            GlassCard(cornerRadius: 20, padding: 16) {
+            FlatCard(cornerRadius: 20, padding: 0) {
                 VStack(spacing: 0) {
                     StatusRow(label: "经纬度",
                               value: String(format: "%.5f, %.5f", coord.latitude, coord.longitude))
-                    Divider().overlay(Color.white.opacity(0.06))
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "车辆状态", value: store.isOnline ? "在线" : "离线",
                               valueColor: store.isOnline ? .mint : .dimText)
-                    Divider().overlay(Color.white.opacity(0.06))
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "数据时间", value: store.condStr("time"))
                 }
-                .padding(.vertical, -8)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 4)
             }
             .padding(.horizontal, 22)
             .padding(.bottom, 14)

@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 控制页：悬浮玻璃控制面板。只有已验证的上锁/解锁是可操作按钮；
-/// 其余均为只读状态展示（不是按钮）。首次操作弹 PIN 输入（内存保存 10 分钟）。
+/// 控制页 v2：上锁/解锁为两个并排扁平大 tile；状态明细为扁平信息行列表。
+/// 只有已验证的上锁/解锁是可操作按钮，其余均为只读状态展示（不是按钮）。
+/// 首次操作弹 PIN 输入（内存保存 10 分钟）。
 struct ControlView: View {
     @EnvironmentObject private var store: AppStore
 
@@ -43,14 +44,12 @@ struct ControlView: View {
         }
     }
 
-    // MARK: 控制面板（上锁 / 解锁）
+    // MARK: 控制面板（上锁 / 解锁并排大 tile）
 
     private var controlPanel: some View {
-        GlassCard(padding: 14) {
-            HStack(spacing: 14) {
-                doorButton(lock: true)
-                doorButton(lock: false)
-            }
+        HStack(spacing: 12) {
+            doorButton(lock: true)
+            doorButton(lock: false)
         }
     }
 
@@ -62,20 +61,20 @@ struct ControlView: View {
         return Button {
             store.requestDoor(lock: lock)
         } label: {
-            VStack(spacing: 10) {
+            VStack(spacing: 9) {
                 Image(systemName: lock ? "lock.fill" : "lock.open.fill")
-                    .font(.system(size: 30, weight: .medium))
-                    .foregroundStyle(lock ? Color.glacier : Color.softWhite)
+                    .font(.system(size: 27, weight: .medium))
+                    .foregroundStyle(Color.softWhite)
                 Text(lock ? "上锁" : "解锁")
-                    .font(.system(size: 17, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
                 Text(lock ? "锁定四门" : "开启四门")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 22)
-            .glassEffect(.regular.interactive(), in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .frame(height: 96)
+            .background(Color.tile, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(running)
@@ -95,7 +94,7 @@ struct ControlView: View {
                 .frame(maxWidth: .infinity, alignment: .center)
         case .running(let msg):
             HStack(spacing: 10) {
-                ProgressView().tint(Color.glacier)
+                ProgressView().tint(Color.titanium)
                 Text(msg)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Color.titanium)
@@ -118,38 +117,44 @@ struct ControlView: View {
         }
     }
 
-    // MARK: 只读状态
+    // MARK: 只读状态明细（扁平信息行；字段与解读沿用 v1 映射）
 
     private var statusPanel: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("当前状态（只读）")
+            Text("车辆状态（只读）")
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Color.dimText)
                 .tracking(1.2)
                 .padding(.horizontal, 4)
-            GlassCard {
+            FlatCard(padding: 0) {
                 VStack(spacing: 0) {
                     StatusRow(label: "车门",
                               value: "左前\(store.doorText(store.condStr("frontLeftDoor"))) · 右前\(store.doorText(store.condStr("frontRightDoor"))) · 左后\(store.doorText(store.condStr("backLeftDoor"))) · 右后\(store.doorText(store.condStr("backRightDoor")))")
-                    Divider().overlay(Color.white.opacity(0.06))
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "车窗",
                               value: "左前\(store.winText(store.condStr("frontLeftWindowState"))) · 右前\(store.winText(store.condStr("frontRightWindowState"))) · 左后\(store.winText(store.condStr("backLeftWindowState"))) · 右后\(store.winText(store.condStr("backRightWindowState")))")
-                    Divider().overlay(Color.white.opacity(0.06))
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "后备箱", value: store.doorText(store.condStr("trunkDoor")))
-                    Divider().overlay(Color.white.opacity(0.06))
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "引擎盖", value: store.doorText(store.condStr("hood")))
-                    Divider().overlay(Color.white.opacity(0.06))
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "发动机",
                               value: store.condStr("engineState") == "0" ? "熄火" : "运行中",
                               valueColor: store.condStr("engineState") == "0" ? .titanium : .mint)
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "天窗", value: store.doorText(store.condStr("sunroofState")))
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "胎压 kPa",
+                              value: "左前\(store.condStr("leftFrontTyrekPa")) · 右前\(store.condStr("rightFrontTyrekPa")) · 左后\(store.condStr("leftRearTyrekPa")) · 右后\(store.condStr("rightRearTyrekPa"))")
                 }
-                .padding(.vertical, -8)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 4)
             }
         }
     }
 }
 
-/// PIN 输入（玻璃 sheet）：4–8 位数字，与协议校验一致；输完即弃，不落盘。
+/// PIN 输入（扁平深色 sheet）：4–8 位数字，与协议校验一致；输完即弃，不落盘。
 struct PinSheet: View {
     @EnvironmentObject private var store: AppStore
     @State private var pin = ""
@@ -160,7 +165,7 @@ struct PinSheet: View {
             VStack(spacing: 6) {
                 Image(systemName: "lock.shield.fill")
                     .font(.system(size: 30))
-                    .foregroundStyle(Color.glacier)
+                    .foregroundStyle(Color.titanium)
                 Text("输入车控 PIN")
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
@@ -177,7 +182,7 @@ struct PinSheet: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Color.softWhite)
                 .padding(.vertical, 14)
-                .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .background(Color.tile, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .focused($focused)
                 .onAppear { focused = true }
 
@@ -194,7 +199,7 @@ struct PinSheet: View {
                     .foregroundStyle(Color.titanium)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(Color.tile, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     .buttonStyle(PressableButtonStyle())
                 Button {
                     Task { await store.submitPin(pin); pin = "" }
@@ -207,7 +212,7 @@ struct PinSheet: View {
                     .foregroundStyle(Color.bg0)
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 14)
-                    .background(Color.glacier, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(Color.softWhite, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 }
                 .buttonStyle(PressableButtonStyle())
                 .disabled(store.pinVerifying || pin.isEmpty)

@@ -23,6 +23,8 @@ extension Color {
     static let amberSoft = Color(hex: 0xE8B86D) // 警告：柔和琥珀
     static let redSoft = Color(hex: 0xD96A5F)   // 危险：克制红
     static let dimText = Color(hex: 0x8A94A3)   // 辅助文字
+    static let tile = Color(hex: 0x141920)      // v2 扁平 tile 底色（不用玻璃模糊做卡片）
+    static let hairline = Color.white.opacity(0.06) // 发丝线
 }
 
 enum Space {
@@ -76,6 +78,20 @@ struct GlassCard<Content: View>: View {
                         lineWidth: 1
                     )
             )
+    }
+}
+
+/// v2 扁平卡片：纯色 tile 底 + 大圆角，无模糊、无描边渐变（官方气质的克制做法）
+struct FlatCard<Content: View>: View {
+    var cornerRadius: CGFloat = 20
+    var padding: CGFloat = 18
+    @ViewBuilder var content: Content
+
+    var body: some View {
+        content
+            .padding(padding)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.tile, in: RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
     }
 }
 

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 我的页：车辆信息卡 + 账号（打码）+ 退出登录 + 关于。分组式高级布局。
+/// 我的页 v2：扁平 tile 分组卡（车辆信息 + 账号打码 + 关于）+ 退出登录。
 struct ProfileView: View {
     @EnvironmentObject private var store: AppStore
     @State private var confirmLogout = false
@@ -21,16 +21,16 @@ struct ProfileView: View {
 
                 groupCard(title: "账号") {
                     StatusRow(label: "手机号", value: maskedPhone)
-                    Divider().overlay(Color.white.opacity(0.06))
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "登录状态", value: "已登录", valueColor: .mint)
                 }
                 .entrance(2)
 
                 groupCard(title: "关于") {
                     StatusRow(label: "应用", value: "奇瑞车控")
-                    Divider().overlay(Color.white.opacity(0.06))
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "版本", value: "1.0")
-                    Divider().overlay(Color.white.opacity(0.06))
+                    Divider().overlay(Color.hairline)
                     StatusRow(label: "服务", value: "雄狮智云 Lion Cloud")
                 }
                 .entrance(3)
@@ -43,7 +43,7 @@ struct ProfileView: View {
                         .foregroundStyle(Color.redSoft)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 15)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+                        .background(Color.tile, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
                 }
                 .buttonStyle(PressableButtonStyle())
                 .entrance(4)
@@ -61,13 +61,13 @@ struct ProfileView: View {
     }
 
     private var vehicleCard: some View {
-        GlassCard {
+        FlatCard {
             HStack(spacing: 16) {
                 Image(systemName: "car.fill")
                     .font(.system(size: 26))
-                    .foregroundStyle(Color.glacier)
+                    .foregroundStyle(Color.titanium)
                     .frame(width: 54, height: 54)
-                    .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .background(Color.bg2, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                 VStack(alignment: .leading, spacing: 5) {
                     Text(store.session?.carName.isEmpty == false ? store.session!.carName : "我的车辆")
                         .font(.system(size: 19, weight: .bold))
@@ -94,9 +94,10 @@ struct ProfileView: View {
                 .foregroundStyle(Color.dimText)
                 .tracking(1.2)
                 .padding(.horizontal, 4)
-            GlassCard {
+            FlatCard(padding: 0) {
                 VStack(spacing: 0) { content() }
-                    .padding(.vertical, -8)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 4)
             }
         }
     }

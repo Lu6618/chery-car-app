@@ -1,37 +1,52 @@
 import SwiftUI
 
-/// 首页（爱车）：车辆主视觉 + 真实状态玻璃卡片网格。所有数据来自 getVehicleConditionData。
+/// 首页 v2（照官方气质参考重排）：纯黑底、扁平 tile、单色为主、冰川蓝只做小点缀。
+/// 顶栏 → 状态行 → 油量行 → 车图（完整展示）→ 快捷操作 → 信息行列表。
+/// 所有数据来自 getVehicleConditionData，不虚构字段。
 struct HomeView: View {
     @EnvironmentObject private var store: AppStore
+    var selectTab: (AppTab) -> Void = { _ in }
     @State private var heroBreathing = false
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 18) {
+            VStack(spacing: 0) {
                 header
                     .entrance(0)
-                hero
-                    .entrance(1)
+                statusLine
+                    .padding(.top, 10)
+                    .entrance(0)
                 if store.condition != nil {
-                    rangeCard
-                        .entrance(2)
-                    grid
+                    fuelRow
+                        .padding(.top, 16)
+                        .entrance(1)
+                }
+                hero
+                    .padding(.top, 8)
+                    .entrance(1)
+                quickActions
+                    .padding(.top, 12)
+                    .entrance(2)
+                phaseFeedback
+                    .padding(.top, 12)
+                if store.condition != nil {
+                    infoList
+                        .padding(.top, 10)
                         .entrance(3)
-                    overviewCard
-                        .entrance(4)
                 } else if store.isRefreshing {
                     ProgressView()
-                        .tint(Color.glacier)
+                        .tint(Color.titanium)
                         .padding(.top, 30)
                 } else {
                     emptyState
-                        .entrance(2)
+                        .padding(.top, 10)
+                        .entrance(3)
                 }
                 if let err = store.refreshError {
                     Text(err)
                         .font(.system(size: 12))
                         .foregroundStyle(Color.redSoft)
-                        .padding(.horizontal, 6)
+                        .padding(.top, 12)
                 }
             }
             .padding(.horizontal, 20)
@@ -41,60 +56,95 @@ struct HomeView: View {
         .refreshable { await store.refresh() }
     }
 
-    // MARK: 顶部栏
+    // MARK: 顶栏
 
     private var header: some View {
-        HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 5) {
+        HStack(alignment: .center) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(store.session?.carName.isEmpty == false ? store.session!.carName : "我的车辆")
-                    .font(.system(size: 29, weight: .bold))
+                    .font(.system(size: 20, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
                 Text(store.session?.plate ?? "")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color.titanium)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.dimText)
                     .tracking(1.5)
             }
             Spacer()
-            HStack(spacing: 7) {
-                BreathingDot(active: store.isOnline)
-                Text(store.condition == nil ? "连接中" : (store.isOnline ? "在线" : "离线"))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(store.isOnline ? Color.mint : Color.dimText)
+            Button {
+                Task { await store.refresh() }
+            } label: {
+                Image(systemName: "arrow.clockwise")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Color.titanium)
+                    .padding(8)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .glassEffect(.regular, in: Capsule())
-            .padding(.top, 6)
+            .buttonStyle(PressableButtonStyle())
         }
     }
 
-    // MARK: 车辆主视觉
+    // MARK: 状态行
+
+    private var statusLine: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(store.condition == nil ? Color.dimText : (store.isOnline ? Color.mint : Color.amberSoft))
+                .frame(width: 7, height: 7)
+            Text(statusLineText)
+                .font(.system(size: 12))
+                .foregroundStyle(Color.dimText)
+            Spacer()
+        }
+    }
+
+    private var statusLineText: String {
+        guard store.condition != nil else { return "正在连接车辆…" }
+        let base = store.isOnline ? "在线" : "离线"
+        let t = store.condStr("time")
+        return t == "-" ? base : "\(base) · 数据时间 \(t)"
+    }
+
+    // MARK: 油量行（细进度条 + 文字）
+
+    private var fuelRow: some View {
+        HStack(spacing: 12) {
+            fuelBar
+            Text("油量 \(store.condStr("oilSurplus"))% · 续航 \(store.condStr("mileageSurplus")) km")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color.titanium)
+                .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var fuelBar: some View {
+        let pct = Double(store.condStr("oilSurplus")) ?? 0
+        return GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.white.opacity(0.08))
+                Capsule()
+                    .fill(Color.glacier)
+                    .frame(width: max(4, geo.size.width * min(max(pct, 0), 100) / 100))
+            }
+        }
+        .frame(height: 4)
+        .animation(.easeInOut(duration: 0.6), value: pct)
+    }
+
+    // MARK: 车图（完整展示，不裁切）
 
     private var hero: some View {
         ZStack {
             Ellipse()
-                .fill(Color.glacier.opacity(0.16))
-                .frame(width: 320, height: 90)
-                .blur(radius: 46)
-                .offset(y: 78)
+                .fill(Color.glacier.opacity(0.06))
+                .frame(width: 300, height: 84)
+                .blur(radius: 42)
+                .offset(y: 52)
             Image("HeroCar")
                 .resizable()
                 .scaledToFit()
-                .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 28, style: .continuous)
-                        .strokeBorder(
-                            LinearGradient(
-                                colors: [.white.opacity(0.18), .white.opacity(0.02)],
-                                startPoint: .top, endPoint: .bottom
-                            ),
-                            lineWidth: 1
-                        )
-                )
-                .shadow(color: .black.opacity(0.5), radius: 26, y: 14)
-                .scaleEffect(heroBreathing ? 1.016 : 1.0)
+                .frame(height: 200)
+                .scaleEffect(heroBreathing ? 1.015 : 1.0)
         }
         .onAppear {
             withAnimation(.easeInOut(duration: 5.5).repeatForever(autoreverses: true)) {
@@ -103,188 +153,151 @@ struct HomeView: View {
         }
     }
 
-    // MARK: 续航 / 油量（宽卡）
+    // MARK: 快捷操作（4 个等宽扁平 tile）
 
-    private var rangeCard: some View {
-        GlassCard {
-            HStack(alignment: .center, spacing: 20) {
-                VStack(alignment: .leading, spacing: 6) {
-                    CardLabel(text: "续航里程", icon: "road.lanes")
-                    HStack(alignment: .lastTextBaseline, spacing: 5) {
-                        Text(store.condStr("mileageSurplus"))
-                            .font(.system(size: 46, weight: .semibold))
-                            .foregroundStyle(Color.softWhite)
-                            .contentTransition(.numericText())
-                        Text("km")
-                            .font(.system(size: 16, weight: .medium))
-                            .foregroundStyle(Color.titanium)
-                    }
-                }
-                Spacer()
-                VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        CardLabel(text: "剩余油量", icon: "fuelpump.fill")
-                        HStack(alignment: .lastTextBaseline, spacing: 3) {
-                            Text(store.condStr("oilSurplus"))
-                                .font(.system(size: 22, weight: .semibold))
-                                .foregroundStyle(Color.softWhite)
-                                .contentTransition(.numericText())
-                            Text("%")
-                                .font(.system(size: 13))
-                                .foregroundStyle(Color.titanium)
-                        }
-                        oilBar
-                    }
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("平均油耗")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.dimText)
-                        Text("\(store.condStr("averageFuel")) L/100km")
-                            .font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(Color.titanium)
-                    }
-                }
-                .frame(width: 128, alignment: .leading)
+    private var doorRunning: Bool {
+        if case .running = store.doorPhase { return true }
+        return false
+    }
+
+    private var quickActions: some View {
+        HStack(spacing: 12) {
+            quickTile(icon: "lock.open.fill", label: "解锁", disabled: doorRunning) {
+                store.requestDoor(lock: false)
+            }
+            quickTile(icon: "lock.fill", label: "上锁", disabled: doorRunning) {
+                store.requestDoor(lock: true)
+            }
+            quickTile(icon: "waveform.path.ecg", label: "车况") {
+                selectTab(.control)
+            }
+            quickTile(icon: "location.fill", label: "位置") {
+                selectTab(.location)
+            }
+        }
+        .sensoryFeedback(.impact(weight: .medium), trigger: doorRunning)
+    }
+
+    private func quickTile(icon: String, label: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(Color.softWhite)
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.titanium)
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 76)
+            .background(Color.tile, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1)
+    }
+
+    // MARK: 执行反馈（与控制页同一套 doorPhase 语义）
+
+    @ViewBuilder
+    private var phaseFeedback: some View {
+        switch store.doorPhase {
+        case .idle:
+            EmptyView()
+        case .running(let msg):
+            HStack(spacing: 8) {
+                ProgressView().tint(Color.titanium)
+                Text(msg)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.titanium)
+            }
+            .frame(maxWidth: .infinity, alignment: .center)
+        case .success(let msg):
+            Label(msg, systemImage: "checkmark.circle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.mint)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .transition(.scale.combined(with: .opacity))
+        case .failed(let msg):
+            Label(msg, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color.redSoft)
+                .frame(maxWidth: .infinity, alignment: .center)
+        }
+    }
+
+    // MARK: 信息行列表（扁平，发丝线分隔）
+
+    private var infoList: some View {
+        VStack(spacing: 0) {
+            infoRow(icon: "fan.fill", title: "空调", subtitle: airStateText)
+            Divider().overlay(Color.hairline)
+            infoRow(icon: "location.fill", title: "地点", subtitle: locationSubtitle) {
+                selectTab(.location)
+            }
+            Divider().overlay(Color.hairline)
+            infoRow(icon: "lock.shield.fill", title: "安全性", subtitle: "车控密码保护 · 操作需验证")
+            Divider().overlay(Color.hairline)
+            infoRow(icon: "car.fill", title: "车辆", subtitle: vehicleSubtitle) {
+                selectTab(.profile)
             }
         }
     }
 
-    private var oilBar: some View {
-        let pct = Double(store.condStr("oilSurplus")) ?? 0
-        return GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.10))
-                Capsule()
-                    .fill(Color.glacier)
-                    .frame(width: max(4, geo.size.width * min(max(pct, 0), 100) / 100))
+    @ViewBuilder
+    private func infoRow(icon: String, title: String, subtitle: String, action: (() -> Void)? = nil) -> some View {
+        if let action {
+            Button(action: action) {
+                infoRowContent(icon: icon, title: title, subtitle: subtitle, chevron: true)
             }
+            .buttonStyle(PressableButtonStyle())
+        } else {
+            infoRowContent(icon: icon, title: title, subtitle: subtitle, chevron: false)
         }
-        .frame(height: 5)
-        .animation(.easeInOut(duration: 0.6), value: pct)
     }
 
-    // MARK: 状态网格
-
-    private var grid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
-            statCard(label: "总里程") {
-                HStack(alignment: .lastTextBaseline, spacing: 4) {
-                    Text(store.condStr("odometer"))
-                        .font(.system(size: 24, weight: .semibold))
-                        .foregroundStyle(Color.softWhite)
-                        .contentTransition(.numericText())
-                    Text("km")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.titanium)
-                }
-            }
-            statCard(label: "胎压 kPa") {
-                Grid(alignment: .leading, horizontalSpacing: 14, verticalSpacing: 5) {
-                    GridRow {
-                        tyre("左前", "leftFrontTyrekPa")
-                        tyre("右前", "rightFrontTyrekPa")
-                    }
-                    GridRow {
-                        tyre("左后", "leftRearTyrekPa")
-                        tyre("右后", "rightRearTyrekPa")
-                    }
-                }
-            }
-            quadCard(label: "车门", pairs: [
-                ("左前", store.doorText(store.condStr("frontLeftDoor"))),
-                ("右前", store.doorText(store.condStr("frontRightDoor"))),
-                ("左后", store.doorText(store.condStr("backLeftDoor"))),
-                ("右后", store.doorText(store.condStr("backRightDoor"))),
-            ])
-            quadCard(label: "车窗", pairs: [
-                ("左前", store.winText(store.condStr("frontLeftWindowState"))),
-                ("右前", store.winText(store.condStr("frontRightWindowState"))),
-                ("左后", store.winText(store.condStr("backLeftWindowState"))),
-                ("右后", store.winText(store.condStr("backRightWindowState"))),
-            ])
-            statCard(label: "后备箱 · 引擎盖") {
-                VStack(alignment: .leading, spacing: 6) {
-                    stateLine("后备箱", store.doorText(store.condStr("trunkDoor")))
-                    stateLine("引擎盖", store.doorText(store.condStr("hood")))
-                }
-            }
-            statCard(label: "发动机") {
-                Text(store.condStr("engineState") == "0" ? "熄火" : "运行中")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(store.condStr("engineState") == "0" ? Color.titanium : Color.mint)
-                Text(store.condStr("engineState") == "0" ? "车辆静止待命" : "发动机已启动")
+    private func infoRowContent(icon: String, title: String, subtitle: String, chevron: Bool) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color.titanium)
+                .frame(width: 24, alignment: .center)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Text(subtitle)
                     .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                    .lineLimit(1)
+            }
+            Spacer()
+            if chevron {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 12, weight: .semibold))
                     .foregroundStyle(Color.dimText)
             }
         }
+        .padding(.vertical, 13)
+        .contentShape(Rectangle())
     }
 
-    private func statCard<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
-        GlassCard(cornerRadius: Space.smallRadius + 4, padding: 15) {
-            VStack(alignment: .leading, spacing: 9) {
-                CardLabel(text: label)
-                content()
-            }
-        }
+    private var airStateText: String {
+        let v = store.condStr("airState")
+        if v == "-" { return "—" }
+        return v == "0" ? "已关闭" : "运行中"
     }
 
-    private func quadCard(label: String, pairs: [(String, String)]) -> some View {
-        statCard(label: label) {
-            Grid(alignment: .leading, horizontalSpacing: 12, verticalSpacing: 5) {
-                GridRow {
-                    stateLine(pairs[0].0, pairs[0].1)
-                    stateLine(pairs[1].0, pairs[1].1)
-                }
-                GridRow {
-                    stateLine(pairs[2].0, pairs[2].1)
-                    stateLine(pairs[3].0, pairs[3].1)
-                }
-            }
-        }
+    private var locationSubtitle: String {
+        guard let c = store.coordinate else { return "查看地图" }
+        return String(format: "%.4f, %.4f", c.latitude, c.longitude)
     }
 
-    private func stateLine(_ label: String, _ value: String) -> some View {
-        HStack(spacing: 5) {
-            Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(Color.dimText)
-            Text(value)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(value == "关闭" ? Color.titanium : Color.amberSoft)
-        }
-    }
-
-    private func tyre(_ label: String, _ key: String) -> some View {
-        HStack(spacing: 5) {
-            Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(Color.dimText)
-            Text(store.condStr(key))
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.softWhite)
-                .contentTransition(.numericText())
-        }
-    }
-
-    // MARK: 概览（宽卡）
-
-    private var overviewCard: some View {
-        GlassCard {
-            VStack(spacing: 0) {
-                StatusRow(label: "车辆状态", value: store.isOnline ? "在线" : "离线",
-                          valueColor: store.isOnline ? .mint : .dimText)
-                Divider().overlay(Color.white.opacity(0.06))
-                StatusRow(label: "当前位置", value: coordText)
-                Divider().overlay(Color.white.opacity(0.06))
-                StatusRow(label: "数据时间", value: store.condStr("time"))
-            }
-            .padding(.vertical, -6)
-        }
-    }
-
-    private var coordText: String {
-        guard let c = store.coordinate else { return "-" }
-        return String(format: "%.5f, %.5f", c.latitude, c.longitude)
+    private var vehicleSubtitle: String {
+        let odo = store.condStr("odometer")
+        let plate = store.session?.plate ?? ""
+        if odo != "-" { return "总里程 \(odo) km · \(plate)" }
+        return plate.isEmpty ? "—" : plate
     }
 
     private var emptyState: some View {
