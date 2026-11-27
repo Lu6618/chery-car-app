@@ -159,7 +159,7 @@ private struct SceneCarView: UIViewRepresentable {
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
         camNode.position = SCNVector3(3.35, 1.4, 3.35)
-        camNode.look(at: SCNVector3(0, 0.40, 0))
+        camNode.look(at: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, 1))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
@@ -396,7 +396,7 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.runAction(SCNAction.repeatForever(spin), forKey: "spin")
         }
 
-        /// 拖动旋转：只允许与自转同轴的横向旋转（yaw），慢速（约 0.22°/pt），从构造上杜绝翻出车底。
+        /// 拖动旋转：只允许与自转同轴的横向旋转（yaw），约 0.32°/pt，从构造上杜绝翻出车底。
         /// 拖动时暂停自转，松手 3 秒后恢复。
         @objc private func handlePan(_ g: UIPanGestureRecognizer) {
             guard !topView, let pivot = carPivot, let view = g.view else { return }
@@ -420,7 +420,7 @@ private struct SceneCarView: UIViewRepresentable {
             guard g.state == .changed else { return }
             let t = g.translation(in: view)
             g.setTranslation(.zero, in: view)
-            yaw += Float(t.x) * 0.0038
+            yaw += Float(t.x) * 0.0055
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
         }
 
@@ -432,20 +432,22 @@ private struct SceneCarView: UIViewRepresentable {
             topView.toggle()
             resumeWork?.cancel()
             pivot.removeAction(forKey: "spin")
+            // 先同步真实角度：自转一直在改 pivot，本地 yaw 变量会过期，必须以节点当前值为准
+            yaw = pivot.eulerAngles.y
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0.8
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             if topView {
-                // yaw 就近对齐到车头朝上
+                // yaw 就近对齐到车头朝上；相机朝向用显式 up 锁定，杜绝俯视正上方 lookAt 的滚转歧义
                 let twoPi: Float = .pi * 2
                 let target = topViewYawBase + twoPi * ((yaw - topViewYawBase) / twoPi).rounded()
                 yaw = target
                 pivot.eulerAngles = SCNVector3(0, target, 0)
-                cam.position = SCNVector3(0, 7.0, 0.02)
-                cam.look(at: SCNVector3(0, 0.3, 0))
+                cam.position = SCNVector3(0, 6.0, 0.02)
+                cam.look(at: SCNVector3(0, 0.3, 0), up: SCNVector3(0, 0, -1), localFront: SCNVector3(0, 0, 1))
             } else {
                 cam.position = SCNVector3(3.35, 1.4, 3.35)
-                cam.look(at: SCNVector3(0, 0.40, 0))
+                cam.look(at: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0), localFront: SCNVector3(0, 0, 1))
             }
             SCNTransaction.commit()
             if !topView {
