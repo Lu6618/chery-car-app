@@ -15,40 +15,38 @@ struct HomeView: View {
     @StateObject private var locator = OneShotLocation()
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                header
-                    .entrance(0)
-                statusStrip
-                    .padding(.top, 22)
-                    .entrance(0)
-                CarShowcase()
-                    .frame(height: 308)
-                    .padding(.top, 10)
-                    .entrance(1)
-                iconPages
-                    .padding(.top, 6)
-                    .entrance(2)
-                feedback
-                    .padding(.top, 10)
-                infoList
+        // 首页固定一屏、不滚动：拖动 3D 模型不会再带着页面上下滑动（刷新走顶栏按钮）
+        VStack(spacing: 0) {
+            header
+                .entrance(0)
+            statusStrip
+                .padding(.top, 22)
+                .entrance(0)
+            CarShowcase()
+                .frame(height: 308)
+                .padding(.top, 10)
+                .padding(.horizontal, -Space.pagePad)
+                .entrance(1)
+            iconPages
+                .padding(.top, 6)
+                .entrance(2)
+            feedback
+                .padding(.top, 10)
+            infoList
+                .padding(.top, 12)
+                .entrance(3)
+            if let err = store.refreshError {
+                Text(err)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.redSoft)
                     .padding(.top, 12)
-                    .entrance(3)
-                if let err = store.refreshError {
-                    Text(err)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.redSoft)
-                        .padding(.top, 12)
-                }
             }
-            .padding(.horizontal, Space.pagePad)
-            .padding(.top, 10)
-            .padding(.bottom, 34)
+            Spacer(minLength: 0)
         }
-        .refreshable {
-            await store.refresh()
-            await bline.refreshRt(store)
-        }
+        .padding(.horizontal, Space.pagePad)
+        .padding(.top, 10)
+        .padding(.bottom, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .task(id: coordKey) {
             await updatePlaceInfo()
         }
