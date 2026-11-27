@@ -152,14 +152,14 @@ private struct SceneCarView: UIViewRepresentable {
 
         // 环境反射（PBR 金属漆面需要）：代码生成的暗色渐变环境图
         scene.lightingEnvironment.contents = Self.environmentImage()
-        scene.lightingEnvironment.intensity = 0.55
+        scene.lightingEnvironment.intensity = 0.38
 
         // 相机（默认前 3/4 视角）
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
-        camNode.position = SCNVector3(4.6, 1.9, 4.6)
-        camNode.look(at: SCNVector3(0, 0.35, 0))
+        camNode.position = SCNVector3(4.05, 1.6, 4.05)
+        camNode.look(at: SCNVector3(0, 0.38, 0))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
@@ -167,13 +167,13 @@ private struct SceneCarView: UIViewRepresentable {
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.intensity = 320
+        ambient.light?.intensity = 100
         scene.rootNode.addChildNode(ambient)
 
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
-        key.light?.intensity = 850
+        key.light?.intensity = 600
         key.position = SCNVector3(6, 10, 4)
         key.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(key)
@@ -181,7 +181,7 @@ private struct SceneCarView: UIViewRepresentable {
         let spot = SCNNode()
         spot.light = SCNLight()
         spot.light?.type = .spot
-        spot.light?.intensity = 650
+        spot.light?.intensity = 400
         spot.light?.spotInnerAngle = 28
         spot.light?.spotOuterAngle = 62
         spot.light?.castsShadow = true
@@ -191,10 +191,11 @@ private struct SceneCarView: UIViewRepresentable {
         spot.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(spot)
 
-        // 地面：径向渐暗圆面承接倒影感 + 车底接触阴影
+        // 地面：径向渐暗圆面，边缘淡出到全透明（与任意底色无缝衔接，不受灯光影响）
         let ground = SCNNode(geometry: SCNPlane(width: 30, height: 30))
         ground.geometry?.firstMaterial?.diffuse.contents = Self.groundImage()
-        ground.geometry?.firstMaterial?.roughness.contents = 1.0
+        ground.geometry?.firstMaterial?.lightingModel = .constant
+        ground.geometry?.firstMaterial?.isDoubleSided = false
         ground.eulerAngles.x = -.pi / 2
         ground.position.y = -0.01
         scene.rootNode.addChildNode(ground)
@@ -235,32 +236,71 @@ private struct SceneCarView: UIViewRepresentable {
         node.position = SCNVector3(-(minB.x + maxB.x) / 2 * scale, -minB.y * scale, -(minB.z + maxB.z) / 2 * scale)
     }
 
-    /// 按件赋材质：车身钻石银 PBR / 玻璃深色半透 / 轮胎近黑粗糙 / 轮毂亮银金属
+    /// 材质是否带贴图（USD 导入后 diffuse.contents 为图片而非颜色）
+    private static func hasTexture(_ mat: SCNMaterial) -> Bool {
+        guard let c = mat.diffuse.contents else { return false }
+        return !(c is UIColor)
+    }
+
+    /// 按件赋材质：分类键 = 节点名 + 材质名（USDZ 的部件名在材质上，如 CarPaint / D_glass / tire / Rim）。
+    /// 带贴图的材质不覆盖 diffuse（贴图里有灯组、徽标、轮胎纹理），车漆改用 multiply 染色保留细节。
     private static func applyMaterials(_ root: SCNNode) {
+        let silver = UIColor(red: 0.70, green: 0.73, blue: 0.77, alpha: 1)
         root.enumerateChildNodes { node, _ in
             guard let geo = node.geometry else { return }
-            let name = (node.name ?? "").lowercased()
+            let nodeName = (node.name ?? "").lowercased()
             for mat in geo.materials {
                 mat.lightingModel = .physicallyBased
-                if name.contains("glass") || name.contains("window") {
-                    mat.diffuse.contents = UIColor(red: 0.05, green: 0.08, blue: 0.10, alpha: 1)
-                    mat.metalness.contents = 0.2
-                    mat.roughness.contents = 0.08
-                    mat.transparency = 0.88
-                } else if name.contains("tire") || name.contains("tyre") {
-                    mat.diffuse.contents = UIColor(white: 0.03, alpha: 1)
+                let key = nodeName + "|" + (mat.name ?? "").lowercased()
+                if key.contains("glass") || key.contains("window") {
+                    // 深色玻璃：近黑、低粗糙、轻微透光
+                    mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
+                    mat.metalness.contents = 0.15
+                    mat.roughness.contents = 0.06
+                    mat.transparency = 0.25
+                } else if key.contains("tire") || key.contains("tyre") {
+                    if !hasTexture(mat) {
+                        mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
+                    }
                     mat.metalness.contents = 0.0
-                    mat.roughness.contents = 0.92
-                } else if name.contains("rim") || name.contains("wheel") {
-                    mat.diffuse.contents = UIColor(red: 0.82, green: 0.84, blue: 0.88, alpha: 1)
+                    mat.roughness.contents = 0.95
+                    mat.transparency = 1.0
+                } else if key.contains("rim") || key.contains("wheel") || key.contains("hub") {
+                    mat.diffuse.contents = UIColor(red: 0.80, green: 0.82, blue: 0.86, alpha: 1)
                     mat.metalness.contents = 1.0
-                    mat.roughness.contents = 0.25
-                } else {
-                    // 车身：钻石银
-                    mat.diffuse.contents = UIColor(red: 0.85, green: 0.87, blue: 0.90, alpha: 1)
+                    mat.roughness.contents = 0.30
+                    mat.transparency = 1.0
+                } else if key.contains("plastic") || key.contains("trim") || key.contains("black") {
+                    if !hasTexture(mat) {
+                        mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
+                    }
+                    mat.metalness.contents = 0.1
+                    mat.roughness.contents = 0.55
+                    mat.transparency = 1.0
+                } else if key.contains("seat") || key.contains("interior") {
+                    if !hasTexture(mat) {
+                        mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+                    }
+                    mat.metalness.contents = 0.0
+                    mat.roughness.contents = 0.9
+                    mat.transparency = 1.0
+                } else if key.contains("light") || key.contains("lamp") || key.contains("led") {
+                    // 灯组：原样保留贴图与颜色
+                    mat.metalness.contents = 0.1
+                    mat.roughness.contents = 0.4
+                    mat.transparency = 1.0
+                } else if key.contains("paint") || key.contains("body") || key.contains("door") || key.contains("car") || key.contains("texture") {
+                    // 车漆（钻石银）：有贴图用 multiply 染色保细节，无贴图直接给银色
+                    if hasTexture(mat) {
+                        mat.multiply.contents = silver
+                    } else {
+                        mat.diffuse.contents = silver
+                    }
                     mat.metalness.contents = 0.85
-                    mat.roughness.contents = 0.32
+                    mat.roughness.contents = 0.36
+                    mat.transparency = 1.0
                 }
+                // 未知材质：保留 USD 原样（diffuse/金属度/粗糙度都不动）
             }
         }
     }
@@ -280,11 +320,13 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     private static func environmentImage() -> UIImage {
+        // 暗底 + 一条窄亮带：给车顶/引擎盖拉出影棚式高光，避免整车泛白
         gradientImage(size: CGSize(width: 256, height: 128), stops: [
-            (0.0, UIColor(white: 0.10, alpha: 1)),
-            (0.45, UIColor(red: 0.35, green: 0.42, blue: 0.52, alpha: 1)),
-            (0.55, UIColor(red: 0.55, green: 0.62, blue: 0.72, alpha: 1)),
-            (1.0, UIColor(white: 0.04, alpha: 1)),
+            (0.0, UIColor(white: 0.05, alpha: 1)),
+            (0.40, UIColor(red: 0.13, green: 0.16, blue: 0.20, alpha: 1)),
+            (0.50, UIColor(red: 0.80, green: 0.85, blue: 0.92, alpha: 1)),
+            (0.58, UIColor(red: 0.10, green: 0.11, blue: 0.13, alpha: 1)),
+            (1.0, UIColor(white: 0.02, alpha: 1)),
         ])
     }
 
@@ -301,9 +343,10 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     private static func groundImage() -> UIImage {
+        // 边缘淡出到全透明：地面与页面底色无缝衔接，不再出现矩形边
         radialImage(size: CGSize(width: 512, height: 512),
-                    center: UIColor(red: 0.15, green: 0.15, blue: 0.17, alpha: 1),
-                    edge: UIColor(red: 0.043, green: 0.043, blue: 0.051, alpha: 1))
+                    center: UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 1),
+                    edge: UIColor(red: 0.16, green: 0.16, blue: 0.18, alpha: 0))
     }
 
     private static func shadowBlobImage() -> UIImage {
@@ -370,9 +413,9 @@ private struct SceneCarView: UIViewRepresentable {
             if topView {
                 cam.position = SCNVector3(0, 10.5, 0.02)
             } else {
-                cam.position = SCNVector3(4.6, 1.9, 4.6)
+                cam.position = SCNVector3(4.05, 1.6, 4.05)
             }
-            cam.look(at: SCNVector3(0, 0.3, 0))
+            cam.look(at: SCNVector3(0, 0.35, 0))
             SCNTransaction.commit()
             onTopViewChange(topView)
         }
