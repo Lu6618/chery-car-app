@@ -218,6 +218,7 @@ private struct SceneCarView: UIViewRepresentable {
             Self.applyMaterials(pivot)
             scene.rootNode.addChildNode(pivot)
             context.coordinator.setCarPivot(pivot)
+            context.coordinator.startAutoRotate(pivot)
         }
         return view
     }
@@ -355,7 +356,7 @@ private struct SceneCarView: UIViewRepresentable {
                     edge: UIColor(white: 0, alpha: 0))
     }
 
-    // MARK: Coordinator（手动拖动旋转 + 捏合缩放 + 双击俯视）
+    // MARK: Coordinator（横向自转 + 手动拖动旋转 + 捏合缩放 + 双击俯视）
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let onTopViewChange: (Bool) -> Void
@@ -364,6 +365,7 @@ private struct SceneCarView: UIViewRepresentable {
         private var topView = false
         private var yaw: Float = 0
         private var pitch: Float = 0
+        private var resumeWork: DispatchWorkItem?
 
         init(onTopViewChange: @escaping (Bool) -> Void) {
             self.onTopViewChange = onTopViewChange
@@ -388,9 +390,34 @@ private struct SceneCarView: UIViewRepresentable {
             carPivot = pivot
         }
 
-        /// 拖动旋转：慢速（约 0.22°/pt）；俯仰限位——向上最多看车顶，向下只许轻微，杜绝看到车底
+        /// 横向 360° 自动旋转（慢速，40 秒一圈，只转 yaw，永远看不到车底）
+        func startAutoRotate(_ pivot: SCNNode) {
+            let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 40)
+            pivot.runAction(SCNAction.repeatForever(spin), forKey: "spin")
+        }
+
+        /// 拖动旋转：慢速（约 0.22°/pt）；俯仰限位——向上最多看车顶，向下只许轻微，杜绝看到车底。
+        /// 拖动时暂停自转，松手 3 秒后恢复。
         @objc private func handlePan(_ g: UIPanGestureRecognizer) {
             guard !topView, let pivot = carPivot, let view = g.view else { return }
+            switch g.state {
+            case .began:
+                resumeWork?.cancel()
+                pivot.removeAction(forKey: "spin")
+                yaw = pivot.eulerAngles.y
+                pitch = min(max(pivot.eulerAngles.x, -1.25), 0.15)
+            case .ended, .cancelled, .failed:
+                resumeWork?.cancel()
+                let work = DispatchWorkItem { [weak self] in
+                    guard let self, let pivot = self.carPivot else { return }
+                    self.startAutoRotate(pivot)
+                }
+                resumeWork = work
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+            default:
+                break
+            }
+            guard g.state == .changed else { return }
             let t = g.translation(in: view)
             g.setTranslation(.zero, in: view)
             yaw += Float(t.x) * 0.0038
