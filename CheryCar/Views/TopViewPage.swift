@@ -6,9 +6,11 @@ import SwiftUI
 struct TopViewPage: View {
     @EnvironmentObject private var store: AppStore
     @EnvironmentObject private var bline: BLineStore
+    let go: (ShellPage) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
+            header
             CarShowcase(fixedTopView: true)
                 .frame(height: 420)
                 .padding(.horizontal, -Space.pagePad)
@@ -23,6 +25,61 @@ struct TopViewPage: View {
         .padding(.horizontal, Space.pagePad)
         .padding(.top, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    // MARK: 页眉（仿参考图左上角：只留车型号 / 车牌号 / 油量，极简）
+
+    private var header: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Button { go(.home) } label: {
+                Image(systemName: "chevron.left")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.titanium)
+                    .frame(width: 24, height: 24)
+            }
+            .buttonStyle(PressableButtonStyle())
+            VStack(alignment: .leading, spacing: 3) {
+                Text(modelName)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                    .lineLimit(1)
+                if let plate = store.session?.plate, !plate.isEmpty {
+                    Text(plate)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                }
+                HStack(spacing: 6) {
+                    ZStack(alignment: .leading) {
+                        Capsule()
+                            .fill(Color.black.opacity(0.15))
+                            .frame(width: 56, height: 4)
+                        Capsule()
+                            .fill(Color.softWhite)
+                            .frame(width: 56 * fuelFraction, height: 4)
+                    }
+                    Text("\(store.condStr("oilSurplus"))%")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                    Text("油量")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                }
+                .padding(.top, 2)
+            }
+            Spacer()
+        }
+        .padding(.bottom, 4)
+    }
+
+    /// 完整具体车型号（如「艾瑞泽8高能版2.0T」）
+    private var modelName: String {
+        let raw = store.session?.carName ?? ""
+        return raw.isEmpty ? "艾瑞泽8高能版2.0T" : fullModelName(raw)
+    }
+
+    private var fuelFraction: CGFloat {
+        guard let v = Double(store.condStr("oilSurplus")) else { return 0 }
+        return CGFloat(min(max(v, 0), 100) / 100)
     }
 
     // MARK: 执行反馈（与首页同款两条线呈现）

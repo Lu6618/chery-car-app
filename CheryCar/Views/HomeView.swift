@@ -58,7 +58,7 @@ struct HomeView: View {
         HStack(alignment: .center) {
             Button { go(.detail) } label: {
                 HStack(spacing: 6) {
-                    Text(store.session?.carName.isEmpty == false ? store.session!.carName : "艾瑞泽8")
+                    Text(modelName)
                         .font(.system(size: 19, weight: .semibold))
                         .foregroundStyle(Color.softWhite)
                         .lineLimit(1)
@@ -89,6 +89,12 @@ struct HomeView: View {
             }
             .buttonStyle(PressableButtonStyle())
         }
+    }
+
+    /// 完整具体车型号（如「艾瑞泽8高能版2.0T」）
+    private var modelName: String {
+        let raw = store.session?.carName ?? ""
+        return raw.isEmpty ? "艾瑞泽8高能版2.0T" : fullModelName(raw)
     }
 
     // MARK: 油量 + 续航（左：小横条 + 油量%；右：续航）

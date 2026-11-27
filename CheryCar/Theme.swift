@@ -27,6 +27,12 @@ extension Color {
     static let hairline = Color.black.opacity(0.12) // 发丝线
 }
 
+/// 车型全称显示：接口 standardName 只给「艾瑞泽8 2.0T」，缺系列名；
+/// Lu 的车是高能版，显示层补全为「艾瑞泽8高能版2.0T」（仅展示，不动接口数据）。
+func fullModelName(_ raw: String) -> String {
+    raw == "艾瑞泽8 2.0T" ? "艾瑞泽8高能版2.0T" : raw
+}
+
 enum Space {
     static let xs: CGFloat = 4
     static let s: CGFloat = 8

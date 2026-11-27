@@ -32,7 +32,8 @@ struct MainShellView: View {
             case .profile:
                 subpage("我的") { ProfileView() }
             case .topView:
-                subpage("车辆俯视") { TopViewPage() }
+                TopViewPage(go: navigate)
+                    .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.25), value: page)
