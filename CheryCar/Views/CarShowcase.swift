@@ -142,7 +142,7 @@ private struct SceneCarView: UIViewRepresentable {
         let view = SCNView()
         view.backgroundColor = .clear
         view.antialiasingMode = .multisampling4X
-        view.allowsCameraControl = true
+        view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.rendersContinuously = true
 
@@ -158,8 +158,8 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
-        camNode.position = SCNVector3(4.05, 1.6, 4.05)
-        camNode.look(at: SCNVector3(0, 0.38, 0))
+        camNode.position = SCNVector3(3.35, 1.4, 3.35)
+        camNode.look(at: SCNVector3(0, 0.40, 0))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
@@ -207,7 +207,7 @@ private struct SceneCarView: UIViewRepresentable {
         blob.position.y = 0.005
         scene.rootNode.addChildNode(blob)
 
-        // 模型：加载 → 归一化尺寸/中心 → 按件赋材质 → 挂自转
+        // 模型：加载 → 归一化尺寸/中心 → 按件赋材质 → 交给手动拖动旋转
         if let carScene = try? SCNScene(url: modelURL, options: nil) {
             let pivot = SCNNode()
             for child in carScene.rootNode.childNodes {
@@ -217,7 +217,7 @@ private struct SceneCarView: UIViewRepresentable {
             Self.normalize(pivot)
             Self.applyMaterials(pivot)
             scene.rootNode.addChildNode(pivot)
-            context.coordinator.startAutoRotate(pivot)
+            context.coordinator.setCarPivot(pivot)
         }
         return view
     }
@@ -355,14 +355,15 @@ private struct SceneCarView: UIViewRepresentable {
                     edge: UIColor(white: 0, alpha: 0))
     }
 
-    // MARK: Coordinator（自转暂停/恢复 + 双击俯视）
+    // MARK: Coordinator（手动拖动旋转 + 捏合缩放 + 双击俯视）
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let onTopViewChange: (Bool) -> Void
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
         private var topView = false
-        private var resumeWork: DispatchWorkItem?
+        private var yaw: Float = 0
+        private var pitch: Float = 0
 
         init(onTopViewChange: @escaping (Bool) -> Void) {
             self.onTopViewChange = onTopViewChange
@@ -372,6 +373,9 @@ private struct SceneCarView: UIViewRepresentable {
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             pan.delegate = self
             view.addGestureRecognizer(pan)
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+            pinch.delegate = self
+            view.addGestureRecognizer(pinch)
             let dbl = UITapGestureRecognizer(target: self, action: #selector(handleDoubleTap(_:)))
             dbl.numberOfTapsRequired = 2
             view.addGestureRecognizer(dbl)
@@ -380,28 +384,32 @@ private struct SceneCarView: UIViewRepresentable {
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
-        func startAutoRotate(_ pivot: SCNNode) {
+        func setCarPivot(_ pivot: SCNNode) {
             carPivot = pivot
-            let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 44)
-            pivot.runAction(SCNAction.repeatForever(spin), forKey: "spin")
         }
 
+        /// 拖动旋转：慢速（约 0.22°/pt）；俯仰限位——向上最多看车顶，向下只许轻微，杜绝看到车底
         @objc private func handlePan(_ g: UIPanGestureRecognizer) {
-            switch g.state {
-            case .began:
-                resumeWork?.cancel()
-                carPivot?.removeAction(forKey: "spin")
-            case .ended, .cancelled, .failed:
-                resumeWork?.cancel()
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self, let pivot = self.carPivot else { return }
-                    self.startAutoRotate(pivot)
-                }
-                resumeWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
-            default:
-                break
-            }
+            guard !topView, let pivot = carPivot, let view = g.view else { return }
+            let t = g.translation(in: view)
+            g.setTranslation(.zero, in: view)
+            yaw += Float(t.x) * 0.0038
+            pitch += Float(t.y) * 0.0030
+            pitch = min(max(pitch, -1.25), 0.15)
+            pivot.eulerAngles = SCNVector3(pitch, yaw, 0)
+        }
+
+        /// 捏合缩放：沿相机视线推拉，距离限位
+        @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
+            guard !topView, let cam = cameraNode else { return }
+            let factor = Float(1.0 / g.scale)
+            g.scale = 1.0
+            let p = cam.position
+            let len = sqrt(p.x * p.x + p.y * p.y + p.z * p.z)
+            let newLen = min(max(len * factor, 3.4), 9.0)
+            let s = newLen / len
+            cam.position = SCNVector3(p.x * s, p.y * s, p.z * s)
+            cam.look(at: SCNVector3(0, 0.40, 0))
         }
 
         @objc private func handleDoubleTap(_ g: UITapGestureRecognizer) {
@@ -411,11 +419,14 @@ private struct SceneCarView: UIViewRepresentable {
             SCNTransaction.animationDuration = 0.8
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             if topView {
+                pitch = 0
+                carPivot?.eulerAngles = SCNVector3(0, yaw, 0)
                 cam.position = SCNVector3(0, 10.5, 0.02)
+                cam.look(at: SCNVector3(0, 0.3, 0))
             } else {
-                cam.position = SCNVector3(4.05, 1.6, 4.05)
+                cam.position = SCNVector3(3.35, 1.4, 3.35)
+                cam.look(at: SCNVector3(0, 0.40, 0))
             }
-            cam.look(at: SCNVector3(0, 0.35, 0))
             SCNTransaction.commit()
             onTopViewChange(topView)
         }
