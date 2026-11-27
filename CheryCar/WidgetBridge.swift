@@ -10,6 +10,7 @@ enum WidgetBridge {
     static let groupID = "group.com.lu6618.cherycar"
     static let snapshotKey = "snapshot.v1"
 
+    @MainActor
     static func write(app: AppStore, bline: BLineStore) {
         guard let defaults = UserDefaults(suiteName: groupID) else { return }
         func s(_ key: String) -> String { bline.str(key, fallback: app) }
