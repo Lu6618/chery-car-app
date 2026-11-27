@@ -12,8 +12,8 @@ import SceneKit
 /// Cults 需登录 / GitHub 无模型文件），模型未取得 → 回退现有羽化银车图占位，
 /// 点图可展开四轮胎压面板（真实数据）。模型文件到位后放入包内即自动启用 3D。
 struct CarShowcase: View {
-    /// fixedTopView：固定俯视模式（俯视二级页用——相机正上方、车头朝上、不自转、无手势）
-    var fixedTopView: Bool = false
+    /// pageTopView：俯视二级页模式——入场自动从 3/4 视角过渡到俯视，点车在俯视/3/4 间切换
+    var pageTopView: Bool = false
     /// 首页模式下单击车辆的回调（进入俯视二级页）
     var onTapCar: (() -> Void)? = nil
 
@@ -24,7 +24,7 @@ struct CarShowcase: View {
     var body: some View {
         ZStack {
             if let url = Self.modelURL {
-                SceneCarView(modelURL: url, fixedTopView: fixedTopView, onTapCar: onTapCar) { top in
+                SceneCarView(modelURL: url, pageTopView: pageTopView, onTapCar: onTapCar) { top in
                     topView = top
                     showTires = top
                 }
@@ -138,12 +138,12 @@ struct CarShowcase: View {
 
 private struct SceneCarView: UIViewRepresentable {
     let modelURL: URL
-    let fixedTopView: Bool
+    let pageTopView: Bool
     let onTapCar: (() -> Void)?
     let onTopViewChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(fixedTopView: fixedTopView, onTapCar: onTapCar, onTopViewChange: onTopViewChange)
+        Coordinator(pageTopView: pageTopView, onTapCar: onTapCar, onTopViewChange: onTopViewChange)
     }
 
     func makeUIView(context: Context) -> SCNView {
@@ -155,8 +155,8 @@ private struct SceneCarView: UIViewRepresentable {
         view.rendersContinuously = true
 
         let scene = SCNScene()
-        // 场景背景与 app 背景同色（#B3AEA8），展示区与页面无缝一体
-        scene.background.contents = UIColor(red: 0.702, green: 0.682, blue: 0.659, alpha: 1)
+        // 场景背景与 app 背景同为纯白，展示区与页面无缝一体
+        scene.background.contents = UIColor.white
         view.scene = scene
         context.coordinator.attach(view: view)
 
@@ -168,13 +168,8 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
-        if fixedTopView {
-            Coordinator.setCamera(camNode, position: SCNVector3(0, 6.0, 0.02),
-                                  target: SCNVector3(0, 0.3, 0), up: SCNVector3(0, 0, -1))
-        } else {
-            Coordinator.setCamera(camNode, position: SCNVector3(3.35, 1.4, 3.35),
-                                  target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
-        }
+        Coordinator.setCamera(camNode, position: SCNVector3(3.35, 1.4, 3.35),
+                              target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
@@ -199,22 +194,14 @@ private struct SceneCarView: UIViewRepresentable {
         spot.light?.intensity = 400
         spot.light?.spotInnerAngle = 28
         spot.light?.spotOuterAngle = 62
-        spot.light?.castsShadow = true
+        spot.light?.castsShadow = false   // 不投阴影：阴影图边界会在地面上拉出楔形色块，破坏一体化（车底柔影由 blob 代替）
         spot.light?.shadowRadius = 6
         spot.light?.shadowMapSize = CGSize(width: 1024, height: 1024)
         spot.position = SCNVector3(0, 9, 2.5)
         spot.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(spot)
 
-        // 地面：径向渐暗圆面，边缘淡出到全透明（与任意底色无缝衔接，不受灯光影响）
-        let ground = SCNNode(geometry: SCNPlane(width: 30, height: 30))
-        ground.geometry?.firstMaterial?.diffuse.contents = Self.groundImage()
-        ground.geometry?.firstMaterial?.lightingModel = .constant
-        ground.geometry?.firstMaterial?.isDoubleSided = false
-        ground.eulerAngles.x = -.pi / 2
-        ground.position.y = -0.01
-        scene.rootNode.addChildNode(ground)
-
+        // 无地面：地面圆面与场景背景总有色差/投影边界，白底一体化靠「无地面 + 车底柔影 blob」
         let blob = SCNNode(geometry: SCNPlane(width: 5.8, height: 2.7))
         blob.geometry?.firstMaterial?.diffuse.contents = Self.shadowBlobImage()
         blob.geometry?.firstMaterial?.writesToDepthBuffer = false
@@ -233,10 +220,12 @@ private struct SceneCarView: UIViewRepresentable {
             Self.applyMaterials(pivot)
             scene.rootNode.addChildNode(pivot)
             context.coordinator.setCarPivot(pivot)
-            if fixedTopView {
-                pivot.eulerAngles = SCNVector3(0, Coordinator.topViewYawBase, 0)
-                let cb = onTopViewChange
-                DispatchQueue.main.async { cb(true) }
+            if pageTopView {
+                // 俯视页：先以 3/4 视角亮相，随即自动过渡到俯视（上个版本的切换动画）
+                let coord = context.coordinator
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    coord.setTop(true)
+                }
             } else {
                 context.coordinator.startAutoRotate(pivot)
             }
@@ -373,7 +362,7 @@ private struct SceneCarView: UIViewRepresentable {
 
     private static func shadowBlobImage() -> UIImage {
         radialImage(size: CGSize(width: 256, height: 128),
-                    center: UIColor(white: 0, alpha: 0.55),
+                    center: UIColor(white: 0, alpha: 0.30),
                     edge: UIColor(white: 0, alpha: 0))
     }
 
@@ -381,8 +370,9 @@ private struct SceneCarView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let onTopViewChange: (Bool) -> Void
-        let fixedTopView: Bool
+        let pageTopView: Bool
         let onTapCar: (() -> Void)?
+        private var isTop = false
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
         private var yaw: Float = 0
@@ -392,8 +382,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 俯视时车头朝上的目标 yaw（模型原始朝向车头 +Z，俯视相机屏幕上 = -Z，故转 π）
         static let topViewYawBase: Float = .pi
 
-        init(fixedTopView: Bool, onTapCar: (() -> Void)?, onTopViewChange: @escaping (Bool) -> Void) {
-            self.fixedTopView = fixedTopView
+        init(pageTopView: Bool, onTapCar: (() -> Void)?, onTopViewChange: @escaping (Bool) -> Void) {
+            self.pageTopView = pageTopView
             self.onTapCar = onTapCar
             self.onTopViewChange = onTopViewChange
         }
@@ -425,7 +415,12 @@ private struct SceneCarView: UIViewRepresentable {
         }
 
         func attach(view: SCNView) {
-            if fixedTopView { return }
+            if pageTopView {
+                let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
+                tap.numberOfTapsRequired = 1
+                view.addGestureRecognizer(tap)
+                return
+            }
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             pan.delegate = self
             view.addGestureRecognizer(pan)
@@ -475,10 +470,41 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
         }
 
-        /// 单击车辆（首页模式）：进入俯视二级页。刚拖动结束的那一下不触发（防误触）。
+        /// 单击车辆：首页模式 → 进入俯视二级页；俯视页模式 → 在俯视 / 3/4 视角间切换。
+        /// 刚拖动结束的那一下不触发（防误触）。
         @objc private func handleTap(_ g: UITapGestureRecognizer) {
+            if pageTopView {
+                setTop(!isTop)
+                return
+            }
             if Date().timeIntervalSince(lastPanEnd) < 0.25 { return }
             onTapCar?()
+        }
+
+        /// 俯视 / 3/4 视角切换（0.8 秒过渡，与旧版原地切换同款动画）：
+        /// 进俯视先同步真实 yaw 再就近对齐车头朝上，相机飞到正上方；页内不自转。
+        func setTop(_ top: Bool) {
+            guard let cam = cameraNode, let pivot = carPivot else { return }
+            isTop = top
+            resumeWork?.cancel()
+            pivot.removeAction(forKey: "spin")
+            yaw = pivot.eulerAngles.y
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.8
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            if top {
+                let twoPi: Float = .pi * 2
+                let target = Self.topViewYawBase + twoPi * ((yaw - Self.topViewYawBase) / twoPi).rounded()
+                yaw = target
+                pivot.eulerAngles = SCNVector3(0, target, 0)
+                Self.setCamera(cam, position: SCNVector3(0, 6.0, 0.02),
+                               target: SCNVector3(0, 0.3, 0), up: SCNVector3(0, 0, -1))
+            } else {
+                Self.setCamera(cam, position: SCNVector3(3.35, 1.4, 3.35),
+                               target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
+            }
+            SCNTransaction.commit()
+            onTopViewChange(top)
         }
     }
 }

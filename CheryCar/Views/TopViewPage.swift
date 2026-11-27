@@ -11,7 +11,7 @@ struct TopViewPage: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            CarShowcase(fixedTopView: true)
+            CarShowcase(pageTopView: true)
                 .frame(height: 420)
                 .padding(.horizontal, -Space.pagePad)
                 .entrance(0)

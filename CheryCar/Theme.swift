@@ -14,10 +14,10 @@ extension Color {
         )
     }
 
-    // v10 浅灰主题：整 app 背景与 3D 模型背景同色（#B3AEA8），一体感；文字转深灰阶。
-    static let bg0 = Color(hex: 0xB3AEA8)       // 浅灰主背景（与模型背景同色）
-    static let bg1 = Color(hex: 0xC2BEB8)       // sheet / 输入区底（略亮）
-    static let tile = Color(hex: 0xAAA59E)      // 极少数需要底衬的元素（PIN 输入框等，略深）
+    // v13 白色主题：纯白背景，3D 场景同为纯白且去掉地面/投影，一体化。
+    static let bg0 = Color(hex: 0xFFFFFF)       // 纯白主背景（与模型背景同色）
+    static let bg1 = Color(hex: 0xF2F2F4)       // sheet / 输入区底
+    static let tile = Color(hex: 0xE9E9EC)      // 极少数需要底衬的元素（PIN 输入框等）
     static let softWhite = Color(hex: 0x17181A) // 主文字 / 主按钮（深近黑）
     static let titanium = Color(hex: 0x3F4045)  // 次级文字 / 图标
     static let dimText = Color(hex: 0x55565A)   // 辅助文字
@@ -45,15 +45,9 @@ enum Space {
 /// 全局背景：纯近黑，仅顶部一层极弱的白色环境光（克制）
 struct AppBackground: View {
     var body: some View {
-        ZStack {
-            Color.bg0
-            RadialGradient(
-                colors: [Color.white.opacity(0.10), Color.white.opacity(0.0)],
-                center: .init(x: 0.5, y: 0.0),
-                startRadius: 10, endRadius: 380
-            )
-        }
-        .ignoresSafeArea()
+        // 纯平色：任何渐变都会与 3D 场景的平色背景在展示区边缘露馅，一体化优先
+        Color.bg0
+            .ignoresSafeArea()
     }
 }
 

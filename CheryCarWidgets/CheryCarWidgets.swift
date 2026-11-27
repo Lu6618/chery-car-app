@@ -86,7 +86,7 @@ struct WidgetView: View {
                 emptyView
             }
         }
-        .containerBackground(for: .widget) { Color(red: 0.702, green: 0.682, blue: 0.659) }
+        .containerBackground(for: .widget) { Color.white }
     }
 
     private var carName: String {
