@@ -66,6 +66,7 @@ struct TripsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 dateBar
+                weekStrip
                 if store.tripsLoading && showingStaleDay {
                     ProgressView()
                         .frame(maxWidth: .infinity)
@@ -104,9 +105,68 @@ struct TripsView: View {
             .padding(.bottom, 34)
         }
         .task(id: day) { await store.loadTrips(day: day) }
+        .task(id: weekDays.first) { await store.loadWeekMarks(around: day) }
         .sheet(item: $selected) { trip in
             TripDetailView(trip: trip)
         }
+    }
+
+    // MARK: 周表（周一~周日；有行程的天亮小点，点格子跳到那天）
+
+    private var weekDays: [Date] {
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2
+        guard let interval = cal.dateInterval(of: .weekOfYear, for: day) else { return [] }
+        return (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: interval.start) }
+    }
+
+    private var weekStrip: some View {
+        HStack(spacing: 4) {
+            ForEach(weekDays, id: \.self) { d in
+                weekCell(d)
+            }
+        }
+        .padding(6)
+        .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline, lineWidth: 1))
+    }
+
+    private func weekCell(_ d: Date) -> some View {
+        let cal = Calendar.current
+        let selected = cal.isDate(d, inSameDayAs: day)
+        let future = d > cal.startOfDay(for: Date())
+        let has = store.tripDayMarks[dayKey(d)] == true
+        let symbols = ["一", "二", "三", "四", "五", "六", "日"]
+        let idx = (cal.component(.weekday, from: d) + 5) % 7
+        return Button {
+            withAnimation(.easeInOut(duration: 0.2)) { day = cal.startOfDay(for: d) }
+        } label: {
+            VStack(spacing: 3) {
+                Text(symbols[idx])
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+                Text("\(cal.component(.day, from: d))")
+                    .font(.system(size: 15, weight: selected ? .bold : .medium))
+                    .foregroundStyle(future ? Color.dimText.opacity(0.4) : Color.softWhite)
+                Circle()
+                    .fill(has ? Color.mint : Color.clear)
+                    .frame(width: 5, height: 5)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 12)
+                .fill(selected ? Color.softWhite.opacity(0.12) : Color.clear))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(future)
+    }
+
+    private func dayKey(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
     }
 
     // MARK: 日期翻页

@@ -92,6 +92,8 @@ final class AppStore: ObservableObject {
     @Published var tripsLoading = false
     @Published var tripsError: String?
     @Published var tripsDay: Date?
+    /// 周表小点：yyyy-MM-dd → 当天是否有行程（查过的才有值；loadTrips 成功时顺带回填）
+    @Published var tripDayMarks: [String: Bool] = [:]
 
     private func tripStr(_ v: Any?) -> String {
         if let s = v as? String { return s }
@@ -128,10 +130,41 @@ final class AppStore: ObservableObject {
                                   maxSpeed: tripStr(t["maxSpeed"]),
                                   points: pts)
             }
+            tripDayMarks[f.string(from: day)] = !trips.isEmpty
         } catch {
             tripsError = (error as? APIError)?.message ?? error.localizedDescription
             trips = []
         }
+    }
+
+    /// 周表打点：查所给日期所在周（周一~周日）每天是否有行程，结果存 tripDayMarks。
+    /// 已查过的天不重复请求；未来日期不查。每天一次 oneDay 请求，并行发。
+    func loadWeekMarks(around day: Date) async {
+        guard let sess = session else { return }
+        var cal = Calendar(identifier: .gregorian)
+        cal.firstWeekday = 2
+        guard let interval = cal.dateInterval(of: .weekOfYear, for: day) else { return }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        let today = cal.startOfDay(for: Date())
+        let days: [Date] = (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: interval.start) }
+        let todo: [String] = days.filter { $0 <= today }.map { f.string(from: $0) }
+            .filter { tripDayMarks[$0] == nil }
+        if todo.isEmpty { return }
+        let marks = await withTaskGroup(of: (String, Bool).self, returning: [(String, Bool)].self) { group in
+            for key in todo {
+                group.addTask {
+                    let raw = (try? await CheryAPI.getTrips(sess, date: key)) ?? []
+                    let has = raw.contains { !((($0["startTime"] as? String) ?? "").isEmpty) }
+                    return (key, has)
+                }
+            }
+            var out: [(String, Bool)] = []
+            for await pair in group { out.append(pair) }
+            return out
+        }
+        for (key, has) in marks { tripDayMarks[key] = has }
     }
 
     // MARK: - 车控（上锁 / 解锁）
