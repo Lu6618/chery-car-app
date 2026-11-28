@@ -164,7 +164,7 @@ struct WidgetView: View {
     private func updatedText(_ s: Snapshot) -> String {
         let f = DateFormatter()
         f.dateFormat = "HH:mm"
-        return "更新于 \(f.string(from: s.updatedAt))"
+        return "更新于 \(f.string(from: Date(timeIntervalSince1970: s.updatedAt)))"
     }
 
     private var emptyView: some View {
