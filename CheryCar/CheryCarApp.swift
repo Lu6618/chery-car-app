@@ -17,6 +17,9 @@ struct CheryCarApp: App {
 /// SplashState.done 供晚创建的首页（如先登录后进首页）直接查询，不必等广播。
 enum SplashState {
     static var done = false
+    /// 驶入动画本次启动是否已播过（Lu v51 规则：只有冷启动才从右侧开出来；
+    /// 返回首页、退出重登等场景首页重建时都不再重播，车直接在原位自转）
+    static var introPlayedThisLaunch = false
 }
 
 extension Notification.Name {

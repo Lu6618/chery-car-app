@@ -664,6 +664,19 @@ private struct SceneCarView: UIViewRepresentable {
         func playIntro(_ pivot: SCNNode) {
             guard !introPlayed else { return }
             introPlayed = true
+            if SplashState.introPlayedThisLaunch {
+                // 本次启动已播过驶入（如退出重登后首页重建）：不再重播，
+                // 车直接归位自转（Lu v51：只有冷启动才从右侧开出来）
+                if let o = introObserver {
+                    NotificationCenter.default.removeObserver(o)
+                    introObserver = nil
+                }
+                pivot.position = SCNVector3(0, 0, 0)
+                pivot.eulerAngles = SCNVector3(0, 0, 0)
+                if !isTop { startAutoRotate(pivot) }
+                return
+            }
+            SplashState.introPlayedThisLaunch = true
             if let o = introObserver {
                 NotificationCenter.default.removeObserver(o)
                 introObserver = nil
@@ -685,6 +698,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 驶入途中被用户操作（拖动 / 切俯视）：取消驶入，车直接归位
         func cancelIntro(_ pivot: SCNNode) {
             introPlayed = true
+            SplashState.introPlayedThisLaunch = true   // 中途取消也算播过，之后不再重播
             if let o = introObserver {
                 NotificationCenter.default.removeObserver(o)
                 introObserver = nil
