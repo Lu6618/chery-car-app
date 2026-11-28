@@ -234,12 +234,38 @@ enum CheryAPI {
         return seq
     }
 
-    static func findResult(_ sess: Session, seq: String) async throws -> Int {
+    /// 远程启动 / 熄火（启动参数经 Lu 2026-11-28 19:08 抓包实证：engineState="1" + engineTime="15"）。
+    /// 熄火未抓到：按 doorState 同构推断——engineState="0"、engineTime 同样带 "15"，待实测。
+    static func engineCommand(_ sess: Session, start: Bool) async throws -> String {
         let d = try await cloudrive(sess,
-                                    path: "/cheryAppControl/remoteResult/find",
-                                    dataPairs: [("seq", seq), ("userId", sess.dtspId), ("vin", sess.vin)])
-        if let n = d["result"] as? NSNumber { return n.intValue }
-        return -1
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/engineState",
+                                    dataPairs: [("engineState", start ? "1" : "0"),
+                                                ("engineTime", "15"),
+                                                ("userId", sess.dtspId), ("vin", sess.vin)])
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
+        return seq
+    }
+
+    /// 轮询指令结果，同时带回失败原因 codeMsg（抓包实证：result=1 且 codeMsg 非空 = 终局失败，
+    /// 如「车内有钥匙，无法远控」，须原样展示）。resultCode=1008（无数据）= 结果还没出，
+    /// cloudrive 会把它当拒绝抛出，这里转成 (-1, nil)，由调用方继续轮询。
+    static func findResultDetail(_ sess: Session, seq: String) async throws -> (result: Int, codeMsg: String?) {
+        do {
+            let d = try await cloudrive(sess,
+                                        path: "/cheryAppControl/remoteResult/find",
+                                        dataPairs: [("seq", seq), ("userId", sess.dtspId), ("vin", sess.vin)])
+            let result: Int
+            if let n = d["result"] as? NSNumber { result = n.intValue } else { result = -1 }
+            let msg = d["codeMsg"] as? String
+            return (result, (msg?.isEmpty == false) ? msg : nil)
+        } catch let e as APIError where e.message.contains("resultCode=1008") {
+            return (-1, nil)
+        }
+    }
+
+    static func findResult(_ sess: Session, seq: String) async throws -> Int {
+        try await findResultDetail(sess, seq: seq).result
     }
 
     // MARK: - ASD（车控密码）

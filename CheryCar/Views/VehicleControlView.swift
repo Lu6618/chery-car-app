@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// 车辆控制页 v5：2 列线性图标网格（极简、无卡片盒子感）。
-/// 可用（A 线，PIN 流程）：解锁 / 上锁；空调跳页查看状态。
+/// 可用（A 线，PIN 流程）：解锁 / 上锁 / 远程启动-熄火（2026-11-28 抓包接通）；空调跳页查看状态。
 /// 其余功能已按 Lu 要求「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通
-/// （后备箱 / 车窗通风 / 寻车 / 远程启动 / 座椅加热），不做假功能。
+/// （后备箱 / 车窗通风 / 寻车 / 座椅加热），不做假功能。
 struct VehicleControlView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
@@ -43,7 +43,10 @@ struct VehicleControlView: View {
             tile(icon: "wind", label: "车窗通风", sub: "远程控制") {}
             tile(icon: "fan.fill", label: "空调", sub: airSub) { go(.ac) }
             tile(icon: "speaker.wave.3.fill", label: "寻车", sub: "远程控制") {}
-            tile(icon: "power", label: "远程启动", sub: "远程控制") {}
+            tile(icon: "power", label: "远程启动", sub: "远程控制") {
+                let es = store.condStr("engineState")
+                store.requestEngine(start: es == "0" || es == "-")
+            }
             tile(icon: "flame.fill", label: "座椅加热", sub: "远程控制") {}
         }
     }

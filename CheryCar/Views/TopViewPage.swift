@@ -1,9 +1,9 @@
 import SwiftUI
 
 /// 车控面板（首页俯视模式下在展示区下方原地切换出来）：执行反馈 + 全部控制项网格。
-/// 可用（A 线，PIN 流程）：解锁 / 上锁。其余功能已按 Lu 要求「点亮」（正常亮度、可按压），
-/// A 线参数等 Lu 抓包后接通（后备箱 / 空调 / 寻车 / 车窗通风 / 启动 / 开车窗 / 开天窗 /
-/// 天窗翘起 / 座椅加热 / 座椅通风），不做假功能。
+/// 可用（A 线，PIN 流程）：解锁 / 上锁 / 启动-熄火（2026-11-28 抓包接通）。其余功能已按 Lu 要求
+/// 「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通（后备箱 / 空调 / 寻车 / 车窗通风 /
+/// 开车窗 / 开天窗 / 天窗翘起 / 座椅加热 / 座椅通风），不做假功能。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
     // 订阅背景色（v53）：主题色变化时本面板直接重绘，前景 token 跟着翻转（同 HomeView 的修复）
@@ -49,7 +49,10 @@ struct ControlPanelView: View {
             tile(icon: "speaker.wave.3.fill", label: "寻车") {}
             tile(icon: "car.rear.fill", label: "开后备箱") {}
             tile(icon: "wind", label: "车窗通风") {}
-            tile(icon: "power", label: "启动") {}
+            tile(icon: "power", label: "启动") {
+                let es = store.condStr("engineState")
+                store.requestEngine(start: es == "0" || es == "-")
+            }
             tile(icon: "car.window.right", label: "开车窗") {}
             tile(icon: "sun.max.fill", label: "开天窗") {}
             tile(icon: "chevron.up.square.fill", label: "天窗翘起") {}

@@ -261,7 +261,8 @@ struct HomeView: View {
     }
 
     // MARK: 主控制区（左：闪灯鸣笛 / 中：大圆启动 / 右：解锁-上锁）
-    // 启动与闪灯鸣笛已按 Lu 要求「点亮」（正常亮度、可按压）；A 线参数等 Lu 抓包后接通，不做假动作。
+    // 启动已接通（A 线 engineState 命令，2026-11-28 抓包实证，走 PIN 流程）；闪灯鸣笛已按 Lu 要求
+    // 「点亮」（正常亮度、可按压），参数仍待 Lu 抓包后接通，不做假动作。
 
     private var heroControls: some View {
         HStack(alignment: .center, spacing: 0) {
@@ -279,9 +280,13 @@ struct HomeView: View {
         .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
     }
 
-    /// 大圆主按钮：启动车辆（已点亮；功能等抓包接通）
+    /// 大圆主按钮：启动车辆 / 熄火——按当前发动机状态切换（engineState 为 "0" 或无数据 = 点按启动，
+    /// 否则点按熄火），走 A 线 PIN 流程；主文案保持「启动车辆」。
     private var bigStartButton: some View {
-        Button {} label: {
+        Button {
+            let es = store.condStr("engineState")
+            store.requestEngine(start: es == "0" || es == "-")
+        } label: {
             VStack(spacing: 7) {
                 ZStack {
                     Circle()

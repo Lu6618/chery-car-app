@@ -30,6 +30,7 @@ final class AppStore: ObservableObject {
     private var jtwToken: String?
     private var jtwUntil: Date?
     private var pendingLock: Bool?
+    private var pendingEngine: Bool?
 
     init() {
         session = CheryAPI.loadSession()
@@ -167,7 +168,7 @@ final class AppStore: ObservableObject {
         for (key, has) in marks { tripDayMarks[key] = has }
     }
 
-    // MARK: - 车控（上锁 / 解锁）
+    // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火）
 
     private var pinStillValid: Bool {
         if let until = jtwUntil, Date() < until, jtwToken != nil { return true }
@@ -192,8 +193,26 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// 点启动/熄火：与 requestDoor 完全同一套 PIN 门（有效期内直接执行；预存 PIN 静默验证；都没有才弹 PIN 输入）
+    func requestEngine(start: Bool) {
+        guard session != nil else { return }
+        if case .running = doorPhase { return }
+        if pinStillValid {
+            Task { await executeEngine(start: start) }
+        } else if let saved = PinVault.load() {
+            pendingEngine = start
+            doorPhase = .running("正在验证车控密码…")
+            Task { await submitPin(saved, silent: true) }
+        } else {
+            pendingEngine = start
+            pinError = nil
+            pinSheetPresented = true
+        }
+    }
+
     func cancelPin() {
         pendingLock = nil
+        pendingEngine = nil
         pinSheetPresented = false
         pinError = nil
     }
@@ -218,7 +237,12 @@ final class AppStore: ObservableObject {
             pinSheetPresented = false
             if let lock = pendingLock {
                 pendingLock = nil
+                pendingEngine = nil
                 await executeDoor(lock: lock)
+            } else if let start = pendingEngine {
+                pendingEngine = nil
+                pendingLock = nil
+                await executeEngine(start: start)
             }
         } catch {
             if silent {
@@ -249,6 +273,38 @@ final class AppStore: ObservableObject {
                 await refresh()
             } else {
                 setTerminalPhase(.failed("执行结果未确认（result=\(result)）"), clearAfter: 4)
+            }
+        } catch {
+            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+        }
+    }
+
+    /// 启动/熄火执行：轮询带 codeMsg——result=1 且有 codeMsg 是终局失败（如「车内有钥匙，无法远控」），
+    /// 立即停轮询并原样展示；1008 无数据由 findResultDetail 转成未出结果，继续轮询到上限。
+    private func executeEngine(start: Bool) async {
+        guard let sess = session else { return }
+        let name = start ? "启动" : "熄火"
+        doorPhase = .running("\(name)指令已下发，等待车辆执行…")
+        do {
+            let seq = try await CheryAPI.engineCommand(sess, start: start)
+            var confirmed = false
+            var failureMsg: String?
+            for _ in 0..<10 {
+                await CheryAPI.sleep(ms: 2000)
+                let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
+                if detail.result == 0 { confirmed = true; break }
+                if detail.result == 1, let msg = detail.codeMsg {
+                    failureMsg = msg
+                    break
+                }
+            }
+            if confirmed {
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+                await refresh()
+            } else if let failureMsg {
+                setTerminalPhase(.failed(failureMsg), clearAfter: 4)
+            } else {
+                setTerminalPhase(.failed("执行结果未确认"), clearAfter: 4)
             }
         } catch {
             setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
