@@ -1,11 +1,9 @@
 import SwiftUI
 
 /// 车辆详情页 v5：车型文案 + 全部真实状态字段的扁平列表（极简排版，发丝线分隔）。
-/// 车门锁状态优先取 B 线 rt/data 的 doorLock（0=已锁/1=未锁，规范实测口径），
-/// 其余字段与 A 线 getVehicleConditionData 同名同源。缺失字段不展示（不虚构）。
+/// 字段来自 A 线 getVehicleConditionData；缺失字段不展示（不虚构）。
 struct DetailView: View {
     @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var bline: BLineStore
     let go: (ShellPage) -> Void
 
     var body: some View {
@@ -26,7 +24,6 @@ struct DetailView: View {
         }
         .refreshable {
             await store.refresh()
-            await bline.refreshRt(store)
         }
     }
 
@@ -97,7 +94,7 @@ struct DetailView: View {
         func add(_ label: String, _ value: String, _ color: Color = .titanium) {
             if value != "-" { out.append(Row(label: label, value: value, color: color)) }
         }
-        let lock = bline.doorLockText(store)
+        let lock = doorLockText(store)
         add("车门锁", lock, lock == "已锁" ? .titanium : .amberSoft)
         let doors = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"].map { store.condStr($0) }
         if doors.contains(where: { $0 != "-" }) {

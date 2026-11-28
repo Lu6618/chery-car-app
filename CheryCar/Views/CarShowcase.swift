@@ -15,6 +15,7 @@ struct CarShowcase: View {
     /// 俯视模式变化回调：首页据此在「图标行+信息行」与「车控面板」间原地切换（不跳页）
     var onTopModeChange: ((Bool) -> Void)? = nil
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
 
     @EnvironmentObject private var store: AppStore
     @State private var topView = false
@@ -23,7 +24,7 @@ struct CarShowcase: View {
     var body: some View {
         ZStack {
             if let url = Self.modelURL {
-                SceneCarView(modelURL: url, bgChoice: bgChoice) { top in
+                SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex)) { top in
                     topView = top
                     showTires = top
                     onTopModeChange?(top)
@@ -138,7 +139,7 @@ struct CarShowcase: View {
 
 private struct SceneCarView: UIViewRepresentable {
     let modelURL: URL
-    let bgChoice: String
+    let bg: UIColor
     let onTopViewChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -155,7 +156,7 @@ private struct SceneCarView: UIViewRepresentable {
 
         let scene = SCNScene()
         // 场景背景跟随用户自选的 app 背景色，展示区与页面无缝一体
-        scene.background.contents = (BgChoice(rawValue: bgChoice) ?? .white).uiColor
+        scene.background.contents = bg
         view.scene = scene
         context.coordinator.attach(view: view)
 
@@ -200,13 +201,7 @@ private struct SceneCarView: UIViewRepresentable {
         spot.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(spot)
 
-        // 无地面：地面圆面与场景背景总有色差/投影边界，白底一体化靠「无地面 + 车底柔影 blob」
-        let blob = SCNNode(geometry: SCNPlane(width: 5.8, height: 2.7))
-        blob.geometry?.firstMaterial?.diffuse.contents = Self.shadowBlobImage()
-        blob.geometry?.firstMaterial?.writesToDepthBuffer = false
-        blob.eulerAngles.x = -.pi / 2
-        blob.position.y = 0.005
-        scene.rootNode.addChildNode(blob)
+        // 无地面、无车底阴影：地面/阴影都会在背景上留下色块，纯色一体化优先（Lu 要求移除阴影）
 
         // 模型：加载 → 归一化尺寸/中心 → 按件赋材质 → 交给手动拖动旋转
         if let carScene = try? SCNScene(url: modelURL, options: nil) {
@@ -226,7 +221,7 @@ private struct SceneCarView: UIViewRepresentable {
 
     func updateUIView(_ uiView: SCNView, context: Context) {
         // 背景色被用户改动时，3D 场景同步换色
-        uiView.scene?.background.contents = (BgChoice(rawValue: bgChoice) ?? .white).uiColor
+        uiView.scene?.background.contents = bg
     }
 
     // MARK: 模型处理

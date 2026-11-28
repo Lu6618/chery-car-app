@@ -4,10 +4,9 @@ import CoreLocation
 /// 首页 v5（对齐参考视频）：近黑底、纵向布局、大量留白、无卡片盒子。
 /// 顶栏（车名→详情 / 刷新 / 菜单→我的）→ 油量+续航 → 车辆展示区（3D 或占位图）
 /// → 分页核心图标行 → 执行反馈 → 信息行列表（温度/地点/安全性/驾驶员/车辆信息）。
-/// 所有数据来自真实状态接口；控制走 B 线（BLineStore），鉴权失败自动回退 A 线。
+/// 所有数据来自真实状态接口；控制走 A 线（doorState + PIN 流程）。
 struct HomeView: View {
     @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var bline: BLineStore
     let go: (ShellPage) -> Void
 
     @State private var iconPage = 0
@@ -82,7 +81,6 @@ struct HomeView: View {
             Button {
                 Task {
                     await store.refresh()
-                    await bline.refreshRt(store)
                 }
             } label: {
                 Image(systemName: "arrow.clockwise")
@@ -171,26 +169,20 @@ struct HomeView: View {
             TabView(selection: $iconPage) {
                 HStack(alignment: .top, spacing: 0) {
                     iconAction(icon: "lock.open.fill", label: "解锁",
-                               indicator: bline.doorLockText(store) == "未锁") {
-                        bline.lock(store, lock: false)
+                               indicator: doorLockText(store) == "未锁") {
+                        store.requestDoor(lock: false)
                     }
                     iconAction(icon: "lock.fill", label: "上锁",
-                               indicator: bline.doorLockText(store) == "已锁") {
-                        bline.lock(store, lock: true)
+                               indicator: doorLockText(store) == "已锁") {
+                        store.requestDoor(lock: true)
                     }
                     iconAction(icon: "fan.fill", label: "空调") { go(.ac) }
-                    iconAction(icon: "speaker.wave.3.fill", label: "寻车") {
-                        bline.findCar(store)
-                    }
+                    iconAction(icon: "square.grid.2x2.fill", label: "车控") { go(.control) }
                 }
                 .tag(0)
                 HStack(alignment: .top, spacing: 0) {
-                    iconAction(icon: "car.rear.fill", label: "后备箱") {
-                        bline.tailgate(store)
-                    }
-                    iconAction(icon: "wind", label: "车窗通风") {
-                        bline.windowVent(store)
-                    }
+                    iconAction(icon: "car.rear.fill", label: "后备箱", disabled: true) {}
+                    iconAction(icon: "wind", label: "车窗通风", disabled: true) {}
                     iconAction(icon: "car.fill", label: "车况") { go(.detail) }
                     iconAction(icon: "location.fill", label: "位置") { go(.location) }
                 }
@@ -211,6 +203,7 @@ struct HomeView: View {
     }
 
     private func iconAction(icon: String, label: String, indicator: Bool = false,
+                            disabled: Bool = false,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 7) {
@@ -229,23 +222,15 @@ struct HomeView: View {
             .padding(.top, 6)
         }
         .buttonStyle(PressableButtonStyle())
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
     }
 
-    // MARK: 执行反馈（B 线 phase + A 线 doorPhase 两条线各自呈现）
+    // MARK: 执行反馈（A 线 doorPhase）
 
     @ViewBuilder
     private var feedback: some View {
         VStack(spacing: 6) {
-            switch bline.phase {
-            case .idle:
-                EmptyView()
-            case .running(let m):
-                PhaseFeedbackLine(kind: .running, text: m)
-            case .success(let m):
-                PhaseFeedbackLine(kind: .success, text: m)
-            case .failed(let m):
-                PhaseFeedbackLine(kind: .failed, text: m)
-            }
             switch store.doorPhase {
             case .idle:
                 EmptyView()
@@ -257,7 +242,7 @@ struct HomeView: View {
                 PhaseFeedbackLine(kind: .failed, text: m)
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: bline.phase)
+        .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
     // MARK: 信息行列表
@@ -305,7 +290,7 @@ struct HomeView: View {
     }
 
     private var airStateText: String {
-        let v = bline.str("airState", fallback: store)
+        let v = store.condStr("airState")
         if v == "-" { return "—" }
         return v == "0" ? "空调已关闭" : "空调运行中"
     }

@@ -1,11 +1,9 @@
 import SwiftUI
 
-/// 空调页 v5：深色内饰图页头（显式宽度容器）+ 空调状态 + 「开启空调」（B 线 airControl）。
-/// 关闭空调的字段组合尚未解出 —— 只放真实可用的「开启」，不做假的关；
-/// 温度/模式/风量参数同样未解出，页面明示待解锁。
+/// 空调页 v5：内饰图页头（显式宽度容器）+ 空调状态。
+/// 开启/关闭/温度/模式/风量的 A 线参数尚未解出 —— 本页只展示真实状态，不做假按钮。
 struct ACView: View {
     @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var bline: BLineStore
 
     var body: some View {
         ScrollView {
@@ -42,7 +40,6 @@ struct ACView: View {
         }
         .refreshable {
             await store.refresh()
-            await bline.refreshRt(store)
         }
     }
 
@@ -66,12 +63,12 @@ struct ACView: View {
     }
 
     private var airRunning: Bool {
-        let v = bline.str("airState", fallback: store)
+        let v = store.condStr("airState")
         return v != "-" && v != "0"
     }
 
     private var airStateText: String {
-        let v = bline.str("airState", fallback: store)
+        let v = store.condStr("airState")
         if v == "-" { return "—" }
         return v == "0" ? "已关闭" : "运行中"
     }
@@ -85,13 +82,11 @@ struct ACView: View {
     }
 
     private var airButton: some View {
-        Button {
-            bline.airOn(store)
-        } label: {
+        Button {} label: {
             HStack(spacing: 8) {
                 Image(systemName: "fan.fill")
                     .font(.system(size: 16, weight: .semibold))
-                Text("开启空调")
+                Text("开启空调 · 待开放")
                     .font(.system(size: 17, weight: .semibold))
             }
             .foregroundStyle(Color.bg0)
@@ -100,19 +95,12 @@ struct ACView: View {
             .background(Color.softWhite, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())
+        .disabled(true)
+        .opacity(0.35)
     }
 
     @ViewBuilder
     private var feedback: some View {
-        switch bline.phase {
-        case .idle:
-            EmptyView()
-        case .running(let m):
-            PhaseFeedbackLine(kind: .running, text: m)
-        case .success(let m):
-            PhaseFeedbackLine(kind: .success, text: m)
-        case .failed(let m):
-            PhaseFeedbackLine(kind: .failed, text: m)
-        }
+        EmptyView()
     }
 }

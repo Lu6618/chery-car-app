@@ -5,6 +5,8 @@ struct ProfileView: View {
     @EnvironmentObject private var store: AppStore
     @State private var confirmLogout = false
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
+    @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
 
     var body: some View {
         ScrollView {
@@ -90,35 +92,64 @@ struct ProfileView: View {
         .padding(.bottom, 8)
     }
 
-    /// 背景颜色选择：5 档浅色，页面与 3D 场景同步变色
+    /// 背景颜色选择：16 档预置 + 任意自定义色，页面与 3D 场景同步变色
     private var bgSwatches: some View {
-        HStack(spacing: 18) {
-            ForEach(BgChoice.allCases, id: \.rawValue) { choice in
-                Button {
-                    bgChoice = choice.rawValue
-                } label: {
-                    VStack(spacing: 6) {
-                        Circle()
-                            .fill(choice.color)
-                            .frame(width: 40, height: 40)
-                            .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
-                            .overlay {
-                                if bgChoice == choice.rawValue {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 13, weight: .semibold))
-                                        .foregroundStyle(Color.titanium)
+        VStack(alignment: .leading, spacing: 14) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 14) {
+                ForEach(BgChoice.presets, id: \.rawValue) { choice in
+                    Button {
+                        bgChoice = choice.rawValue
+                    } label: {
+                        VStack(spacing: 5) {
+                            Circle()
+                                .fill(choice.color)
+                                .frame(width: 38, height: 38)
+                                .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
+                                .overlay {
+                                    if bgChoice == choice.rawValue {
+                                        Image(systemName: "checkmark")
+                                            .font(.system(size: 12, weight: .semibold))
+                                            .foregroundStyle(Color.titanium)
+                                    }
                                 }
-                            }
-                        Text(choice.label)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.dimText)
+                            Text(choice.label)
+                                .font(.system(size: 10))
+                                .foregroundStyle(Color.dimText)
+                        }
                     }
+                    .buttonStyle(PressableButtonStyle())
                 }
-                .buttonStyle(PressableButtonStyle())
             }
-            Spacer()
+            HStack(spacing: 10) {
+                ColorPicker("", selection: $customColor, supportsOpacity: false)
+                    .labelsHidden()
+                    .frame(width: 38, height: 38)
+                    .onChange(of: customColor) { _, new in
+                        bgCustomHex = UIColor(new).hexString
+                        bgChoice = BgChoice.custom.rawValue
+                    }
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 6) {
+                        Text("自定义颜色")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Color.softWhite)
+                        if bgChoice == BgChoice.custom.rawValue {
+                            Image(systemName: "checkmark.circle.fill")
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color.mint)
+                        }
+                    }
+                    Text("点左侧色盘任意取色；选太深时显示会自动提亮以便看清文字")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                }
+                Spacer()
+            }
         }
         .padding(.vertical, 8)
+        .onAppear {
+            customColor = Color(uiColor: UIColor(hexString: bgCustomHex) ?? .white)
+        }
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

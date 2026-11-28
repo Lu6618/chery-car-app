@@ -11,9 +11,9 @@ enum WidgetBridge {
     static let snapshotKey = "snapshot.v1"
 
     @MainActor
-    static func write(app: AppStore, bline: BLineStore) {
+    static func write(app: AppStore) {
         guard let defaults = UserDefaults(suiteName: groupID) else { return }
-        func s(_ key: String) -> String { bline.str(key, fallback: app) }
+        func s(_ key: String) -> String { app.condStr(key) }
         let windowKeys = ["frontLeftWindowState", "frontRightWindowState",
                           "backLeftWindowState", "backRightWindowState"]
         let windowsClosed = windowKeys.allSatisfy { app.condStr($0) == "2" }

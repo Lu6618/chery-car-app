@@ -43,41 +43,128 @@ enum Space {
 }
 
 /// 全局背景：纯近黑，仅顶部一层极弱的白色环境光（克制）
-/// 背景颜色（用户可在「我的 → 外观」自定义）：全部为浅色系，保证深色文字在任何一档都可读。
+/// 背景颜色（用户可在「我的 → 外观」自定义）：预置 16 档浅色 + 任意自定义色。
 /// 页面背景与 3D 场景背景共用同一选择，改色即两处同步。
 enum BgChoice: String, CaseIterable {
-    case white, grey, beige, mist, sage
+    case white, grey, silver, beige, cream, apricot, peach, pink
+    case lavender, mist, sky, sage, mint, lagoon, sand, stone
+    case custom
 
     var label: String {
         switch self {
         case .white: return "纯白"
         case .grey: return "浅灰"
+        case .silver: return "银灰"
         case .beige: return "米白"
+        case .cream: return "奶黄"
+        case .apricot: return "杏色"
+        case .peach: return "蜜桃"
+        case .pink: return "樱粉"
+        case .lavender: return "薰衣草"
         case .mist: return "雾蓝"
+        case .sky: return "晴空"
         case .sage: return "青瓷"
+        case .mint: return "薄荷"
+        case .lagoon: return "湖绿"
+        case .sand: return "沙色"
+        case .stone: return "岩灰"
+        case .custom: return "自定义"
         }
     }
 
-    var uiColor: UIColor {
+    /// 预置色（十六进制 RGB）；custom 档不在此取值（走 BgPalette 的自定义 hex）
+    var hex: UInt32 {
         switch self {
-        case .white: return .white
-        case .grey: return UIColor(red: 0.702, green: 0.682, blue: 0.659, alpha: 1)
-        case .beige: return UIColor(red: 0.961, green: 0.941, blue: 0.898, alpha: 1)
-        case .mist: return UIColor(red: 0.898, green: 0.925, blue: 0.949, alpha: 1)
-        case .sage: return UIColor(red: 0.902, green: 0.937, blue: 0.894, alpha: 1)
+        case .white: return 0xFFFFFF
+        case .grey: return 0xB3AEA8
+        case .silver: return 0xDCDCE0
+        case .beige: return 0xF5F0E5
+        case .cream: return 0xFAF3D7
+        case .apricot: return 0xF7E8D5
+        case .peach: return 0xFBE9E4
+        case .pink: return 0xF9E3EC
+        case .lavender: return 0xECE7F7
+        case .mist: return 0xE5ECF2
+        case .sky: return 0xDDEBF7
+        case .sage: return 0xE6EEE4
+        case .mint: return 0xDFF2E4
+        case .lagoon: return 0xD9EFEA
+        case .sand: return 0xEFE7DA
+        case .stone: return 0xCFCFC9
+        case .custom: return 0xFFFFFF
         }
     }
 
+    var uiColor: UIColor { UIColor(hex: hex) }
     var color: Color { Color(uiColor: uiColor) }
+
+    static var presets: [BgChoice] { allCases.filter { $0 != .custom } }
+}
+
+extension UIColor {
+    convenience init(hex: UInt32) {
+        self.init(red: CGFloat((hex >> 16) & 0xFF) / 255,
+                  green: CGFloat((hex >> 8) & 0xFF) / 255,
+                  blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+    }
+
+    convenience init?(hexString: String) {
+        var s = hexString.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("#") { s.removeFirst() }
+        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
+        self.init(hex: v)
+    }
+
+    var hexString: String {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        getRed(&r, green: &g, blue: &b, alpha: &a)
+        return String(format: "#%02X%02X%02X",
+                      Int((r * 255).rounded()), Int((g * 255).rounded()), Int((b * 255).rounded()))
+    }
+}
+
+/// 背景色解析：预置档直接取色；自定义档取用户 hex，太深时自动向白色混合到可读亮度
+/// （app 文字是深色系，背景过深会看不清——混合只影响显示，不改用户存的原色）。
+enum BgPalette {
+    static func uiColor(choice: String, customHex: String) -> UIColor {
+        if choice == BgChoice.custom.rawValue {
+            return readable(UIColor(hexString: customHex) ?? .white)
+        }
+        return (BgChoice(rawValue: choice) ?? .white).uiColor
+    }
+
+    static func color(choice: String, customHex: String) -> Color {
+        Color(uiColor: uiColor(choice: choice, customHex: customHex))
+    }
+
+    static func readable(_ c: UIColor) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard c.getRed(&r, green: &g, blue: &b, alpha: &a) else { return c }
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        guard lum < 0.42 else { return c }
+        let t: CGFloat = 0.55
+        return UIColor(red: r + (1 - r) * t, green: g + (1 - g) * t,
+                       blue: b + (1 - b) * t, alpha: 1)
+    }
 }
 
 struct AppBackground: View {
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
 
     var body: some View {
         // 纯平色：任何渐变都会与 3D 场景的平色背景在展示区边缘露馅，一体化优先
-        (BgChoice(rawValue: bgChoice) ?? .white).color
+        BgPalette.color(choice: bgChoice, customHex: bgCustomHex)
             .ignoresSafeArea()
+    }
+}
+
+/// 车门锁状态文本（A 线 condition 的 doorLock：0 = 已锁 / 1 = 未锁）
+func doorLockText(_ store: AppStore) -> String {
+    switch store.condStr("doorLock") {
+    case "0": return "已锁"
+    case "1": return "未锁"
+    default: return "-"
     }
 }
 

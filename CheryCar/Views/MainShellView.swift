@@ -10,7 +10,6 @@ enum ShellPage {
 
 struct MainShellView: View {
     @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var bline: BLineStore
     @State private var page: ShellPage = .home
 
     var body: some View {
@@ -42,14 +41,10 @@ struct MainShellView: View {
         }
         .onOpenURL { handleDeepLink($0) }
         .onReceive(store.$condition) { _ in
-            WidgetBridge.write(app: store, bline: bline)
-        }
-        .onReceive(bline.$rtCondition) { _ in
-            WidgetBridge.write(app: store, bline: bline)
+            WidgetBridge.write(app: store)
         }
         .task {
-            await bline.refreshRt(store)
-            WidgetBridge.write(app: store, bline: bline)
+            WidgetBridge.write(app: store)
         }
     }
 
@@ -72,10 +67,10 @@ struct MainShellView: View {
         switch target {
         case "unlock":
             navigate(.home)
-            bline.lock(store, lock: false)
+            store.requestDoor(lock: false)
         case "lock":
             navigate(.home)
-            bline.lock(store, lock: true)
+            store.requestDoor(lock: true)
         case "status":
             navigate(.detail)
         case "location":
@@ -84,7 +79,6 @@ struct MainShellView: View {
             navigate(.home)
             Task {
                 await store.refresh()
-                await bline.refreshRt(store)
             }
         default:
             break

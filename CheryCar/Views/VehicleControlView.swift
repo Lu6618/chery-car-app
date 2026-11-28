@@ -1,12 +1,10 @@
 import SwiftUI
 
-/// 车辆控制页 v5：2 列线性图标网格（极简黑、无卡片盒子感）。
-/// 可用（B 线，免 PIN）：解锁 / 上锁 / 后备箱 / 车窗通风 / 空调（跳页）/ 寻车；
-/// 上锁/解锁在 B 线鉴权失败时自动回退 A 线（doorState + PIN，见 BLineStore）。
-/// 未解出参数：远程启动 / 座椅加热 —— 禁用 tile 标「待开放」，不做假功能。
+/// 车辆控制页 v5：2 列线性图标网格（极简、无卡片盒子感）。
+/// 可用（A 线，PIN 流程）：解锁 / 上锁；空调跳页查看状态。
+/// 未解出 A 线参数：后备箱 / 车窗通风 / 寻车 / 远程启动 / 座椅加热 —— 禁用 tile 标「待开放」，不做假功能。
 struct VehicleControlView: View {
     @EnvironmentObject private var store: AppStore
-    @EnvironmentObject private var bline: BLineStore
     let go: (ShellPage) -> Void
 
     var body: some View {
@@ -26,7 +24,6 @@ struct VehicleControlView: View {
         }
         .refreshable {
             await store.refresh()
-            await bline.refreshRt(store)
         }
     }
 
@@ -35,23 +32,17 @@ struct VehicleControlView: View {
     private var grid: some View {
         LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)],
                   spacing: 12) {
-            tile(icon: "lock.open.fill", label: "解锁", sub: "B 线 · 免 PIN") {
-                bline.lock(store, lock: false)
+            tile(icon: "lock.open.fill", label: "解锁", sub: "A 线 · PIN 验证") {
+                store.requestDoor(lock: false)
             }
-            tile(icon: "lock.fill", label: "上锁", sub: "B 线 · 免 PIN") {
-                bline.lock(store, lock: true)
+            tile(icon: "lock.fill", label: "上锁", sub: "A 线 · PIN 验证") {
+                store.requestDoor(lock: true)
             }
             tile(icon: "car.rear.fill", label: "后备箱",
-                 sub: trunkSub) {
-                bline.tailgate(store)
-            }
-            tile(icon: "wind", label: "车窗通风", sub: "开窗通风") {
-                bline.windowVent(store)
-            }
+                 sub: "待开放", disabled: true) {}
+            tile(icon: "wind", label: "车窗通风", sub: "待开放", disabled: true) {}
             tile(icon: "fan.fill", label: "空调", sub: airSub) { go(.ac) }
-            tile(icon: "speaker.wave.3.fill", label: "寻车", sub: "鸣笛寻车") {
-                bline.findCar(store)
-            }
+            tile(icon: "speaker.wave.3.fill", label: "寻车", sub: "待开放", disabled: true) {}
             tile(icon: "power", label: "远程启动", sub: "待开放", disabled: true) {}
             tile(icon: "flame.fill", label: "座椅加热", sub: "待开放", disabled: true) {}
         }
@@ -84,32 +75,17 @@ struct VehicleControlView: View {
         .opacity(disabled ? 0.35 : 1)
     }
 
-    private var trunkSub: String {
-        let v = bline.str("trunkDoor", fallback: store)
-        return v == "0" ? "已关闭 · 点按打开" : v == "-" ? "开 / 关" : "已打开 · 点按关闭"
-    }
-
     private var airSub: String {
-        let v = bline.str("airState", fallback: store)
-        if v == "-" { return "开启空调" }
+        let v = store.condStr("airState")
+        if v == "-" { return "查看状态" }
         return v == "0" ? "已关闭" : "运行中"
     }
 
-    // MARK: 反馈（B 线 + A 线回退两条线）
+    // MARK: 反馈（A 线 doorPhase）
 
     @ViewBuilder
     private var feedback: some View {
         VStack(spacing: 6) {
-            switch bline.phase {
-            case .idle:
-                EmptyView()
-            case .running(let m):
-                PhaseFeedbackLine(kind: .running, text: m)
-            case .success(let m):
-                PhaseFeedbackLine(kind: .success, text: m)
-            case .failed(let m):
-                PhaseFeedbackLine(kind: .failed, text: m)
-            }
             switch store.doorPhase {
             case .idle:
                 EmptyView()
@@ -121,10 +97,10 @@ struct VehicleControlView: View {
                 PhaseFeedbackLine(kind: .failed, text: m)
             }
             if store.pinVerified {
-                PhaseFeedbackLine(kind: .note, text: "A 线 PIN 已验证（有效期内免重复输入）")
+                PhaseFeedbackLine(kind: .note, text: "PIN 已验证（有效期内免重复输入）")
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: bline.phase)
+        .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
     private var detailLink: some View {
