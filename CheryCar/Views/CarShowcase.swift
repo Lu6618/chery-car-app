@@ -1,5 +1,6 @@
 import SwiftUI
 import SceneKit
+import WidgetKit
 
 /// 车辆展示区（首页中央，约屏幕 38% 高）。
 ///
@@ -280,6 +281,8 @@ private struct SceneCarView: UIViewRepresentable {
             }
             context.coordinator.currentPlate = plate
         }
+        // 小组件用的本车模型渲染图：车漆/车牌变了才重渲（Coordinator 内部去重）
+        context.coordinator.renderWidgetCarIfNeeded(paint: paint, plate: plate)
     }
 
     /// 深色背景下提一点环境光强，保证银车在黑底上不发暗
@@ -530,6 +533,10 @@ private struct SceneCarView: UIViewRepresentable {
         /// 开场驶入（Lu v40）：启动动画结束后车从右侧驶入，停稳才开始自转；只播一次
         private var introPlayed = false
         private var introObserver: NSObjectProtocol?
+        /// 小组件模型渲染图：归一化后的模型原位（克隆渲染时复位用，避开自转/驶入的实时变换）
+        private var homePosition = SCNVector3(0, 0, 0)
+        private var lastRenderPaint: UIColor?
+        private var lastRenderPlate: String?
 
         /// 俯视时车头朝上的目标 yaw（模型原始朝向车头 +Z，俯视相机屏幕上 = -Z，故转 π）
         static let topViewYawBase: Float = .pi
@@ -613,6 +620,7 @@ private struct SceneCarView: UIViewRepresentable {
 
         func setCarPivot(_ pivot: SCNNode) {
             carPivot = pivot
+            homePosition = pivot.position
         }
 
         /// 横向 360° 自动旋转（32 秒一圈，只转 yaw，永远看不到车底）
@@ -668,6 +676,68 @@ private struct SceneCarView: UIViewRepresentable {
                 pivot.removeAction(forKey: "intro")
                 pivot.position = SCNVector3(0, 0, 0)
             }
+        }
+
+        /// 小组件车图去重：车漆或车牌变了才重渲（updateUIView 高频调用，靠这里挡住）
+        func renderWidgetCarIfNeeded(paint: UIColor, plate: String) {
+            if let p = lastRenderPaint, p.isEqual(paint), lastRenderPlate == plate { return }
+            lastRenderPaint = paint
+            lastRenderPlate = plate
+            renderWidgetCar()
+        }
+
+        /// 把 3D 模型离线渲成白底图写进 App Group，小组件读它显示「本车模型」，
+        /// 不再用通用图标/别的车照片（Lu v42）。克隆模型节点（与原车共享材质，
+        /// 车漆染色与牌照图集自动一致），独立场景：白底（与小组件白底一致）、
+        /// 同款环境光 + 主光、车底一张径向柔影、首页同款前 3/4 机位。
+        func renderWidgetCar() {
+            guard let pivot = carPivot else { return }
+            let clone = pivot.clone()
+            clone.position = homePosition
+            clone.eulerAngles = SCNVector3(0, 0, 0)
+            let scene = SCNScene()
+            scene.background.contents = UIColor.white
+            scene.lightingEnvironment.contents = SceneCarView.environmentImage()
+            scene.lightingEnvironment.intensity = 0.55
+            scene.rootNode.addChildNode(clone)
+            let ambient = SCNNode()
+            ambient.light = SCNLight()
+            ambient.light?.type = .ambient
+            ambient.light?.intensity = 120
+            scene.rootNode.addChildNode(ambient)
+            let key = SCNNode()
+            key.light = SCNLight()
+            key.light?.type = .directional
+            key.light?.intensity = 700
+            key.position = SCNVector3(6, 10, 4)
+            key.look(at: SCNVector3(0, 0, 0))
+            scene.rootNode.addChildNode(key)
+            let shadowMat = SCNMaterial()
+            shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
+            shadowMat.lightingModel = .constant
+            shadowMat.writesToDepthBuffer = false
+            let shadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
+            shadow.geometry?.materials = [shadowMat]
+            shadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+            shadow.position = SCNVector3(0, 0.01, 0)
+            scene.rootNode.addChildNode(shadow)
+            let cam = SCNNode()
+            cam.camera = SCNCamera()
+            cam.camera?.fieldOfView = 38
+            cam.camera?.zFar = 100
+            Self.setCamera(cam, position: SCNVector3(3.78, 2.13, 3.78),
+                           target: SCNVector3(0, 0.5, 0), up: SCNVector3(0, 1, 0))
+            scene.rootNode.addChildNode(cam)
+            let renderer = SCNRenderer(device: nil, options: nil)
+            renderer.scene = scene
+            renderer.pointOfView = cam
+            let img = renderer.snapshot(at: 0, with: CGSize(width: 960, height: 600),
+                                        antialiasingMode: .multisampling4X)
+            guard let data = img.pngData(),
+                  let dir = FileManager.default.containerURL(
+                    forSecurityApplicationGroupIdentifier: WidgetBridge.groupID) else { return }
+            try? data.write(to: dir.appendingPathComponent("widget-car.png"), options: .atomic)
+            WidgetCenter.shared.reloadAllTimelines()
         }
 
         /// 拖动旋转：横向转 yaw（车身自转轴）；纵向调相机俯仰角，但只允许从初始角度向上抬

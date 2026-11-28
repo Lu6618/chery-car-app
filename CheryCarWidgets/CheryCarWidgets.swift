@@ -43,6 +43,8 @@ struct Snapshot: Codable {
 struct Entry: TimelineEntry {
     let date: Date
     let snap: Snapshot?
+    /// 主 App 渲好写进 App Group 的本车模型图（无则回退包内 HeroCar 占位图）
+    let car: UIImage?
 }
 
 struct Provider: TimelineProvider {
@@ -57,16 +59,23 @@ struct Provider: TimelineProvider {
         return try? JSONDecoder().decode(Snapshot.self, from: data)
     }
 
+    /// 主 App 渲好写进 App Group 的本车模型图（Lu v42：用真模型，不用通用图）
+    static func carImage() -> UIImage? {
+        guard let dir = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: groupID) else { return nil }
+        return UIImage(contentsOfFile: dir.appendingPathComponent("widget-car.png").path)
+    }
+
     func placeholder(in context: Context) -> Entry {
-        Entry(date: Date(), snap: nil)
+        Entry(date: Date(), snap: nil, car: nil)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(Entry(date: Date(), snap: Self.load()))
+        completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-        let entry = Entry(date: Date(), snap: Self.load())
+        let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage())
         let next = Date().addingTimeInterval(1800) // 30 分钟兜底刷新
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -96,6 +105,15 @@ struct WidgetView: View {
     private var carName: String {
         let n = entry.snap?.carName ?? ""
         return n.isEmpty ? "奇瑞车控" : n
+    }
+
+    /// 车图：优先主 App 渲的本车模型图，回退包内占位图
+    @ViewBuilder private var carPic: some View {
+        if let ui = entry.car {
+            Image(uiImage: ui).resizable().scaledToFit()
+        } else {
+            Image("HeroCar").resizable().scaledToFit()
+        }
     }
 
     private var emptyView: some View {
@@ -133,6 +151,8 @@ struct WidgetView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(Color(white: 0.36))
             }
+            carPic
+                .frame(height: 38)
             Spacer()
             HStack(spacing: 0) {
                 miniIcon("lock.open.fill")
@@ -157,9 +177,7 @@ struct WidgetView: View {
         VStack(spacing: 8) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Image("HeroCar")
-                        .resizable()
-                        .scaledToFit()
+                    carPic
                         .frame(height: 56)
                     Text(carName)
                         .font(.system(size: 13, weight: .semibold))
@@ -194,9 +212,7 @@ struct WidgetView: View {
     private func largeView(_ s: Snapshot) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
-                Image("HeroCar")
-                    .resizable()
-                    .scaledToFit()
+                carPic
                     .frame(height: 74)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(carName)
