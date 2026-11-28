@@ -160,6 +160,7 @@ struct AppBackground: View {
 }
 
 /// 车门锁状态文本（A 线 condition 的 doorLock：0 = 已锁 / 1 = 未锁）
+@MainActor
 func doorLockText(_ store: AppStore) -> String {
     switch store.condStr("doorLock") {
     case "0": return "已锁"

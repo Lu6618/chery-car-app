@@ -360,6 +360,10 @@ private struct SceneCarView: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let onTopViewChange: (Bool) -> Void
         private var isTop = false
+        /// 当前视角的默认相机位（捏合缩放以此为基准，松手弹回这里）
+        private var restPos = SCNVector3(2.85, 1.18, 2.85)
+        private var restTarget = SCNVector3(0, 0.38, 0)
+        private var restUp = SCNVector3(0, 1, 0)
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
         private var yaw: Float = 0
@@ -406,6 +410,29 @@ private struct SceneCarView: UIViewRepresentable {
             let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
             tap.numberOfTapsRequired = 1
             view.addGestureRecognizer(tap)
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+            view.addGestureRecognizer(pinch)
+        }
+
+        /// 双指捏合缩放：相机沿视线推近/拉远（倍率钳制 0.6–2.0），松手平滑弹回默认距离
+        @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
+            guard let cam = cameraNode else { return }
+            switch g.state {
+            case .changed:
+                let f = Float(min(max(g.scale, 0.6), 2.0))
+                let p = SCNVector3(restTarget.x + (restPos.x - restTarget.x) / f,
+                                   restTarget.y + (restPos.y - restTarget.y) / f,
+                                   restTarget.z + (restPos.z - restTarget.z) / f)
+                Self.setCamera(cam, position: p, target: restTarget, up: restUp)
+            case .ended, .cancelled, .failed:
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = 0.35
+                SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
+                Self.setCamera(cam, position: restPos, target: restTarget, up: restUp)
+                SCNTransaction.commit()
+            default:
+                break
+            }
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer,
@@ -472,11 +499,17 @@ private struct SceneCarView: UIViewRepresentable {
                 let target = Self.topViewYawBase + twoPi * ((yaw - Self.topViewYawBase) / twoPi).rounded()
                 yaw = target
                 pivot.eulerAngles = SCNVector3(0, target, 0)
-                Self.setCamera(cam, position: SCNVector3(0, 6.0, 0.02),
-                               target: SCNVector3(0, 0.3, 0), up: SCNVector3(0, 0, -1))
+                restPos = SCNVector3(0, 6.0, 0.02)
+                restTarget = SCNVector3(0, 0.3, 0)
+                restUp = SCNVector3(0, 0, -1)
+                Self.setCamera(cam, position: restPos,
+                               target: restTarget, up: restUp)
             } else {
-                Self.setCamera(cam, position: SCNVector3(2.85, 1.18, 2.85),
-                               target: SCNVector3(0, 0.38, 0), up: SCNVector3(0, 1, 0))
+                restPos = SCNVector3(2.85, 1.18, 2.85)
+                restTarget = SCNVector3(0, 0.38, 0)
+                restUp = SCNVector3(0, 1, 0)
+                Self.setCamera(cam, position: restPos,
+                               target: restTarget, up: restUp)
             }
             SCNTransaction.commit()
             onTopViewChange(top)
