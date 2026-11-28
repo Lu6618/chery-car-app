@@ -229,7 +229,8 @@ struct CarModelState: Equatable {
 }
 
 /// 车模外观参数组（v70 车模设置页）：玻璃膜深浅 / 内饰染色 / 氛围灯 / 轮毂 / 卡钳。
-/// 与车漆同路：任一变化，SceneCarView 整组重跑 applyMaterials（原地改共享材质）。
+/// 与车漆同路：任一变化，Coordinator 整组重建材质（v72 rebuildAppearance：
+/// 以原始材质副本为底新建材质对象整体替换 geo.materials，不再原地改已渲染材质）。
 struct ModelAppearance: Equatable {
     var glassTint: Double = 0.92     // 玻璃不透明度 0.55–0.98，默认与 v69 烘焙值一致
     var interior: InteriorTint = .original
@@ -349,7 +350,12 @@ private struct SceneCarView: UIViewRepresentable {
                 pivot.addChildNode(child)
             }
             Self.normalize(pivot)
-            context.coordinator.paintMaterials = Self.applyMaterials(pivot, paint: paint, appearance: appearance)
+            // v72：任何材质处理（外观重建 / 牌照图集 / 状态骨架）之前，先把每个
+            // geometry 的原始材质各 copy 一份存进 Coordinator——外观重建以它为底，
+            // 保证每次重建都从未被改过的原材质出发（applyPlateTexture 会替换
+            // chepai 材质，捕获必须赶在它前面；重建时 chepai 整组跳过）。
+            context.coordinator.capturePristine(pivot)
+            context.coordinator.paintMaterials = context.coordinator.rebuildAppearance(pivot, paint: paint, appearance: appearance)
             context.coordinator.appliedPaint = paint
             context.coordinator.appliedAppearance = appearance
             scene.rootNode.addChildNode(pivot)
@@ -389,7 +395,7 @@ private struct SceneCarView: UIViewRepresentable {
         uiView.scene?.lightingEnvironment.intensity =
             Self.envIntensity(bg) * (context.coordinator.isTopView ? 0.35 : 1.0)
         // 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）任一变化：
-        // 整组重跑材质处理——原地改共享材质（车漆一直生效的老路子），不 clone 重赋
+        // 整组重建材质（v72：新建材质对象整体替换，不原地改已渲染材质）
         if context.coordinator.appliedAppearance != appearance
             || context.coordinator.appliedPaint?.isEqual(paint) != true {
             context.coordinator.reapplyAppearance(paint: paint, appearance: appearance)
@@ -437,105 +443,103 @@ private struct SceneCarView: UIViewRepresentable {
         return !(c is UIColor)
     }
 
-    /// 按件赋材质：分类键 = 节点名 + 材质名（USDZ 的部件名在材质上，如 CarPaint / D_glass / tire / Rim）。
+    /// 对单个材质施加外观分支规则（v72：从原 applyMaterials 拆出，供 Coordinator 的
+    /// rebuildAppearance 对「以原始副本为底新建的材质」逐个调用）。
+    /// 分类键 = 节点名 + 材质名（USDZ 的部件名在材质上，如 CarPaint / D_glass / tire / Rim），
+    /// 分支顺序与判定与原 applyMaterials 一字不改（已用 usd-core 对全模型 103 个 mesh 逐个核过）。
     /// 带贴图的材质不覆盖 diffuse（贴图里有灯组、徽标、轮胎纹理），车漆改用 multiply 染色保留细节。
-    /// 返回收集到的车漆材质，供车身颜色变更时同步换色。
-    /// v70：外观参数组（玻璃膜/内饰/氛围灯/轮毂/卡钳）一并在此落地；全部原地改共享材质，
-    /// 参数变化时由 Coordinator.reapplyAppearance 整组重跑本函数（不 clone 重赋）。
-    private static func applyMaterials(_ root: SCNNode, paint: UIColor,
-                                       appearance: ModelAppearance) -> [SCNMaterial] {
-        var paintMats: [SCNMaterial] = []
-        root.enumerateChildNodes { node, _ in
-            guard let geo = node.geometry else { return }
-            let nodeName = (node.name ?? "").lowercased()
-            // 牌照框节点单独走 applyPlateTexture（图集重绘 + multiply 恒白）：
-            // 整组重跑时跳过它，免得车漆分支把牌照 multiply 染回漆色
-            if nodeName.contains("chepai") { return }
-            for mat in geo.materials {
-                mat.lightingModel = .physicallyBased
-                let key = nodeName + "|" + (mat.name ?? "").lowercased()
-                if key.contains("glass") || key.contains("window") {
-                    // 太阳膜质感（Lu v68 定）：近黑、低金属——像贴了深色膜，
-                    // 不再是 0.25 的淡透光（实机看像没玻璃）。不透明度 = 车模设置「玻璃膜深浅」
-                    //（app.glassTint，默认 0.92 与 v69 烘焙值一致）；原地改，与 setupModelState 口径一致。
-                    mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
-                    mat.metalness.contents = 0.2
-                    mat.roughness.contents = 0.06
-                    mat.transparency = CGFloat(min(max(appearance.glassTint, 0.55), 0.98))
-                } else if key.contains("break") {
-                    // 刹车卡钳（v70）：breaks 材质（带刹车盘贴图），multiply 染色（原色 = 白不变）。
-                    // 必须排在 rim/hub 分支之前——卡钳节点名带 hub（hub_Brake_Disc_*），否则会被轮毂分支抢走
-                    if hasTexture(mat) {
-                        mat.multiply.contents = appearance.caliper.uiColor
-                    } else if appearance.caliper != .original {
-                        mat.diffuse.contents = appearance.caliper.uiColor
-                    }
-                    mat.metalness.contents = 0.35
-                    mat.roughness.contents = 0.45
-                    mat.transparency = 1.0
-                } else if key.contains("tire") || key.contains("tyre") {
-                    if !hasTexture(mat) {
-                        mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
-                    }
-                    mat.metalness.contents = 0.0
-                    mat.roughness.contents = 0.95
-                    mat.transparency = 1.0
-                } else if key.contains("rim") || key.contains("wheel") || key.contains("hub") {
-                    // 轮毂金属件（hub_metal / hub_black_metal）：颜色 = 车模设置「轮毂颜色」
-                    mat.diffuse.contents = appearance.rim.uiColor
-                    mat.metalness.contents = 1.0
-                    mat.roughness.contents = 0.30
-                    mat.transparency = 1.0
-                } else if key.contains("plastic") || key.contains("trim") || key.contains("black") {
-                    if !hasTexture(mat) {
-                        mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
-                    }
-                    mat.metalness.contents = 0.1
-                    mat.roughness.contents = 0.55
-                    mat.transparency = 1.0
-                } else if key.contains("seat") || key.contains("interior") {
-                    if hasTexture(mat) {
-                        // 内饰染色（v70）：座椅（seats_map）与内饰贴图（Interior_Map_1）multiply 染色，
-                        // 原色 = 白（不变）；multiply 只能压暗/染色，深色内饰效果更明显
-                        mat.multiply.contents = appearance.interior.uiColor
-                    } else {
-                        mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
-                    }
-                    // 氛围灯（v70）：只给内饰硬饰板材质（材质名含 interior 且不含 seat，
-                    // 实测即 Interior_Map_1：仪表台/门板/中控整张内饰贴图）发光，座椅不发光
-                    let matName = (mat.name ?? "").lowercased()
-                    if matName.contains("interior") && !matName.contains("seat") {
-                        if let amb = appearance.ambient.emissionColor {
-                            mat.emission.contents = amb
-                            mat.emission.intensity = 0.35
-                        } else {
-                            mat.emission.intensity = 0
-                        }
-                    }
-                    mat.metalness.contents = 0.0
-                    mat.roughness.contents = 0.9
-                    mat.transparency = 1.0
-                } else if key.contains("light") || key.contains("lamp") || key.contains("led") {
-                    // 灯组：原样保留贴图与颜色
-                    mat.metalness.contents = 0.1
-                    mat.roughness.contents = 0.4
-                    mat.transparency = 1.0
-                } else if key.contains("paint") || key.contains("body") || key.contains("door") || key.contains("car") || key.contains("texture") {
-                    // 车漆：有贴图用 multiply 染色保细节，无贴图直接给漆色（paint 由用户所选官方色决定）
-                    if hasTexture(mat) {
-                        mat.multiply.contents = paint
-                    } else {
-                        mat.diffuse.contents = paint
-                    }
-                    mat.metalness.contents = 0.85
-                    mat.roughness.contents = 0.36
-                    mat.transparency = 1.0
-                    paintMats.append(mat)
-                }
-                // 未知材质：保留 USD 原样（diffuse/金属度/粗糙度都不动）
+    /// 返回 true = 车漆材质（供 rebuild 收集 paintMaterials）。
+    private static func applyAppearance(to mat: SCNMaterial, nodeName: String, paint: UIColor,
+                                        appearance: ModelAppearance) -> Bool {
+        mat.lightingModel = .physicallyBased
+        let key = nodeName + "|" + (mat.name ?? "").lowercased()
+        if key.contains("glass") || key.contains("window") {
+            // 太阳膜质感（Lu v68 定）：近黑、低金属——像贴了深色膜，
+            // 不再是 0.25 的淡透光（实机看像没玻璃）。不透明度 = 车模设置「玻璃膜深浅」
+            //（app.glassTint，默认 0.92 与 v69 烘焙值一致）。
+            // v72 四件套一起写到新材质上：diffuse 近黑带蓝（alpha 保持 1）、
+            // transparency = 钳制后的膜深、transparent 贴图清空、透明模式显式 .aOne；
+            // isDoubleSided 沿 v66 起玻璃 clone 的口径（双面渲染，防某些角度玻璃消失）。
+            mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
+            mat.metalness.contents = 0.2
+            mat.roughness.contents = 0.06
+            mat.transparency = CGFloat(min(max(appearance.glassTint, 0.55), 0.98))
+            mat.transparent.contents = nil
+            mat.transparencyMode = .aOne
+            mat.isDoubleSided = true
+        } else if key.contains("break") {
+            // 刹车卡钳（v70）：breaks 材质（带刹车盘贴图），multiply 染色（原色 = 白不变）。
+            // 必须排在 rim/hub 分支之前——卡钳节点名带 hub（hub_Brake_Disc_*），否则会被轮毂分支抢走
+            if hasTexture(mat) {
+                mat.multiply.contents = appearance.caliper.uiColor
+            } else if appearance.caliper != .original {
+                mat.diffuse.contents = appearance.caliper.uiColor
             }
+            mat.metalness.contents = 0.35
+            mat.roughness.contents = 0.45
+            mat.transparency = 1.0
+        } else if key.contains("tire") || key.contains("tyre") {
+            if !hasTexture(mat) {
+                mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
+            }
+            mat.metalness.contents = 0.0
+            mat.roughness.contents = 0.95
+            mat.transparency = 1.0
+        } else if key.contains("rim") || key.contains("wheel") || key.contains("hub") {
+            // 轮毂金属件（hub_metal / hub_black_metal）：颜色 = 车模设置「轮毂颜色」
+            mat.diffuse.contents = appearance.rim.uiColor
+            mat.metalness.contents = 1.0
+            mat.roughness.contents = 0.30
+            mat.transparency = 1.0
+        } else if key.contains("plastic") || key.contains("trim") || key.contains("black") {
+            if !hasTexture(mat) {
+                mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
+            }
+            mat.metalness.contents = 0.1
+            mat.roughness.contents = 0.55
+            mat.transparency = 1.0
+        } else if key.contains("seat") || key.contains("interior") {
+            if hasTexture(mat) {
+                // 内饰染色（v70）：座椅（seats_map）与内饰贴图（Interior_Map_1）multiply 染色，
+                // 原色 = 白（不变）；multiply 只能压暗/染色，深色内饰效果更明显
+                mat.multiply.contents = appearance.interior.uiColor
+            } else {
+                mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+            }
+            // 氛围灯：只给内饰硬饰板材质（材质名含 interior 且不含 seat，
+            // 实测即 Interior_Map_1：仪表台/门板/中控整张内饰贴图）发光，座椅不发光。
+            // v72：强度 0.35 → 1.2（0.35 在深色膜玻璃后实机看不见，Lu 报不生效）
+            let matName = (mat.name ?? "").lowercased()
+            if matName.contains("interior") && !matName.contains("seat") {
+                if let amb = appearance.ambient.emissionColor {
+                    mat.emission.contents = amb
+                    mat.emission.intensity = 1.2
+                } else {
+                    mat.emission.intensity = 0
+                }
+            }
+            mat.metalness.contents = 0.0
+            mat.roughness.contents = 0.9
+            mat.transparency = 1.0
+        } else if key.contains("light") || key.contains("lamp") || key.contains("led") {
+            // 灯组：原样保留贴图与颜色（发光分色由 rebuild 按节点名 token 另行写入，见 B）
+            mat.metalness.contents = 0.1
+            mat.roughness.contents = 0.4
+            mat.transparency = 1.0
+        } else if key.contains("paint") || key.contains("body") || key.contains("door") || key.contains("car") || key.contains("texture") {
+            // 车漆：有贴图用 multiply 染色保细节，无贴图直接给漆色（paint 由用户所选官方色决定）
+            if hasTexture(mat) {
+                mat.multiply.contents = paint
+            } else {
+                mat.diffuse.contents = paint
+            }
+            mat.metalness.contents = 0.85
+            mat.roughness.contents = 0.36
+            mat.transparency = 1.0
+            return true
         }
-        return paintMats
+        // 未知材质：保留 USD 原样（diffuse/金属度/粗糙度都不动）
+        return false
     }
 
     // MARK: 车牌（模型自带前后牌照框，名字含 chepai，与灯组共用 Texture_Map 图集）
@@ -827,15 +831,90 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.scale = SCNVector3(v, v, v)
         }
 
-        /// 已应用到场景的外观参数（updateUIView 按值对比，变了才整组重跑材质处理）
+        /// 已应用到场景的外观参数（updateUIView 按值对比，变了才整组重建材质）
         var appliedPaint: UIColor?
         var appliedAppearance: ModelAppearance?
 
-        /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重应用：
-        /// 原地改共享材质（车漆一直生效的老路子），不 clone 重赋
+        // MARK: 外观材质重建（v72）
+
+        /// 每个 geometry 的原始材质副本（makeUIView 里任何材质处理之前捕获，重建以它为底）。
+        /// 运行时「原地改已渲染材质」在本 App 里反复实机失效（v66/v68 玻璃、v70/v71 五项全灭），
+        /// 而「新建材质对象再整体赋给 geometry」是 applyPlateTexture 一直在用的活路——
+        /// v72 起外观系统整体换成重建式：每次都从未被改过的原始副本出发，不留累积状态。
+        private var pristineMats: [ObjectIdentifier: [SCNMaterial]] = [:]
+
+        /// 当前车灯 emission 强度（applyEffectiveState 的灯光分支维护：开 1.6 / 关 0）。
+        /// rebuild 时写回新材质，保证换外观参数不会把正在亮的灯冲灭。
+        var currentLightIntensity: CGFloat = 0
+
+        /// 灯组节点名 token（usd-core 逐 prim 核过）：大灯两件 / 尾灯四件
+        private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"]
+        private static let taillightTokens = ["weideng_glass", "weideng_red_plastic",
+                                              "weideng_map_c", "weideng_map_fanguangban"]
+
+        /// 捕获原始材质：遍历 root 全部 geometry 节点，每个 geometry 的 materials 各 copy 一份。
+        /// 必须在任何材质处理之前调用（makeUIView 里紧跟 normalize 之后）。
+        func capturePristine(_ root: SCNNode) {
+            var map: [ObjectIdentifier: [SCNMaterial]] = [:]
+            for node in geometryNodes(root) {
+                guard let geo = node.geometry else { continue }
+                map[ObjectIdentifier(geo)] = geo.materials.map { $0.copy() as! SCNMaterial }
+            }
+            pristineMats = map
+        }
+
+        /// 外观重建：遍历全部 geometry 节点（chepai 跳过——牌照材质归 applyPlateTexture 管），
+        /// 每个 geometry 以 pristine 副本为底逐个再 copy 出新材质、按 applyAppearance 的
+        /// 同一套分支规则写外观参数，最后 geo.materials 整体替换成新数组。
+        /// 遍历走 geometryNodes（递归整棵 pivot），门/天窗 pivot 内的节点天然覆盖。
+        /// 灯组在替换后按节点名 token 写入分色 emission（大灯纯白 / 尾灯红，Lu 定），
+        /// 强度取 currentLightIntensity；headlightMats/taillightMats 随之指向新材质。
+        /// 返回收集到的车漆材质（同步 paintMaterials）。
+        @discardableResult
+        func rebuildAppearance(_ root: SCNNode, paint: UIColor,
+                               appearance: ModelAppearance) -> [SCNMaterial] {
+            var paintMats: [SCNMaterial] = []
+            var heads: [SCNMaterial] = []
+            var tails: [SCNMaterial] = []
+            for node in geometryNodes(root) {
+                guard let geo = node.geometry,
+                      let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
+                let nodeName = (node.name ?? "").lowercased()
+                if nodeName.contains("chepai") { continue }
+                let fresh = pristine.map { src -> SCNMaterial in
+                    let m = src.copy() as! SCNMaterial
+                    if SceneCarView.applyAppearance(to: m, nodeName: nodeName,
+                                                    paint: paint, appearance: appearance) {
+                        paintMats.append(m)
+                    }
+                    return m
+                }
+                geo.materials = fresh
+                // 车灯分色（Lu 定：大灯白色、尾灯红色）：emission 写在新材质上，
+                // 强度 = 当前灯光状态，重建不冲灯
+                if Self.headlightTokens.contains(where: { nodeName.contains($0) }) {
+                    for m in fresh {
+                        m.emission.contents = UIColor.white
+                        m.emission.intensity = currentLightIntensity
+                    }
+                    heads.append(contentsOf: fresh)
+                } else if Self.taillightTokens.contains(where: { nodeName.contains($0) }) {
+                    for m in fresh {
+                        m.emission.contents = UIColor(red: 1.0, green: 0.06, blue: 0.04, alpha: 1)
+                        m.emission.intensity = currentLightIntensity
+                    }
+                    tails.append(contentsOf: fresh)
+                }
+            }
+            headlightMats = heads
+            taillightMats = tails
+            return paintMats
+        }
+
+        /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建
         func reapplyAppearance(paint: UIColor, appearance: ModelAppearance) {
             guard let pivot = carPivot else { return }
-            paintMaterials = SceneCarView.applyMaterials(pivot, paint: paint, appearance: appearance)
+            paintMaterials = rebuildAppearance(pivot, paint: paint, appearance: appearance)
             appliedPaint = paint
             appliedAppearance = appearance
         }
@@ -1194,53 +1273,20 @@ private struct SceneCarView: UIViewRepresentable {
             return pivot
         }
 
-        /// 模型状态动画地基（模型加载完成后调一次）：玻璃加深、车灯材质克隆、
-        /// 车门 / 天窗 / 后备箱 pivot 化。只动展示层；凡要改的材质先 clone 再改，
-        /// 不污染共享材质（车漆 atlas、light_glass 都是多处共享的）。
+        /// 模型状态动画地基（模型加载完成后调一次）：纯骨架——车门 / 后视镜 /
+        /// 天窗 / 后备箱 pivot 化。材质不在这里碰：玻璃与车灯已并入 v72 的外观重建
+        ///（rebuildAppearance 在 makeUIView 里先于本函数执行；旧版在这里 clone 玻璃/
+        /// 车灯材质与重建双路打架，已整段删除）。只动展示层。
         func setupModelState(_ carRoot: SCNNode) {
-            // —— 1. 玻璃太阳膜（Lu：要像贴了一层太阳膜；v66 的 0.62+高金属实机仍透）——
-            // 车身玻璃 + 天窗前后片 + 四门玻璃：clone 后换近黑带蓝、近不透、低金属
-            // （膜不是镜子）、留一点光泽高光；清掉透明度贴图防它把不透明度乘下去。
-            // 灯玻璃不在此列（只走车灯那条，见 lampMaterials）。
-            let tintTokens = ["car_body_top_glass_1", "car_body_top_glass", "car_body_glass",
-                              "lf_door_glass", "rf_door_glass", "lr_door_glass", "rr_door_glass"]
-            // 不透明度与 applyMaterials 同口径：读车模设置「玻璃膜深浅」（app.glassTint，未设 = 0.92）
-            let tintRaw = UserDefaults.standard.object(forKey: "app.glassTint") != nil
-                ? UserDefaults.standard.double(forKey: "app.glassTint") : 0.92
-            let tintValue = CGFloat(min(max(tintRaw, 0.55), 0.98))
-            for node in geometryNodes(carRoot) {
-                let name = (node.name ?? "").lowercased()
-                guard tintTokens.contains(where: { name.contains($0) }),
-                      let geo = node.geometry else { continue }
-                geo.materials = geo.materials.map { src in
-                    let m = src.copy() as! SCNMaterial
-                    m.diffuse.contents = UIColor(red: 0.02, green: 0.025, blue: 0.035, alpha: 1)
-                    m.transparency = tintValue
-                    m.roughness.contents = 0.08
-                    m.metalness.contents = 0.2
-                    m.transparent.contents = nil
-                    m.isDoubleSided = true
-                    return m
-                }
-            }
-
-            // —— 2. 车灯材质（emission 强度由 applyModelState 按锁状态驱动）——
-            headlightMats = lampMaterials(carRoot,
-                tokens: ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"],
-                emission: UIColor(red: 1.0, green: 0.93, blue: 0.78, alpha: 1))
-            taillightMats = lampMaterials(carRoot,
-                tokens: ["weideng_glass", "weideng_red_plastic", "weideng_map_c"],
-                emission: UIColor(red: 1.0, green: 0.08, blue: 0.05, alpha: 1))
-
             // —— 3. 四门 pivot（铰链按门组 bbox 运行时求）——
             doorRigs = ["lf_door_", "rf_door_", "lr_door_", "rr_door_"].map { prefix in
                 makeDoorRig(carRoot, prefix: prefix)
             }
 
-            // —— 3b. 后视镜 pivot（v70 新 rig：镜子已随门组进了门 pivot，这里再给它
+            // —— 3b. 后视镜 pivot（镜子已随门组进了门 pivot，这里再给它
             // 套一层自己的子 pivot 供折叠旋转；门开合与镜折是父子两层，互不干扰）——
-            mirrorRigs = ["lf_door_daochejing", "rf_door_daochejing"].compactMap { token in
-                makeMirrorRig(carRoot, token: token)
+            mirrorRigs = ["lf_door_", "rf_door_"].compactMap { prefix in
+                makeMirrorRig(carRoot, prefix: prefix)
             }
 
             // —— 5a. 天窗 pivot（前片 car_body_top_glass；后片 _1 是全景玻璃，不动）——
@@ -1256,34 +1302,27 @@ private struct SceneCarView: UIViewRepresentable {
                 sunroofSlide = (bb.max.z - bb.min.z) * 0.82
             }
 
-            // —— 5b. 后备箱 pivot（houbeixiang_* 与 trunk_* 整组跟盖走：盖面、内衬、撑杆、后牌照板）——
+            // —— 5b. 后备箱 pivot（v72 修正组员与铰链）——
+            // 只收 trunk_ 前缀的盖组（盖面 cheqi×2、内衬 neishi、后牌照板 map_c_chepai、
+            // 标志 metal_logo、plastic、撑杆 shengjianggan、logo_red）。
+            // houbeixiang_* 两个节点（map_c 是箱体/围板网格：z 跨 −2.26..−1.05、y 到 1.20；
+            // plastic 是箱内小件）是固定箱体，绝不进旋转组——v71 把它混进来又按含它的
+            // 并集 bbox 求铰链（maxZ 被拉到 −1.05），铰链跑到盖子前方约 0.8 单位，
+            // 开盖时整组被甩上天（Lu 截图实证）。
             let trunkNodes = topmostNodes(carRoot) { name in
-                name.contains("houbeixiang_") || name.contains("trunk_")
+                name.contains("trunk_")
             }
             if let first = trunkNodes.first, let parent = first.parent {
-                let bb = unionBBox(trunkNodes.flatMap { geometryNodes($0) }, in: parent)
-                let hinge = SCNVector3(0, bb.max.y - 0.05, bb.max.z - 0.03)
+                // 铰链只按盖面两件（trunk_cheqi*）的并集 bbox 求：实测盖面
+                // y 最高 1.17、z 最前 −1.85，铰链落在盖子前上缘
+                let lidGeos = trunkNodes.flatMap { geometryNodes($0) }.filter {
+                    ($0.name ?? "").lowercased().contains("trunk_cheqi")
+                }
+                let bb = unionBBox(lidGeos.isEmpty ? trunkNodes.flatMap { geometryNodes($0) } : lidGeos,
+                                   in: parent)
+                let hinge = SCNVector3(0, bb.max.y - 0.03, bb.max.z - 0.02)
                 trunkPivot = makePivot(parent: parent, at: hinge, nodes: trunkNodes)
             }
-        }
-
-        /// 车灯材质克隆收集：命中节点的材质 clone 后设 emission 色、强度归零待驱动
-        private func lampMaterials(_ root: SCNNode, tokens: [String], emission: UIColor) -> [SCNMaterial] {
-            var mats: [SCNMaterial] = []
-            for node in geometryNodes(root) {
-                let name = (node.name ?? "").lowercased()
-                guard tokens.contains(where: { name.contains($0) }),
-                      let geo = node.geometry else { continue }
-                let cloned = geo.materials.map { src -> SCNMaterial in
-                    let m = src.copy() as! SCNMaterial
-                    m.emission.contents = emission
-                    m.emission.intensity = 0
-                    return m
-                }
-                geo.materials = cloned
-                mats.append(contentsOf: cloned)
-            }
-            return mats
         }
 
         /// 一扇门的 pivot 骨架：该门全部前缀节点保位姿挂到铰链 pivot 下；
@@ -1318,24 +1357,36 @@ private struct SceneCarView: UIViewRepresentable {
                            glassHeight: glassHeight)
         }
 
-        /// 一面后视镜的折叠骨架（v70）：镜子顶层节点（lf/rf_door_daochejing，此时已在门 pivot 内）
+        /// 一面后视镜的折叠骨架（v70 建、v72 改三件套）：整组节点（此时已在门 pivot 内）
         /// 保世界变换挂到一个子 pivot 下，折叠 = 子 pivot 绕竖轴（Y）旋转。
-        /// 铰链点取镜子 bbox 的内侧下缘：x = 靠车身中线的一侧（左镜 min.x / 右镜 max.x）、
+        /// v72 根因修正：`*_door_daochejing` 节点下只有镜片一个 mesh，镜壳是同门的另两个
+        /// 独立节点——`*_door_black_plastic_1`（壳体）与 `*_door_shitiao_map_c`（镀铬饰条），
+        /// usd-core 实测三件 bbox 都挤在镜位小范围（左例：镜片 x[0.86,1.02] y[1.00,1.13]
+        /// z[0.64,0.72]；壳体 x[0.80,1.04] y[0.93,1.03] z[0.62,0.88]；饰条与壳体几乎同域）。
+        /// v70 只转镜片 → Lu 报「只折叠了镜片」。v72 按门前缀收齐三件一起转；
+        /// 哪件缺失就少收哪件（镜片必在，缺了整面镜 rig 不建）。
+        /// 铰链点取三件并集 bbox 的内侧下缘：x = 靠车身中线的一侧（左镜 min.x / 右镜 max.x）、
         /// y = min.y、z = 前后中点——贴着镜座根部转，收拢轨迹最像真车电动折叠。
         /// 折叠符号验算（模型车头 +Z、右手系绕 +Y 旋转 (x,z) → (x·cosθ + z·sinθ, −x·sinθ + z·cosθ)）：
         /// 左镜（+x 侧）外端相对铰链位移 (+d, 0)，θ = +75° 时外端 z 分量 = −d·sin75° < 0，
         /// 即向车尾（−Z）收拢贴向车门 → 左镜 +75°；右镜镜像对称 → −75°。
-        private func makeMirrorRig(_ carRoot: SCNNode, token: String) -> MirrorRig? {
-            guard let node = topmostNodes(carRoot, matching: { $0.contains(token) }).first,
-                  let parent = node.parent else { return nil }
-            let geos = geometryNodes(node)
+        private func makeMirrorRig(_ carRoot: SCNNode, prefix: String) -> MirrorRig? {
+            let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c"]
+            // 组合谓词一把收：topmost 语义保证收到的节点互不为祖先/后代
+            let nodes = topmostNodes(carRoot) { name in
+                name.contains(prefix) && tokens.contains(where: { name.contains($0) })
+            }
+            // 镜片必在；其余两件有几件收几件
+            guard let pane = nodes.first(where: { ($0.name ?? "").lowercased().contains("daochejing") }),
+                  let parent = pane.parent else { return nil }
+            let geos = nodes.flatMap { geometryNodes($0) }
             guard !geos.isEmpty else { return nil }
             let bb = unionBBox(geos, in: parent)
-            let left = (bb.min.x + bb.max.x) / 2 > 0   // 与门 rig 同口径：+x = 左
+            let left = prefix.hasPrefix("lf")   // 与门 rig 同口径：+x = 左
             let hinge = SCNVector3(left ? bb.min.x : bb.max.x,
                                    bb.min.y,
                                    (bb.min.z + bb.max.z) / 2)
-            let pivot = makePivot(parent: parent, at: hinge, nodes: [node])
+            let pivot = makePivot(parent: parent, at: hinge, nodes: nodes)
             return MirrorRig(pivot: pivot,
                              foldedAngle: (left ? Float(75) : Float(-75)) * .pi / 180)
         }
@@ -1367,12 +1418,14 @@ private struct SceneCarView: UIViewRepresentable {
             let prev = lastEffectiveState
             lastEffectiveState = s
 
-            // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变
+            // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变（v72：亮度 1.0 → 1.6，
+            // 且同步维护 currentLightIntensity，外观重建时写回新材质不冲灯）
             if first || prev?.lightsOn != s.lightsOn {
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = first ? 0 : 0.4
                 SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                let v: CGFloat = s.lightsOn ? 1.0 : 0
+                let v: CGFloat = s.lightsOn ? 1.6 : 0
+                currentLightIntensity = v
                 for m in headlightMats { m.emission.intensity = v }
                 for m in taillightMats { m.emission.intensity = v }
                 SCNTransaction.commit()

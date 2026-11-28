@@ -354,16 +354,23 @@ struct HomeView: View {
                        active: demoFollowReal) { demoFollowReal.toggle() }
                 .frame(maxWidth: 170)
                 .frame(maxWidth: .infinity, alignment: .center)
+            // 退出演示模式：与「动态跟随」同款胶囊（圆角框 + 浅底 + 发丝描边，居中限宽 170；
+            // v72 修正——此前是裸文字没框，Lu 指）
             Button {
                 withAnimation(.easeInOut(duration: 0.35)) { demoMode = false }
             } label: {
                 Text("退出演示模式")
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Color.titanium)
-                    .padding(.vertical, 2)
-                    .contentShape(Rectangle())
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 12)
+                    .background(RoundedRectangle(cornerRadius: 18).fill(Color.softWhite.opacity(0.07)))
+                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline, lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 18))
             }
             .buttonStyle(PressableButtonStyle())
+            .frame(maxWidth: 170)
+            .frame(maxWidth: .infinity, alignment: .center)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
