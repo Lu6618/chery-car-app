@@ -380,6 +380,34 @@ struct GlassIconButton: View {
     }
 }
 
+/// 车辆最后上线时间（状态快照 time 字段 = 车最后一次上报的时间）：
+/// 一行小字、居中，放在子页顶部（Lu 定：车辆位置页与行程记录页都要）
+struct LastOnlineBar: View {
+    @EnvironmentObject private var store: AppStore
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 11))
+            .foregroundStyle(Color.dimText)
+            .lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .center)
+    }
+
+    private var text: String {
+        let raw = store.condStr("time")
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        if let d = f.date(from: raw) {
+            let g = DateFormatter()
+            g.locale = Locale(identifier: "zh_CN")
+            g.dateFormat = "M月d日 HH:mm"
+            return "最后上线 " + g.string(from: d)
+        }
+        return (raw.isEmpty || raw == "-") ? "最后上线 暂无数据" : "最后上线 \(raw)"
+    }
+}
+
 /// 子页页眉：左返回（液态玻璃圆钮，v48）+ 居中标题（仿视频子页感）
 struct SubPageHeader: View {
     let title: String

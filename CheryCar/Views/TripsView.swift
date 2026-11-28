@@ -65,6 +65,7 @@ struct TripsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                LastOnlineBar()
                 dateBar
                 weekStrip
                 if store.tripsLoading && showingStaleDay {

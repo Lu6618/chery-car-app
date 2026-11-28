@@ -12,6 +12,8 @@ struct LocationView: View {
 
     var body: some View {
         VStack(spacing: 0) {
+            LastOnlineBar()
+                .padding(.vertical, 6)
             if let coord = store.coordinate {
                 mapWithInfo(coord)
             } else {
