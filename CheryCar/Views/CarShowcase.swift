@@ -375,10 +375,16 @@ private struct SceneCarView: UIViewRepresentable {
         }
     }
 
-    /// 前后牌照面片：挂在 pivot 下随车旋转；尺寸/位置先换算到归一化空间再除以 pivot 缩放
+    /// 前后牌照面片：挂在 pivot 下随车旋转。
+    /// 关键：模型在 pivot 本地空间里不以原点为中心（归一化是靠 pivot.position 在场景里居中的），
+    /// 所以牌照位置必须按 pivot 包围盒算——x 取包围盒中点、z 取前后极值、y 从包围盒底边量起，
+    /// 尺寸/高度先按归一化空间取值再除以 pivot 缩放换回本地单位。
     private static func addPlates(to pivot: SCNNode, text: String, coordinator: Coordinator) {
-        let s = CGFloat(pivot.scale.x)
-        guard s > 0 else { return }
+        let sf = pivot.scale.x
+        guard sf > 0 else { return }
+        let s = CGFloat(sf)
+        let (minB, maxB) = pivot.boundingBox
+        let cx = (minB.x + maxB.x) / 2
         let img = plateImage(text)
         func makeNode(rear: Bool) -> SCNNode {
             let geo = SCNPlane(width: 0.42 / s, height: 0.193 / s)
@@ -390,10 +396,10 @@ private struct SceneCarView: UIViewRepresentable {
             geo.materials = [mat]
             let node = SCNNode(geometry: geo)
             if rear {
-                node.position = SCNVector3(0, Float(0.55 / s), Float(-2.212 / s))
+                node.position = SCNVector3(cx, minB.y + 0.60 / sf, minB.z - 0.012 / sf)
                 node.eulerAngles = SCNVector3(0, Float.pi, 0)
             } else {
-                node.position = SCNVector3(0, Float(0.45 / s), Float(2.212 / s))
+                node.position = SCNVector3(cx, minB.y + 0.44 / sf, maxB.z + 0.012 / sf)
             }
             coordinator.plateMaterials.append(mat)
             return node
