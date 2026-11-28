@@ -840,7 +840,8 @@ private struct SceneCarView: UIViewRepresentable {
 
         /// 模型大小：normalize 归一化系数（baseScale）× 有效系数。用户系数
         /// （userScale，设置页 app.modelScale，0.85–1.25）只作用于首页；
-        /// 俯视（车控页）时有效系数恒为 1.0，模型恢复基准大小（Lu v69 要求）。
+        /// 俯视（车控页）时有效系数恒为 0.8（v88，Lu 定：俯视车模缩小到
+        /// 80%；v69 时曾定 1.0，本版改掉）。两边互不影响。
         /// 有效 scale 统一在 applyModelScale() 里按 isTop 计算，setCarPivot /
         /// setModelScale / setTop 三处都走它。只改 pivot.scale，与驶入动画动的
         /// position/eulerAngles、俯视与自转的旋转都互不冲突。
@@ -856,7 +857,7 @@ private struct SceneCarView: UIViewRepresentable {
 
         private func applyModelScale() {
             guard let pivot = carPivot else { return }
-            let v = baseScale * (isTop ? 1 : userScale)
+            let v = baseScale * (isTop ? 0.8 : userScale)
             pivot.scale = SCNVector3(v, v, v)
         }
 
@@ -1333,8 +1334,8 @@ private struct SceneCarView: UIViewRepresentable {
             cancelIntro(pivot)
             yaw = pivot.eulerAngles.y
             SCNTransaction.begin()
-            // 模型大小只跟首页：进俯视恢复基准、回首页恢复用户系数，
-            // 放在事务里与视角切换一起 0.5 秒过渡
+            // 模型大小：进俯视切 0.8、回首页恢复用户系数（v88），
+            // 放在事务里与视角切换一起 0.5 秒过渡、同步插值不跳变
             applyModelScale()
             SCNTransaction.animationDuration = 0.5
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -1573,9 +1574,9 @@ private struct SceneCarView: UIViewRepresentable {
                 hoodPivot = makePivot(parent: carRoot, at: hinge, nodes: hoodNodes)
             }
 
-            // —— 5d. 发动机舱盖板（v85：模型机舱是空腔、开盖露黑洞；v82 的
-            // 自建内件被 Lu 否掉，改一块带 CHERY 字的平面盖板铺满舱口，静态
-            // 挂 carRoot，盖合时藏在机盖下、开盖时露出；见 setupEngineBay）——
+            // —— 5d. 发动机舱盖板（v88：机盖几何克隆下沉封口，静态挂
+            // carRoot、不进 hood rig，盖合时藏在机盖下、开盖时露出；
+            // 见 setupEngineBay）——
             setupEngineBay(carRoot)
 
             // —— 6. 氛围灯光带（v73：环绕式光带，替代 v72 的整面内饰发光）——
@@ -1652,70 +1653,124 @@ private struct SceneCarView: UIViewRepresentable {
             }
         }
 
-        /// 发动机舱盖板（v85 立项，v86 改真·平面填充）：模型的机舱是空腔
-        /// （离线高度图实测：z 1.26–2.04 中央 83% 采样点在机盖下方无任何
-        /// 表面，开盖直透地面是黑洞）。v85 用 0.05 厚 SCNBox 铺舱口，Lu
-        /// 实测说「不是平面填充」——侧面与边缘缝让它看着是块凸起的板。
-        /// v86 改零厚度 SCNPlane 水平铺在 y 0.60（低于机盖下表面最低点
-        /// 0.82，盖合不打架），材质就一张 engineCoverTexture（深炭灰底 +
-        /// 中央白色 CHERY 字）；平面下方 y 0.45 再补一块同尺寸纯深灰哑光
-        /// 平板兜底，边缘露缝时看到的是深灰而不是黑洞。贴图方向与 v85
-        /// 同口径：画布顶边落在 −Z（挡风玻璃）侧，文字在画布里正着画，
-        /// 字母顶部朝挡风玻璃——俯视视角车头朝下时正读。节点名
-        /// enginebay 前缀，静态挂 carRoot 不进任何 rig，
-        /// rebuildAppearance 按名跳过（建于 capturePristine 之后、无副本）。
+        /// 发动机舱盖板（v88 定版，Lu 亲自定的原理）：不再量舱口轮廓——
+        /// 把引擎盖板（yinqinggai_panel）的几何原样克隆一份，按机盖闭合
+        /// 位姿保世界变换挂回 carRoot，再整体下沉到顶面 y 0.60。形状与
+        /// 舱口天然严丝合缝，开盖时克隆留在原地封口；它不进 hood rig，
+        /// 机盖开合与它无关。历史：v85 矩形 Box、v86 矩形平面都按估的
+        /// 舱口尺寸（1.58 × 0.99、中心 z 1.745）做，Lu 实测后半舱没盖满
+        /// ——矩形与真实开口对不上，克隆路线让这个问题不复存在。
+        /// 下沉量运行时按机盖 bbox 求：sink = bb.max.y − 0.60（离线核对：
+        /// 机盖 carRoot 空间 bbox x ±0.806、y 0.820–0.997、z 1.187–2.237，
+        /// sink ≈ 0.397；克隆面与周边板件的关系离线验过——舱中央下方是
+        /// 底盘面 y≈0.20、克隆面 0.48–0.59 远在其上；后缘压到风挡根部
+        /// 雨刮盖板（0.95）之下、前角压到翼子板/灯框边（0.83）之下、
+        /// 两侧压到内衬边（0.68–0.71）之下，全是「盖沿塞进周边板件下方」
+        /// 的自然关系，无共面 z 争）。克隆几何必须 copy 出新对象再换
+        /// 材质：与原机盖共用同一 geometry 对象的话，换材质会连真机盖
+        /// 一起换、且新对象不在 pristineMats 里、rebuildAppearance 的
+        /// guard 天然跳过（节点名再改 enginebay 前缀做双保险）。
+        /// CHERY 字不套克隆几何（它的 UV 是车漆图集，字必乱）：单独一
+        /// 块小平面贴在克隆盖板中央上方，贴图只有白字、其余全透明。
         private func setupEngineBay(_ carRoot: SCNNode) {
             let charcoal = UIColor(red: 0.115, green: 0.12, blue: 0.13, alpha: 1)
-            // 兜底平板（y 0.45）：纯深灰哑光、无字无件，只挡边缘露缝的黑洞
+            guard let hoodTop = topmostNodes(carRoot) { $0 == "yinqinggai_panel" }.first,
+                  let hoodParent = hoodTop.parent else { return }
+            let bb = unionBBox(geometryNodes(hoodTop), in: carRoot)
+            let cx = (bb.min.x + bb.max.x) / 2
+            let cz = (bb.min.z + bb.max.z) / 2
+            // 下沉量：克隆顶面落到 y 0.60（与 v86/v87 平板同高，盖合时
+            // 在机盖下表面最低点 0.82 之下、不打架）
+            let sink = bb.max.y - 0.60
+
+            // 兜底平板（y 0.40）：按机盖 bbox 尺寸放大到整幅开口，纯深灰
+            // 哑光、无字无件；低于克隆最低点（前唇 ≈0.42）、高于舱底
+            // 底盘面（≈0.20），只挡斜角下边缘万一露出的黑洞
             let backMat = SCNMaterial()
             backMat.lightingModel = .physicallyBased
             backMat.diffuse.contents = charcoal
             backMat.roughness.contents = 0.7
             backMat.metalness.contents = 0.05
             backMat.isDoubleSided = true
-            let back = SCNNode(geometry: SCNPlane(width: 1.58, height: 0.99))
+            let back = SCNNode(geometry: SCNPlane(width: CGFloat(bb.max.x - bb.min.x),
+                                                  height: CGFloat(bb.max.z - bb.min.z)))
             back.geometry?.materials = [backMat]
             back.name = "enginebayBackPlate"
-            // 舱口 x ±0.79、z 1.25–2.24 → 中心 z = (1.25 + 2.24) / 2
-            back.position = SCNVector3(0, 0.45, 1.745)
+            back.position = SCNVector3(cx, 0.40, cz)
             back.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
             carRoot.addChildNode(back)
-            // 主盖板（y 0.60）：零厚度平面，一张品牌字贴图铺满、单面朝上
-            //（isDoubleSided 保底，斜角下也不会消失）
-            let topMat = SCNMaterial()
-            topMat.lightingModel = .physicallyBased
-            topMat.diffuse.contents = Self.engineCoverTexture(base: charcoal)
-            topMat.roughness.contents = 0.55
-            topMat.metalness.contents = 0.1
-            topMat.isDoubleSided = true
-            let cover = SCNNode(geometry: SCNPlane(width: 1.58, height: 0.99))
-            cover.geometry?.materials = [topMat]
+
+            // 主盖板：机盖几何克隆 + 深炭灰哑光纯色材质
+            let coverMat = SCNMaterial()
+            coverMat.lightingModel = .physicallyBased
+            coverMat.diffuse.contents = charcoal
+            coverMat.roughness.contents = 0.6
+            coverMat.metalness.contents = 0.05
+            coverMat.isDoubleSided = true
+            let cover = hoodTop.clone()
+            var stack: [SCNNode] = [cover]
+            while let n = stack.popLast() {
+                if let g = n.geometry {
+                    let copy = g.copy() as! SCNGeometry
+                    copy.materials = [coverMat]
+                    n.geometry = copy
+                }
+                n.name = "enginebayCoverPart"
+                stack.append(contentsOf: n.childNodes)
+            }
             cover.name = "enginebayCoverPlate"
-            cover.position = SCNVector3(0, 0.60, 1.745)
-            cover.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
             carRoot.addChildNode(cover)
+            // 保世界变换协议（同 makePivot）：先按原父级把闭合位姿换算到
+            // carRoot 空间，再沿 y 下沉 sink
+            cover.transform = carRoot.convertTransform(hoodTop.transform, from: hoodParent)
+            cover.position.y -= sink
+
+            // CHERY 字小平面：平放在克隆盖板中央上方。高度 = 克隆顶面
+            // − 0.004 = 0.596（离线核对，carRoot 空间：平面足迹内克隆面
+            // 最高 ≈0.590、在足迹后缘 z≈1.48 处，字面高出 0.006 不相交；
+            // 字形区（z 1.68–1.75）克隆面 ≈0.55–0.56，字浮高约 0.04，
+            // 透明底 + 俯视为主视角，看不出浮）。字向与旧口径一致：
+            // 画布顶边朝 −Z（挡风玻璃），俯视车头朝下时正读
+            let letterMat = SCNMaterial()
+            letterMat.lightingModel = .physicallyBased
+            let letters = Self.engineCoverLettersTexture()
+            letterMat.diffuse.contents = letters
+            letterMat.transparent.contents = letters
+            letterMat.roughness.contents = 0.55
+            letterMat.metalness.contents = 0.1
+            letterMat.isDoubleSided = true
+            letterMat.writesToDepthBuffer = false
+            let letterNode = SCNNode(geometry: SCNPlane(width: 0.75, height: 0.47))
+            letterNode.geometry?.materials = [letterMat]
+            letterNode.name = "enginebayCoverLetters"
+            letterNode.position = SCNVector3(cx, bb.max.y - sink - 0.004, cz)
+            letterNode.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+            letterNode.renderingOrder = 5
+            carRoot.addChildNode(letterNode)
         }
 
-        /// 机舱盖板贴图：底色与盖板同色，中央一行白色粗体 CHERY（字距
-        /// 拉开，照真车发动机罩盖品牌字的排法；v86 应 Lu 要求字号减半，
-        /// 205 → 100）。画布长宽比贴合盖板（1.58 × 0.99）；文字在画布
-        /// 里正着画——平面 euler −π/2 铺平后画布顶边落在 −Z 侧，字母
-        /// 顶部因此朝挡风玻璃、俯视正读（与 v85 的 Box 顶面同口径）
-        private static func engineCoverTexture(base: UIColor) -> UIImage {
+        /// 机舱盖板 CHERY 字贴图：全透明底、只有中央一行白色粗体 CHERY。
+        /// 画布 1024 × 642 与小平面（0.75 × 0.47）同宽高比；字号按
+        /// 「与 v87 平板时代的字同大」反推——旧口径是 100pt 画在映射到
+        /// 1.58 宽平板的画布上，字宽约占画布 42%；小平面的画布映射到
+        /// 0.75 宽，要字宽不变（≈0.67），字号放大约 2.1 倍 → 210pt、
+        /// kern 31。文字在画布里正着画——平面 euler −π/2 铺平后画布
+        /// 顶边落在 −Z 侧，字母顶部朝挡风玻璃、俯视正读（历版同口径）
+        private static func engineCoverLettersTexture() -> UIImage {
             let size = CGSize(width: 1024, height: 642)
-            return UIGraphicsImageRenderer(size: size).image { _ in
-                base.setFill()
-                UIRectFill(CGRect(origin: .zero, size: size))
-                let font = UIFont.systemFont(ofSize: 100, weight: .heavy)
+            let format = UIGraphicsImageRendererFormat()
+            format.opaque = false
+            return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+                let font = UIFont.systemFont(ofSize: 210, weight: .heavy)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: font,
                     .foregroundColor: UIColor(white: 0.93, alpha: 1),
-                    .kern: 15,
+                    .kern: 31,
                 ]
                 let text = NSAttributedString(string: "CHERY", attributes: attrs)
                 let ts = text.size()
                 // kern 给末字也加一份字距，居中时回补半份免得视觉偏左
-                text.draw(at: CGPoint(x: (size.width - ts.width) / 2 + 7.5,
+                text.draw(at: CGPoint(x: (size.width - ts.width) / 2 + 15.5,
                                       y: (size.height - ts.height) / 2))
             }
         }

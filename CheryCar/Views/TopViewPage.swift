@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// 车控面板（首页俯视模式下在展示区下方原地切换出来）：执行反馈 + 全部控制项网格。
-/// 可用（A 线，PIN 流程）：解锁 / 上锁 / 启动-熄火（2026-11-28 抓包接通）。其余功能已按 Lu 要求
-/// 「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通（后备箱 / 空调 / 寻车 / 车窗通风 /
-/// 开车窗 / 开天窗 / 天窗翘起 / 座椅加热 / 座椅通风），不做假功能。
+/// 解锁 / 上锁 / 启动-熄火已接通（A 线，PIN 流程），但入口只留首页——v88 应 Lu 要求
+/// 删掉本页的重复瓷砖。其余功能已按 Lu 要求「点亮」（正常亮度、可按压），A 线参数
+/// 等 Lu 抓包后接通（后备箱 / 空调 / 寻车 / 车窗通风 / 开车窗 / 开天窗 / 天窗翘起 /
+/// 座椅加热 / 座椅通风），不做假功能。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
     // 订阅背景色（v53）：主题色变化时本面板直接重绘，前景 token 跟着翻转（同 HomeView 的修复）
@@ -41,18 +42,12 @@ struct ControlPanelView: View {
 
     private var controlGrid: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
-            tile(icon: "lock.open.fill", label: "解锁",
-                 indicator: doorLockText(store) == "未锁") { store.requestDoor(lock: false) }
-            tile(icon: "lock.fill", label: "上锁",
-                 indicator: doorLockText(store) == "已锁") { store.requestDoor(lock: true) }
+            // v88：解锁/上锁/启动三块瓷砖删除（Lu 定：与首页重复，入口只留首页），
+            // 余 9 块按 3 列自然补位成整齐 3 行
             tile(icon: "fan.fill", label: "空调") {}
             tile(icon: "speaker.wave.3.fill", label: "寻车") {}
             tile(icon: "car.rear.fill", label: "开后备箱") {}
             tile(icon: "wind", label: "车窗通风") {}
-            tile(icon: "power", label: "启动") {
-                let es = store.condStr("engineState")
-                store.requestEngine(start: es == "0" || es == "-")
-            }
             tile(icon: "car.window.right", label: "开车窗") {}
             tile(icon: "sun.max.fill", label: "开天窗") {}
             tile(icon: "chevron.up.square.fill", label: "天窗翘起") {}
