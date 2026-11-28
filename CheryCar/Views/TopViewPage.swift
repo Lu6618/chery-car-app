@@ -37,7 +37,7 @@ struct ControlPanelView: View {
     // MARK: 全部控制项（3 列网格）
 
     private var controlGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 0), count: 3), spacing: 2) {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
             tile(icon: "lock.open.fill", label: "解锁",
                  indicator: doorLockText(store) == "未锁") { store.requestDoor(lock: false) }
             tile(icon: "lock.fill", label: "上锁",
@@ -78,8 +78,12 @@ struct ControlPanelView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .contentShape(Rectangle())
+            .padding(.vertical, 12)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.hairline, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(pending)
