@@ -16,11 +16,15 @@ struct HomeView: View {
         VStack(spacing: 0) {
             header
                 .entrance(0)
-            statusStrip
-                .padding(.top, 22)
-                .entrance(0)
+            // 油量/续航只在 3/4 首页显示；俯视模式隐藏，让位给更大的模型
+            if !topMode {
+                statusStrip
+                    .padding(.top, 22)
+                    .entrance(0)
+                    .transition(.opacity)
+            }
             CarShowcase(onTopModeChange: { topMode = $0 })
-                .frame(height: 308)
+                .frame(height: topMode ? 344 : 308)
                 .padding(.top, 10)
                 .padding(.horizontal, -Space.pagePad)
                 .entrance(1)

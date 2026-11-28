@@ -163,6 +163,7 @@ private struct SceneCarView: UIViewRepresentable {
         // 环境反射（PBR 金属漆面需要）：代码生成的暗色渐变环境图
         scene.lightingEnvironment.contents = Self.environmentImage()
         scene.lightingEnvironment.intensity = Self.envIntensity(bg)
+        context.coordinator.baseEnvIntensity = Self.envIntensity(bg)
 
         // 相机（默认前 3/4 视角）
         let camNode = SCNNode()
@@ -200,6 +201,7 @@ private struct SceneCarView: UIViewRepresentable {
         spot.position = SCNVector3(0, 9, 2.5)
         spot.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(spot)
+        context.coordinator.spotNode = spot
 
         // 无地面、无车底阴影：地面/阴影都会在背景上留下色块，纯色一体化优先（Lu 要求移除阴影）
 
@@ -220,9 +222,12 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
-        // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）
+        // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）；
+        // 俯视中保持压低的环境反射（车顶强反光抑制，见 Coordinator.setTop）
+        context.coordinator.baseEnvIntensity = Self.envIntensity(bg)
         uiView.scene?.background.contents = bg
-        uiView.scene?.lightingEnvironment.intensity = Self.envIntensity(bg)
+        uiView.scene?.lightingEnvironment.intensity =
+            Self.envIntensity(bg) * (context.coordinator.isTopView ? 0.35 : 1.0)
     }
 
     /// 深色背景下提一点环境光强，保证银车在黑底上不发暗
@@ -375,6 +380,11 @@ private struct SceneCarView: UIViewRepresentable {
         private var restUp = SCNVector3(0, 1, 0)
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
+        weak var scnView: SCNView?
+        weak var spotNode: SCNNode?
+        /// 当前背景色对应的环境光基准强度（俯视时在此基础上压低，减弱车顶反光）
+        var baseEnvIntensity: CGFloat = 0.38
+        var isTopView: Bool { isTop }
         private var yaw: Float = 0
         private var lastPanEnd: Date = .distantPast
         private var resumeWork: DispatchWorkItem?
@@ -413,6 +423,7 @@ private struct SceneCarView: UIViewRepresentable {
         }
 
         func attach(view: SCNView) {
+            scnView = view
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             pan.delegate = self
             view.addGestureRecognizer(pan)
@@ -507,12 +518,17 @@ private struct SceneCarView: UIViewRepresentable {
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0.8
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            // 俯视时压低环境反射与顶部 spot：车顶正对环境亮条和头顶光源会拉出强反光，俯视下尤其明显
+            if let scene = scnView?.scene {
+                scene.lightingEnvironment.intensity = baseEnvIntensity * (top ? 0.35 : 1.0)
+            }
+            spotNode?.light?.intensity = top ? 120 : 400
             if top {
                 let twoPi: Float = .pi * 2
                 let target = Self.topViewYawBase + twoPi * ((yaw - Self.topViewYawBase) / twoPi).rounded()
                 yaw = target
                 pivot.eulerAngles = SCNVector3(0, target, 0)
-                restPos = SCNVector3(0, 6.0, 0.02)
+                restPos = SCNVector3(0, 5.2, 0.02)
                 restTarget = SCNVector3(0, 0.3, 0)
                 restUp = SCNVector3(0, 0, -1)
                 Self.setCamera(cam, position: restPos,
