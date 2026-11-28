@@ -1276,7 +1276,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 一面后视镜的动画骨架：内侧下缘子 pivot + 折叠目标 yaw（符号见 makeMirrorRig）
         private struct MirrorRig {
             let pivot: SCNNode
-            let foldedAngle: Float        // 左 +75° / 右 −75°（v75 标准帧，见 makeMirrorRig）
+            let foldedAngle: Float        // 左 +100° / 右 −100°（v76 校准，见 makeMirrorRig）
         }
 
         private var doorRigs: [DoorRig?] = []   // 顺序：左前 / 右前 / 左后 / 右后
@@ -1540,14 +1540,16 @@ private struct SceneCarView: UIViewRepresentable {
         /// z[0.64,0.72]；壳体 x[0.80,1.04] y[0.93,1.03] z[0.62,0.88]；饰条与壳体几乎同域）。
         /// v70 只转镜片 → Lu 报「只折叠了镜片」。v72 按门前缀收齐三件一起转；
         /// 哪件缺失就少收哪件（镜片必在，缺了整面镜 rig 不建）。
-        /// 铰链点取三件并集 bbox 的内侧下缘：x = 靠车身中线的一侧（左镜 min.x / 右镜 max.x）、
-        /// y = min.y、z = 前后中点——贴着镜座根部转，收拢轨迹最像真车电动折叠。
+        /// 铰链点取三件并集 bbox 的内侧下缘前点：x = 靠车身中线的一侧（左镜 min.x /
+        /// 右镜 max.x）、y = min.y、z = maxZ − 0.05（v76 校准：折叠轴在镜座前缘根部；
+        /// 此前 z 取前后中点，镜体绕自身中段画弧，实机只收到一半、贴不平）。
         /// 折叠符号（v75 标准帧）：v72 取左 +75° / 右 −75° 实机朝车头翻、v73 互换
         /// 后又往外翻且不完整——两版符号都错，根因不在符号而在轴：镜 pivot 当时挂在
         /// FBX 父级帧下，本地 Y 轴在车空间里是斜的。v75 门 pivot 已改挂 carRoot
         ///（标准帧），镜 pivot 在门内相对关系不变、帧随之归正，符号恢复标准帧
-        /// 验算：铰链在内侧、镜体在铰链外侧（左侧 +X 方向），左镜 +75° 绕 Y 使
-        /// 外侧点 z 变负 = 向车尾收拢贴门；右镜镜像 −75°。
+        /// 验算：铰链在内侧、镜体在铰链外侧（左侧 +X 方向），左镜正角绕 Y 使
+        /// 外侧点 z 变负 = 向车尾收拢贴门；右镜镜像负角。v75 实机方向已对但
+        /// 75° 收不完全，v76 角度加大到 100°（符号不变、只加量）。
         private func makeMirrorRig(_ carRoot: SCNNode, prefix: String) -> MirrorRig? {
             let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c"]
             // 组合谓词一把收：topmost 语义保证收到的节点互不为祖先/后代
@@ -1563,10 +1565,10 @@ private struct SceneCarView: UIViewRepresentable {
             let left = prefix.hasPrefix("lf")   // 与门 rig 同口径：+x = 左
             let hinge = SCNVector3(left ? bb.min.x : bb.max.x,
                                    bb.min.y,
-                                   (bb.min.z + bb.max.z) / 2)
+                                   bb.max.z - 0.05)
             let pivot = makePivot(parent: parent, at: hinge, nodes: nodes)
             return MirrorRig(pivot: pivot,
-                             foldedAngle: (left ? Float(75) : Float(-75)) * .pi / 180)
+                             foldedAngle: (left ? Float(100) : Float(-100)) * .pi / 180)
         }
 
         /// 演示氛围灯覆盖（v72）：由 setDemoState 从演示快照的 ambientOn 同步；
