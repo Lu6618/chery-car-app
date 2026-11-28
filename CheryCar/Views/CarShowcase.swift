@@ -1719,7 +1719,10 @@ private struct SceneCarView: UIViewRepresentable {
                 let name = side > 0 ? "lampbeamL" : "lampbeamR"
                 let nearX = 0.674 * side
                 // 外锥：长 2.4、近 0.10 / 远 0.55，峰值 alpha 0.5
-                let outer = SCNNode(geometry: SCNCylinder(topRadius: 0.55, bottomRadius: 0.10, height: 2.4))
+                //（SCNCylinder 初始化器只有 radius/height，两端半径是事后属性）
+                let outerGeo = SCNCylinder(radius: 0.10, height: 2.4)
+                outerGeo.topRadius = 0.55
+                let outer = SCNNode(geometry: outerGeo)
                 outer.geometry?.materials = [beamMaterial(peak: 0.5)]
                 outer.name = name
                 outer.position = SCNVector3(nearX, 0.73 + dirY * 1.2, 2.10 + dirZ * 1.2)
@@ -1727,7 +1730,9 @@ private struct SceneCarView: UIViewRepresentable {
                 outer.renderingOrder = 11
                 nodes.append(outer)
                 // 内锥：半径 0.7 倍、长 2.1、峰值 alpha 0.75，提亮光束核心
-                let inner = SCNNode(geometry: SCNCylinder(topRadius: 0.385, bottomRadius: 0.07, height: 2.1))
+                let innerGeo = SCNCylinder(radius: 0.07, height: 2.1)
+                innerGeo.topRadius = 0.385
+                let inner = SCNNode(geometry: innerGeo)
                 inner.geometry?.materials = [beamMaterial(peak: 0.75)]
                 inner.name = name + "Inner"
                 inner.position = SCNVector3(nearX, 0.73 + dirY * 1.05, 2.10 + dirZ * 1.05)
