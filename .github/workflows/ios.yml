@@ -14,7 +14,6 @@ jobs:
         env:
           CHERY_THIRD_KEY: ${{ secrets.CHERY_THIRD_KEY }}
           CHERY_ASC_KEY: ${{ secrets.CHERY_ASC_KEY }}
-          CHERY_AMAP_KEY: ${{ secrets.CHERY_AMAP_KEY }}
         run: |
           python3 - <<'PYEOF'
           import os, pathlib
@@ -28,10 +27,6 @@ jobs:
           assert len(asc) == 32, "unexpected asc key length"
           assert "INJECTED_ASC_AT_BUILD" in s, "asc placeholder missing"
           s = s.replace("INJECTED_ASC_AT_BUILD", asc)
-          amap = os.environ["CHERY_AMAP_KEY"]
-          assert len(amap) == 32, "unexpected amap key length"
-          assert "INJECTED_AMAP_AT_BUILD" in s, "amap placeholder missing"
-          s = s.replace("INJECTED_AMAP_AT_BUILD", amap)
           p.write_text(s)
           print("keys injected")
           PYEOF
