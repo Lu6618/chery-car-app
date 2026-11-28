@@ -292,7 +292,7 @@ struct HomeView: View {
     private var airStateText: String {
         let v = store.condStr("airState")
         if v == "-" { return "—" }
-        return v == "0" ? "空调已关闭" : "空调运行中"
+        return v == "0" ? "空调已关闭" : "空调已开启"
     }
 
     private var placeText: String {

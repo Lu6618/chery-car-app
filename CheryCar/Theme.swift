@@ -14,17 +14,21 @@ extension Color {
         )
     }
 
-    // v13 白色主题：纯白背景，3D 场景同为纯白且去掉地面/投影，一体化。
-    static let bg0 = Color(hex: 0xFFFFFF)       // 纯白主背景（与模型背景同色）
-    static let bg1 = Color(hex: 0xF2F2F4)       // sheet / 输入区底
-    static let tile = Color(hex: 0xE9E9EC)      // 极少数需要底衬的元素（PIN 输入框等）
-    static let softWhite = Color(hex: 0x17181A) // 主文字 / 主按钮（深近黑）
-    static let titanium = Color(hex: 0x3F4045)  // 次级文字 / 图标
-    static let dimText = Color(hex: 0x55565A)   // 辅助文字
+    // 前景 token 随所选背景的明暗自动翻转：浅底深字、深底浅字。
+    // token 每次求值读 UserDefaults 里的当前选择（与 @AppStorage 同步）；
+    // 改色时 MainShellView 订阅同一存储、整树重绘，token 随之翻转。背景色本身原样呈现，不做任何改色。
+    private static var darkBg: Bool { BgPalette.isDarkCurrent }
+
+    static var bg0: Color { BgPalette.currentColor } // 当前所选背景色原样（页头图渐隐对齐页面用）
+    static var bg1: Color { darkBg ? Color(hex: 0x1C1C1F) : Color(hex: 0xF2F2F4) }      // sheet / 输入区底
+    static var tile: Color { darkBg ? Color(hex: 0x2A2A2E) : Color(hex: 0xE9E9EC) }     // 底衬元素（PIN 输入框等）
+    static var softWhite: Color { darkBg ? Color(hex: 0xF2F2F4) : Color(hex: 0x17181A) } // 主文字 / 主按钮
+    static var titanium: Color { darkBg ? Color(hex: 0xC9C9CE) : Color(hex: 0x3F4045) }  // 次级文字 / 图标
+    static var dimText: Color { darkBg ? Color(hex: 0x9A9AA0) : Color(hex: 0x55565A) }   // 辅助文字
     static let mint = Color(hex: 0x1E9E5A)      // 在线 / 成功
-    static let amberSoft = Color(hex: 0xB07E2E) // 警告
+    static var amberSoft: Color { darkBg ? Color(hex: 0xE0A83E) : Color(hex: 0xB07E2E) } // 警告
     static let redSoft = Color(hex: 0xC04436)   // 失败 / 危险
-    static let hairline = Color.black.opacity(0.12) // 发丝线
+    static var hairline: Color { darkBg ? Color.white.opacity(0.14) : Color.black.opacity(0.12) } // 发丝线
 }
 
 /// 车型全称显示：接口 standardName 只给「艾瑞泽8 2.0T」，缺系列名；
@@ -123,12 +127,12 @@ extension UIColor {
     }
 }
 
-/// 背景色解析：预置档直接取色；自定义档取用户 hex，太深时自动向白色混合到可读亮度
-/// （app 文字是深色系，背景过深会看不清——混合只影响显示，不改用户存的原色）。
+/// 背景色解析：预置档与自定义档都原样取色，所见即所选，不做任何提亮/混合。
+/// 深底的可读性靠前景 token 翻转解决（见 Color 的 darkBg 系列 token）。
 enum BgPalette {
     static func uiColor(choice: String, customHex: String) -> UIColor {
         if choice == BgChoice.custom.rawValue {
-            return readable(UIColor(hexString: customHex) ?? .white)
+            return UIColor(hexString: customHex) ?? .white
         }
         return (BgChoice(rawValue: choice) ?? .white).uiColor
     }
@@ -137,14 +141,27 @@ enum BgPalette {
         Color(uiColor: uiColor(choice: choice, customHex: customHex))
     }
 
-    static func readable(_ c: UIColor) -> UIColor {
+    static func luminance(choice: String, customHex: String) -> CGFloat {
+        let c = uiColor(choice: choice, customHex: customHex)
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard c.getRed(&r, green: &g, blue: &b, alpha: &a) else { return c }
-        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        guard lum < 0.42 else { return c }
-        let t: CGFloat = 0.55
-        return UIColor(red: r + (1 - r) * t, green: g + (1 - g) * t,
-                       blue: b + (1 - b) * t, alpha: 1)
+        guard c.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 1 }
+        return 0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    static func isDark(choice: String, customHex: String) -> Bool {
+        luminance(choice: choice, customHex: customHex) < 0.45
+    }
+
+    /// 当前所选背景是否为深色（读 UserDefaults，与 @AppStorage 同一份存储）
+    static var isDarkCurrent: Bool {
+        isDark(choice: UserDefaults.standard.string(forKey: "app.bgChoice") ?? BgChoice.white.rawValue,
+               customHex: UserDefaults.standard.string(forKey: "app.bgCustomHex") ?? "#8FB8DD")
+    }
+
+    /// 当前所选背景色（原样）
+    static var currentColor: Color {
+        color(choice: UserDefaults.standard.string(forKey: "app.bgChoice") ?? BgChoice.white.rawValue,
+              customHex: UserDefaults.standard.string(forKey: "app.bgCustomHex") ?? "#8FB8DD")
     }
 }
 

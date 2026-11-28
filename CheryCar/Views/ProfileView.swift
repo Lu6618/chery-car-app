@@ -139,7 +139,7 @@ struct ProfileView: View {
                                 .foregroundStyle(Color.mint)
                         }
                     }
-                    Text("点左侧色盘任意取色；选太深时显示会自动提亮以便看清文字")
+                    Text("点左侧色盘任意取色，所选即所得；深色背景时文字自动切浅色")
                         .font(.system(size: 11))
                         .foregroundStyle(Color.dimText)
                 }

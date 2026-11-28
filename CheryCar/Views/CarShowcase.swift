@@ -162,7 +162,7 @@ private struct SceneCarView: UIViewRepresentable {
 
         // 环境反射（PBR 金属漆面需要）：代码生成的暗色渐变环境图
         scene.lightingEnvironment.contents = Self.environmentImage()
-        scene.lightingEnvironment.intensity = 0.38
+        scene.lightingEnvironment.intensity = Self.envIntensity(bg)
 
         // 相机（默认前 3/4 视角）
         let camNode = SCNNode()
@@ -220,8 +220,17 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
-        // 背景色被用户改动时，3D 场景同步换色
+        // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）
         uiView.scene?.background.contents = bg
+        uiView.scene?.lightingEnvironment.intensity = Self.envIntensity(bg)
+    }
+
+    /// 深色背景下提一点环境光强，保证银车在黑底上不发暗
+    private static func envIntensity(_ bg: UIColor) -> CGFloat {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard bg.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 0.38 }
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return lum < 0.45 ? 0.7 : 0.38
     }
 
     // MARK: 模型处理

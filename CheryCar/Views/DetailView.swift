@@ -115,7 +115,7 @@ struct DetailView: View {
         }
         let air = store.condStr("airState")
         if air != "-" {
-            add("空调", air == "0" ? "已关闭" : "运行中")
+            add("空调", air == "0" ? "已关闭" : "已开启")
         }
         add("油量", store.condStr("oilSurplus") == "-" ? "-" : "\(store.condStr("oilSurplus")) %")
         add("续航里程", store.condStr("mileageSurplus") == "-" ? "-" : "\(store.condStr("mileageSurplus")) km")

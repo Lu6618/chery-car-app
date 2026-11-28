@@ -78,7 +78,7 @@ struct VehicleControlView: View {
     private var airSub: String {
         let v = store.condStr("airState")
         if v == "-" { return "查看状态" }
-        return v == "0" ? "已关闭" : "运行中"
+        return v == "0" ? "已关闭" : "已开启"
     }
 
     // MARK: 反馈（A 线 doorPhase）

@@ -70,7 +70,7 @@ struct ACView: View {
     private var airStateText: String {
         let v = store.condStr("airState")
         if v == "-" { return "—" }
-        return v == "0" ? "已关闭" : "运行中"
+        return v == "0" ? "已关闭" : "已开启"
     }
 
     private var engineText: String {
