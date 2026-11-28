@@ -1,9 +1,9 @@
 import SwiftUI
 import CoreLocation
 
-/// 首页 v5（对齐参考视频）：近黑底、纵向布局、大量留白、无卡片盒子。
-/// 顶栏（车名→详情 / 刷新 / 菜单→我的）→ 油量+续航 → 车辆展示区（3D 或占位图）
-/// → 分页核心图标行 → 执行反馈 → 信息行列表（温度/地点/安全性/驾驶员/车辆信息）。
+/// 首页（对齐参考视频）：纵向布局、大量留白、无卡片盒子。
+/// 顶栏（车名→详情 / 刷新 / 菜单→我的）→ 油量+续航 → 车辆展示区（3D）
+/// → 分页核心图标行 → 执行反馈 → 主控制区（左启动 / 中大圆解锁 / 右闪灯鸣笛）。
 /// 所有数据来自真实状态接口；控制走 A 线（doorState + PIN 流程）。
 struct HomeView: View {
     @EnvironmentObject private var store: AppStore
@@ -11,8 +11,6 @@ struct HomeView: View {
 
     @State private var iconPage = 0
     @State private var topMode = false
-    @State private var addressText: String?
-    @StateObject private var locator = OneShotLocation()
 
     var body: some View {
         // 首页固定一屏、不滚动：拖动 3D 模型不会再带着页面上下滑动（刷新走顶栏按钮）
@@ -38,8 +36,8 @@ struct HomeView: View {
                         .padding(.top, 6)
                     feedback
                         .padding(.top, 10)
-                    infoList
-                        .padding(.top, 12)
+                    heroControls
+                        .padding(.top, 26)
                 }
                 .transition(.opacity)
             }
@@ -56,9 +54,6 @@ struct HomeView: View {
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .animation(.easeInOut(duration: 0.3), value: topMode)
-        .task(id: coordKey) {
-            await updatePlaceInfo()
-        }
     }
 
     // MARK: 顶栏
@@ -245,95 +240,66 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
-    // MARK: 信息行列表
+    // MARK: 主控制区（左：启动车辆 / 中：大圆解锁-上锁 / 右：闪灯鸣笛）
+    // 启动与闪灯鸣笛的 A 线参数尚未解出 —— 按钮先占位标「待开放」，解出后接真功能，不做假动作。
 
-    private var infoList: some View {
-        VStack(spacing: 0) {
-            infoRow(icon: "thermometer.medium", title: "温度", subtitle: airStateText) { go(.ac) }
-            Divider().overlay(Color.hairline)
-            infoRow(icon: "location.fill", title: "地点", subtitle: placeText) { go(.location) }
-            Divider().overlay(Color.hairline)
-            infoRow(icon: "shield.fill", title: "安全性", subtitle: "车控密码保护 · 远程网络控制") { go(.security) }
-            Divider().overlay(Color.hairline)
-            infoRow(icon: "person.fill", title: "驾驶员", subtitle: "主人") { go(.profile) }
-            Divider().overlay(Color.hairline)
-            infoRow(icon: "car.fill", title: "车辆信息", subtitle: vehicleInfoText) { go(.detail) }
+    private var heroControls: some View {
+        HStack(alignment: .center, spacing: 0) {
+            sideButton(icon: "power", label: "启动车辆", pending: true)
+            Spacer()
+            bigLockButton
+            Spacer()
+            sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛", pending: true)
         }
+        .padding(.horizontal, 6)
     }
 
-    private func infoRow(icon: String, title: String, subtitle: String,
-                         action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 14) {
-                Image(systemName: icon)
-                    .font(.system(size: 17, weight: .light))
-                    .foregroundStyle(Color.titanium)
-                    .frame(width: 24, alignment: .center)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title)
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color.softWhite)
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.dimText)
-                        .lineLimit(1)
+    /// 大圆主按钮：按当前锁状态切换——已锁显示「解锁」、未锁显示「上锁」，走 A 线 PIN 流程
+    private var bigLockButton: some View {
+        let locked = doorLockText(store) == "已锁"
+        return Button {
+            store.requestDoor(lock: !locked)
+        } label: {
+            ZStack {
+                Circle()
+                    .strokeBorder(Color.hairline, lineWidth: 1)
+                    .frame(width: 118, height: 118)
+                VStack(spacing: 8) {
+                    Image(systemName: locked ? "lock.open.fill" : "lock.fill")
+                        .font(.system(size: 38, weight: .light))
+                    Text(locked ? "解锁" : "上锁")
+                        .font(.system(size: 15, weight: .medium))
                 }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.dimText)
+                .foregroundStyle(Color.softWhite)
             }
-            .padding(.vertical, 14)
-            .contentShape(Rectangle())
+            .contentShape(Circle())
         }
         .buttonStyle(PressableButtonStyle())
     }
 
-    private var airStateText: String {
-        // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
-        switch store.condStr("airState") {
-        case "0": return "空调已开启"
-        case "1": return "空调已关闭"
-        default: return "—"
-        }
-    }
-
-    private var placeText: String {
-        if let km = locator.distanceKm {
-            return "距您 \(String(format: "%.1f", km)) 公里"
-        }
-        if let addressText { return addressText }
-        return store.coordinate == nil ? "暂无定位" : "查看位置"
-    }
-
-    private var vehicleInfoText: String {
-        let plate = store.session?.plate ?? ""
-        let odo = store.condStr("odometer")
-        if odo != "-" { return plate.isEmpty ? "总里程 \(odo) km" : "\(plate) · 总里程 \(odo) km" }
-        return plate.isEmpty ? "车辆详情" : plate
-    }
-
-    // MARK: 地点信息（逆地理编码 + 与车辆距离；均失败静默）
-
-    private var coordKey: String {
-        guard let c = store.coordinate else { return "none" }
-        return String(format: "%.5f,%.5f", c.latitude, c.longitude)
-    }
-
-    private func updatePlaceInfo() async {
-        guard let coord = store.coordinate else { return }
-        locator.requestDistance(to: coord)
-        let location = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
-        let placemarks = try? await CLGeocoder().reverseGeocodeLocation(location)
-        if let placemark = placemarks?.first {
-            let parts = [placemark.locality, placemark.subLocality, placemark.thoroughfare]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-            if !parts.isEmpty {
-                addressText = parts.joined()
+    private func sideButton(icon: String, label: String, pending: Bool) -> some View {
+        VStack(spacing: 8) {
+            ZStack {
+                Circle()
+                    .strokeBorder(Color.hairline, lineWidth: 1)
+                    .frame(width: 64, height: 64)
+                Image(systemName: icon)
+                    .font(.system(size: 24, weight: .light))
+                    .foregroundStyle(Color.softWhite)
+            }
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.titanium)
+            if pending {
+                Text("待开放")
+                    .font(.system(size: 9))
+                    .foregroundStyle(Color.dimText)
             }
         }
+        .frame(width: 76)
+        .opacity(pending ? 0.4 : 1)
     }
+
 }
 
 /// 一次性定位：只为算「我与车的距离」，拒权/失败静默（回退显示地址）。
