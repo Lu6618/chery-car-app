@@ -8,6 +8,8 @@ import CoreLocation
 struct HomeView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
+    /// 首页是否在最前（v50 壳层常驻）：被子页盖住时透传给展示区暂停 3D 渲染
+    var isActive: Bool = true
 
     @State private var topMode = false
 
@@ -15,7 +17,7 @@ struct HomeView: View {
         // 首页固定一屏、不滚动：3D 板块铺满全屏做 App 背景（Lu v36 定版），
         // 顶栏 / 状态 / 按钮全部浮在板块上；拖动旋转模型时不带页面滑动。
         ZStack {
-            CarShowcase(onTopModeChange: { topMode = $0 })
+            CarShowcase(onTopModeChange: { topMode = $0 }, isActive: isActive)
                 .ignoresSafeArea()
                 .entrance(1)
             VStack(spacing: 0) {

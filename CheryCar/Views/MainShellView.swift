@@ -18,24 +18,34 @@ struct MainShellView: View {
 
     var body: some View {
         ZStack {
-            switch page {
-            case .home:
-                HomeView(go: navigate)
-                    .transition(.opacity)
-            case .detail:
-                subpage("车辆详情") { DetailView(go: navigate) }
-            case .control:
-                subpage("车辆控制") { VehicleControlView(go: navigate) }
-            case .ac:
-                subpage("空调") { ACView() }
-            case .location:
-                subpage("车辆位置") { LocationView() }
-            case .security:
-                subpage("安全性") { SecurityView() }
-            case .profile:
-                subpage("我的") { ProfileView() }
-            case .settings:
-                subpage("设置") { SettingsView(go: navigate) }
+            // 首页常驻（v50）：旧结构每次切页都销毁重建首页，11MB 模型在主线程同步
+            // 重载，返回时必然卡一下。现在首页一直在底层、子页盖在上面，返回即显；
+            // 被盖住时 isActive=false 暂停 3D 渲染，不白烧 GPU。旋转位置、俯视状态、
+            // 开场动画也不再因切页重置。
+            HomeView(go: navigate, isActive: page == .home)
+            if page != .home {
+                ZStack {
+                    AppBackground()
+                    switch page {
+                    case .detail:
+                        subpage("车辆详情") { DetailView(go: navigate) }
+                    case .control:
+                        subpage("车辆控制") { VehicleControlView(go: navigate) }
+                    case .ac:
+                        subpage("空调") { ACView() }
+                    case .location:
+                        subpage("车辆位置") { LocationView() }
+                    case .security:
+                        subpage("安全性") { SecurityView() }
+                    case .profile:
+                        subpage("我的") { ProfileView() }
+                    case .settings:
+                        subpage("设置") { SettingsView(go: navigate) }
+                    case .home:
+                        EmptyView()
+                    }
+                }
+                .transition(.opacity)
             }
         }
         .animation(.easeInOut(duration: 0.2), value: page)

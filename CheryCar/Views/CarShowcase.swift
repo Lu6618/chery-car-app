@@ -15,6 +15,8 @@ import WidgetKit
 struct CarShowcase: View {
     /// 俯视模式变化回调：首页据此在「图标行+信息行」与「车控面板」间原地切换（不跳页）
     var onTopModeChange: ((Bool) -> Void)? = nil
+    /// 首页是否在最前（v50）：被子页盖住时暂停 3D 渲染，常驻不重建但不白烧 GPU
+    var isActive: Bool = true
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
@@ -34,7 +36,7 @@ struct CarShowcase: View {
             if let url = Self.modelURL {
                 SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
                              paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
-                             plate: effectivePlate) { top in
+                             plate: effectivePlate, isActive: isActive) { top in
                     topView = top
                     showTires = top
                     onTopModeChange?(top)
@@ -155,6 +157,7 @@ private struct SceneCarView: UIViewRepresentable {
     let bg: UIColor
     let paint: UIColor
     let plate: String
+    var isActive: Bool = true
     let onTopViewChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -261,6 +264,10 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
+        // 首页被子页盖住时暂停渲染（v50）：首页常驻省掉重建开销，但不白烧 GPU；
+        // 旋转等场景动画随 isPlaying 一起冻结，回到首页从原位继续
+        uiView.isPlaying = isActive
+        uiView.rendersContinuously = isActive
         // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）；
         // 俯视中保持压低的环境反射（车顶强反光抑制，见 Coordinator.setTop）
         context.coordinator.baseEnvIntensity = Self.envIntensity(bg)
