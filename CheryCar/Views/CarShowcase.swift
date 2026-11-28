@@ -19,8 +19,9 @@ struct CarShowcase: View {
     var isActive: Bool = true
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
-    /// 展厅主题（v82）：设置页四档单选，舞台由 Coordinator.applyStage 按档重建
-    @AppStorage("app.stageTheme") private var stageTheme = StageTheme.seamless.rawValue
+    /// 背景模式（v84）：设置页两档单选（纯色 / 自定义图片），场景由
+    /// Coordinator.applyBackground 按档应用；旧存值解码失败回落 flat
+    @AppStorage("app.stageTheme") private var stageTheme = StageTheme.flat.rawValue
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateSetting = ""
     /// 默认模型大小系数（设置页可调，0.85–1.25；乘在 normalize 归一化缩放之上）
@@ -103,7 +104,7 @@ struct CarShowcase: View {
                              paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
                              appearance: appearance,
-                             stageTheme: StageTheme(rawValue: stageTheme) ?? .seamless,
+                             stageTheme: StageTheme(rawValue: stageTheme) ?? .flat,
                              demoState: demoState,
                              demoLights: demoLights,
                              onTwoFingerDoubleTap: onEnterDemo,
@@ -268,8 +269,8 @@ private struct SceneCarView: UIViewRepresentable {
     var modelScale: Double = 1.0
     /// 车模外观参数组（app.glassTint / interiorTint / ambientColor / rimColor / caliperColor）
     var appearance: ModelAppearance = ModelAppearance()
-    /// 展厅主题（app.stageTheme，v82）：updateUIView 转发 Coordinator.applyStage
-    var stageTheme: StageTheme = .seamless
+    /// 背景模式（app.stageTheme，v84）：updateUIView 转发 Coordinator.applyBackground
+    var stageTheme: StageTheme = .flat
     /// 首页演示模式的手动覆盖快照（v71；nil = 零覆盖，模型跟随真实状态）
     var demoState: CarModelState? = nil
     /// 演示车灯直连通道（v79；非 nil = 演示手动模式的车灯值，updateUIView
@@ -403,10 +404,11 @@ private struct SceneCarView: UIViewRepresentable {
         // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）；
         // 俯视中保持压低的环境反射（车顶强反光抑制，见 Coordinator.setTop）
         context.coordinator.baseEnvIntensity = Self.envIntensity(bg)
-        // v82：场景背景与反射地面改归展厅舞台统一管理——applyStage 按
-        // stageTheme + 当前背景色重建（渐变背景 / 地面形态 / 光池 / 厅墙），
-        // 内部按 (theme, bg) 去重；flat 档即此前的纯色背景 + 纯色地面行为
-        context.coordinator.applyStage(theme: stageTheme, bg: bg, view: uiView)
+        // v84：场景背景与反射地面归 Coordinator.applyBackground 按背景
+        // 模式统一管理（内部按 (mode, bg) 去重）——flat = 纯色背景 + 纯色
+        // 地面（v81 口径）；image = 场景转透明、地板暗色半透压在照片上，
+        // SwiftUI 侧的 AppBackground 全屏照片直接当展台
+        context.coordinator.applyBackground(mode: stageTheme, bg: bg, view: uiView)
         // 视角按板块宽高比校正：3/4 视图锁定水平视角 55°（全屏竖板块下车不被左右裁切、
         // 默认大小由相机距离决定），俯视保持 60°（大小与之前带状布局一致）
         if let cam = context.coordinator.cameraNode?.camera,
@@ -894,12 +896,6 @@ private struct SceneCarView: UIViewRepresentable {
         /// diffuse 互换通道在关灯时原样换回。
         private var lampMats: [(mat: SCNMaterial, isHead: Bool, offDiffuse: Any?)] = []
 
-        /// 假体积光组节点（v81）：双光锥（+内锥）/ 地面光斑 / 尾灯光晕，
-        /// setupLampBeams 在 setupModelState 末尾一次性建好（初始 opacity 0），
-        /// 显隐只由 applyLampState 按 currentLightsOn 写 node.opacity——与灯
-        /// 本体共用 setLights 唯一入口，演示与真实（解锁）两条路径自动跟随。
-        private var lampBeamNodes: [SCNNode] = []
-
         /// 灯组节点名 token（usd-core 逐 prim 核过）：大灯两件 / 尾灯四件
         private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"]
         private static let taillightTokens = ["weideng_glass", "weideng_red_plastic",
@@ -952,11 +948,6 @@ private struct SceneCarView: UIViewRepresentable {
                 //（光带建于 setupModelState，晚于 capturePristine，本就没有 pristine
                 // 副本会被上面的 guard 挡下；这里按名显式跳过做双保险）
                 if nodeName.hasPrefix("ambientstrip") { continue }
-                // 假体积光（v81）：代码自建几何 + 专用材质，与光带同等对待按名
-                // 跳过（建于 setupModelState 末尾、晚于 capturePristine，本就没有
-                // pristine 副本会被上面的 guard 挡下，这里显式跳过做双保险）
-                if nodeName.hasPrefix("lampbeam") || nodeName.hasPrefix("lamppool")
-                    || nodeName.hasPrefix("lampglow") { continue }
                 // 发动机舱内件（v82）：代码自建几何 + 自建材质（setupEngineBay，
                 // 建于 setupModelState 的机盖 rig 之后、晚于 capturePristine，
                 // 同样没有 pristine 副本会被 guard 挡下，这里按名跳过做双保险）
@@ -1089,174 +1080,89 @@ private struct SceneCarView: UIViewRepresentable {
                     lamp.mat.diffuse.contents = lamp.offDiffuse
                 }
             }
-            // v81：假体积光组（光锥 / 光斑 / 光晕）跟随同一开关——本函数的
-            // 调用点都在 0.4 秒事务语境里（setLights 的两条来路），node.opacity
-            // 随事务淡入淡出；材质本身的渐变不碰（opacity 与之相乘）
-            for n in lampBeamNodes { n.opacity = currentLightsOn ? 1 : 0 }
         }
 
-        // MARK: 展厅舞台（v82：StageTheme 四档，Lu 定三个方向都做、设置里切换）
+        // MARK: 背景模式（v84：删 v82 展厅主题三档，只剩纯色 / 自定义图片）
 
-        /// 已应用的舞台档位与背景色（updateUIView 高频调用，按值去重，变了才重建）
-        private var appliedStageTheme: StageTheme?
-        private var appliedStageBg: UIColor?
-        private var stagePoolNode: SCNNode?
-        private var stageWallNode: SCNNode?
-        /// 冰面纹理缓存（只在 ice 档首次用到时加载一次）
-        private static var stageIceTexture: UIImage?
+        /// 已应用的背景模式与纯色值（updateUIView 高频调用，按值去重，变了才应用）
+        private var appliedBgMode: StageTheme?
+        private var appliedBgColor: UIColor?
+        /// 车底光池（两模式共用、只建一次）：径向渐变垫在车底保证落地感。
+        /// 与已删除的 v81 车灯地面光斑是两回事（那个只在开灯时亮、位置在
+        /// 车头前方），本池与背景模式无关、常驻
+        private var groundPoolNode: SCNNode?
 
-        /// 派生色一：RGB 等比缩放（超 1 钳制）。渐变/地板的压暗都走它。
-        private static func stageShade(_ c: UIColor, _ f: CGFloat) -> UIColor {
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            guard c.getRed(&r, green: &g, blue: &b, alpha: &a) else { return c }
-            return UIColor(red: min(r * f, 1), green: min(g * f, 1),
-                           blue: min(b * f, 1), alpha: 1)
+        /// 径向渐变贴图：中心 alpha = peak → 边缘 0（车底光池用）
+        private static func radialGlowImage(peak: CGFloat) -> UIImage {
+            let size = CGSize(width: 256, height: 256)
+            return UIGraphicsImageRenderer(size: size).image { ctx in
+                let colors = [UIColor(white: 1, alpha: peak).cgColor,
+                              UIColor(white: 1, alpha: 0).cgColor] as CFArray
+                let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                      colors: colors, locations: [0, 1])!
+                let c = CGPoint(x: size.width / 2, y: size.height / 2)
+                ctx.cgContext.drawRadialGradient(grad, startCenter: c, startRadius: 0,
+                                                 endCenter: c, endRadius: size.width / 2,
+                                                 options: [])
+            }
         }
 
-        /// 派生色二：向白色混合。地平线带/弧光带的提亮不用纯乘法——深色乘
-        /// 1.5 仍是深色，混合才能在任何底色上都透出光感。
-        private static func stageTint(_ c: UIColor, _ f: CGFloat) -> UIColor {
-            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-            guard c.getRed(&r, green: &g, blue: &b, alpha: &a) else { return c }
-            return UIColor(red: r + (1 - r) * f, green: g + (1 - g) * f,
-                           blue: b + (1 - b) * f, alpha: 1)
-        }
-
-        /// 场景背景纵向渐变图：顶部压暗 → 约 55% 处地平线提亮带 → 底部沉到
-        /// 地面色（与地板罩染色同值，衔接无缝）。全部色值由所选背景色派生。
-        /// 贴图顶部行 = 画面顶部（scene.background 整幅拉伸，与 beam 渐变同口径）。
-        private static func stageGradientImage(base: UIColor) -> UIImage {
-            SceneCarView.gradientImage(size: CGSize(width: 32, height: 512), stops: [
-                (0.0, stageShade(base, 0.45)),
-                (0.42, stageShade(base, 0.80)),
-                (0.55, stageTint(base, 0.28)),
-                (0.66, stageShade(base, 0.90)),
-                (1.0, stageShade(base, 0.85)),
-            ])
-        }
-
-        /// 摄影棚厅墙贴图（1024×512）：纯纵向渐变 + 一条明亮的水平弧光带，
-        /// 横向无变化，绕圆柱一周天然无缝。贴图顶部行 = v=1 = 墙顶（圆柱 UV
-        /// 与 beamGradientImage 同口径），光带要落在距地约 55% 高度 = 距顶 45%。
-        private static func stageWallTexture(base: UIColor) -> UIImage {
-            SceneCarView.gradientImage(size: CGSize(width: 1024, height: 512), stops: [
-                (0.0, stageShade(base, 0.35)),
-                (0.36, stageShade(base, 0.70)),
-                (0.45, stageTint(base, 0.55)),
-                (0.54, stageShade(base, 0.70)),
-                (0.80, stageShade(base, 0.55)),
-                (1.0, stageShade(base, 0.85)),
-            ])
-        }
-
-        /// 车底光池（无缝展厅/摄影棚共用）：椭圆径向渐变（中心 alpha 0.30 向外
-        /// 消），加色混合垫在车底——展厅射灯打在车上的光感。与车灯的 lamppool
-        /// 是两回事（那个只在开灯时亮、位置在车头前），互不覆盖、互不删除。
-        private func makeStagePool() -> SCNNode {
+        /// 车底光池：椭圆径向渐变（中心 alpha 0.25 向外消），加色混合垫在
+        /// 车底——射灯打在车上的光感。挂 scene.rootNode（车在台上自转，
+        /// 台不跟着转），两模式共用
+        private func makeGroundPool() -> SCNNode {
             let m = SCNMaterial()
             m.lightingModel = .physicallyBased
             m.diffuse.contents = UIColor.black
             m.emission.contents = UIColor(red: 1, green: 0.98, blue: 0.94, alpha: 1)
             m.emission.intensity = 1.0
-            m.transparent.contents = Self.radialGlowImage(peak: 0.30)
+            m.transparent.contents = Self.radialGlowImage(peak: 0.25)
             m.blendMode = .add
             m.writesToDepthBuffer = false
             m.isDoubleSided = true
             let n = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.6))
             n.geometry?.materials = [m]
-            n.name = "stagePool"
+            n.name = "groundPool"
             n.position = SCNVector3(0, 0.006, 0)
             n.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
             n.renderingOrder = 9
             return n
         }
 
-        /// 摄影棚厅墙：半径 9、高 5.5 的圆柱内壁（相机在圆柱内，看内面 →
-        /// 材质双面 + .constant 恒定色，贴图原样呈现不受场景光照影响）。
-        /// 圆柱三 element（侧 / 顶盖 / 底盖）：盖材质关掉颜色写入 = 不渲染，
-        /// 只留侧壁一圈。
-        private func makeStageWall(base: UIColor) -> SCNNode {
-            let wallMat = SCNMaterial()
-            wallMat.lightingModel = .constant
-            wallMat.diffuse.contents = Self.stageWallTexture(base: base)
-            wallMat.isDoubleSided = true
-            let capMat = SCNMaterial()
-            capMat.colorBufferWriteMask = []
-            capMat.writesToDepthBuffer = false
-            let geo = SCNCylinder(radius: 9, height: 5.5)
-            geo.materials = [wallMat, capMat, capMat]
-            let n = SCNNode(geometry: geo)
-            n.name = "stageWall"
-            n.position = SCNVector3(0, 2.75, 0)
-            return n
-        }
-
-        private static func loadStageIceTexture() -> UIImage? {
-            if let cached = stageIceTexture { return cached }
-            guard let url = Bundle.main.url(forResource: "StageIceTexture", withExtension: "png"),
-                  let img = UIImage(contentsOfFile: url.path) else { return nil }
-            stageIceTexture = img
-            return img
-        }
-
-        /// 展厅舞台应用：按档位 + 当前背景色重建场景背景与地面形态。
-        /// 舞台节点挂 scene.rootNode——车在台上自转，台不能跟着转（与挂
-        /// carRoot 的光带/光束分工不同）；名字统一 stage 前缀。rebuildAppearance
-        /// 只遍历 carPivot 子树，天然不碰舞台；capturePristine 同理。
-        /// 档位语义：
-        /// - flat：现行行为（纯色背景 + 纯色反射地面，reflectivity 0.45）
-        /// - seamless：渐变背景 + 镜面感地面（0.35 + 同色系暗罩染）+ 车底光池
-        /// - studio：seamless 全部 + 一圈带弧光带的圆柱厅墙
-        /// - ice：冰纹地板（0.5）+ 深蓝灰固定色系渐变（不跟随背景色，Lu 参考图定）
-        func applyStage(theme: StageTheme, bg: UIColor, view: SCNView) {
-            guard theme != appliedStageTheme || appliedStageBg?.isEqual(bg) != true,
+        /// 背景模式应用：按模式 + 当前纯色值切换场景背景与地面形态。
+        /// - flat：v81 口径——scene.background = 所选背景色，SCNFloor 纯色
+        ///   diffuse + reflectivity 0.45、不透明
+        /// - image：scene.background = nil（SCNView 本身 clear，SwiftUI 侧
+        ///   AppBackground 的全屏照片透过来直接当展台）；地板换暗色半透
+        ///   （近黑 diffuse、transparency 0.45、reflectivity 0.3）压在图上，
+        ///   托住车又不抢图。俯视同理（地板半透 + 光池不变）
+        /// 车底光池两模式共用、只建一次。舞台节点挂 scene.rootNode，
+        /// rebuildAppearance / capturePristine 只遍历 carPivot，天然不碰
+        func applyBackground(mode: StageTheme, bg: UIColor, view: SCNView) {
+            guard mode != appliedBgMode || appliedBgColor?.isEqual(bg) != true,
                   let scene = view.scene else { return }
-            appliedStageTheme = theme
-            appliedStageBg = bg
+            appliedBgMode = mode
+            appliedBgColor = bg
             let root = scene.rootNode
             let floorNode = root.childNode(withName: "reflectFloor", recursively: false)
             let floor = floorNode?.geometry as? SCNFloor
             let floorMat = floorNode?.geometry?.firstMaterial
-            // 旧舞台件先撤（光池/厅墙按档重建；车灯的 lamppool 不在此列）
-            stagePoolNode?.removeFromParentNode(); stagePoolNode = nil
-            stageWallNode?.removeFromParentNode(); stageWallNode = nil
-            // 地面贴图变换复位（ice 档会改 contentsTransform 与 wrap，其余档还原）
-            floorMat?.diffuse.contentsTransform = SCNMatrix4Identity
-            floorMat?.diffuse.wrapS = .clamp
-            floorMat?.diffuse.wrapT = .clamp
-            switch theme {
+            if groundPoolNode == nil {
+                let pool = makeGroundPool()
+                root.addChildNode(pool)
+                groundPoolNode = pool
+            }
+            switch mode {
             case .flat:
                 scene.background.contents = bg
                 floorMat?.diffuse.contents = bg
+                floorMat?.transparency = 1
                 floor?.reflectivity = 0.45
-            case .seamless, .studio:
-                scene.background.contents = Self.stageGradientImage(base: bg)
-                floorMat?.diffuse.contents = Self.stageShade(bg, 0.85)
-                floor?.reflectivity = 0.35
-                let pool = makeStagePool()
-                root.addChildNode(pool)
-                stagePoolNode = pool
-                if theme == .studio {
-                    let wall = makeStageWall(base: bg)
-                    wall.opacity = isTop ? 0 : 1   // 俯视中途切档：厅墙保持淡出
-                    root.addChildNode(wall)
-                    stageWallNode = wall
-                }
-            case .ice:
-                // 固定深蓝灰色系（参考图 1 的冰面展厅），不跟随背景色
-                let fixedBase = UIColor(hex: 0x1B2838)
-                scene.background.contents = Self.stageGradientImage(base: fixedBase)
-                if let tex = Self.loadStageIceTexture() {
-                    floorMat?.diffuse.contents = tex
-                    // SCNFloor 的 UV 按世界坐标平铺（约 1 单位一格）：缩放
-                    // 0.12 后约 8 单位一格，冰纹尺度与车身比例才合衬
-                    floorMat?.diffuse.contentsTransform = SCNMatrix4MakeScale(0.12, 0.12, 1)
-                    floorMat?.diffuse.wrapS = .repeat
-                    floorMat?.diffuse.wrapT = .repeat
-                } else {
-                    floorMat?.diffuse.contents = Self.stageShade(fixedBase, 0.85)
-                }
-                floor?.reflectivity = 0.5
+            case .image:
+                scene.background.contents = nil
+                floorMat?.diffuse.contents = UIColor(white: 0.04, alpha: 1)
+                floorMat?.transparency = 0.45
+                floor?.reflectivity = 0.3
             }
         }
 
@@ -1503,9 +1409,6 @@ private struct SceneCarView: UIViewRepresentable {
                 scene.lightingEnvironment.intensity = baseEnvIntensity * (top ? 0.35 : 1.0)
             }
             spotNode?.light?.intensity = top ? 120 : 400
-            // v82：环形摄影棚的厅墙在俯视时随本事务（0.5 秒）淡出，只留地面
-            // 与光池；回 3/4 视角恢复。背景渐变在俯视保留（俯视主要看地面）
-            stageWallNode?.opacity = top ? 0 : 1
             // 视角同步切换：俯视保持 60°（大小与之前一致），3/4 按板块宽高比锁定水平视角 55°
             if let bounds = scnView?.bounds, bounds.width > 0, bounds.height > 0 {
                 let aspect = Float(bounds.width / bounds.height)
@@ -1744,10 +1647,6 @@ private struct SceneCarView: UIViewRepresentable {
             // —— 6. 氛围灯光带（v73：环绕式光带，替代 v72 的整面内饰发光）——
             setupAmbientStrips(carRoot)
             updateAmbientStrips()
-
-            // —— 7. 车灯假体积光（v81：双光锥 / 地面光斑 / 尾灯光晕，自建几何，
-            // 建在光带之后；显隐归 applyLampState，不在这里驱动）——
-            setupLampBeams(carRoot)
         }
 
         /// 氛围灯光带几何（v73）：真实艾瑞泽8 的氛围灯是一条细光带从仪表台贯穿到
@@ -1817,132 +1716,6 @@ private struct SceneCarView: UIViewRepresentable {
                     m.emission.intensity = 0
                 }
             }
-        }
-
-        /// 光束渐变贴图（v81）：竖向线性渐变，灯面端 alpha 高 → 远端 0，
-        /// 让光束尾端自然消失而不是硬切。锥体 UV 口径：v=0 在 −Y 端
-        ///（小半径端，本版转到灯面侧）、v=1 在 +Y 端（远端）；UIImage 顶部
-        /// 行对应 v=1。故贴图内顶部 alpha 0、底部 alpha = peak——绘图坐标
-        /// y 向下：从顶（y=0，alpha 0）渐到底（y=H，alpha peak）。
-        private static func beamGradientImage(peak: CGFloat) -> UIImage {
-            let size = CGSize(width: 16, height: 256)
-            return UIGraphicsImageRenderer(size: size).image { ctx in
-                let colors = [UIColor(white: 1, alpha: 0).cgColor,
-                              UIColor(white: 1, alpha: peak).cgColor] as CFArray
-                let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                      colors: colors, locations: [0, 1])!
-                ctx.cgContext.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0),
-                                                 end: CGPoint(x: 0, y: size.height),
-                                                 options: [])
-            }
-        }
-
-        /// 径向光晕贴图（v81）：中心 alpha = peak → 边缘 0（地面光斑 / 尾灯光晕共用）。
-        private static func radialGlowImage(peak: CGFloat) -> UIImage {
-            let size = CGSize(width: 256, height: 256)
-            return UIGraphicsImageRenderer(size: size).image { ctx in
-                let colors = [UIColor(white: 1, alpha: peak).cgColor,
-                              UIColor(white: 1, alpha: 0).cgColor] as CFArray
-                let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                      colors: colors, locations: [0, 1])!
-                let c = CGPoint(x: size.width / 2, y: size.height / 2)
-                ctx.cgContext.drawRadialGradient(grad, startCenter: c, startRadius: 0,
-                                                 endCenter: c, endRadius: size.width / 2,
-                                                 options: [])
-            }
-        }
-
-        /// 假体积光（v81）：Lu 实测 v79/v80 大灯本体亮了，但没有光投射出去的
-        /// 效果——补三组代码自建几何（与氛围光带同一套路：自建几何 + 自建
-        /// 材质，本 App 已实证这条渲染通道有效）：左右双光锥（各叠一层内锥
-        /// 提亮核心）、车头前地面光斑、尾灯红色光晕。全部挂 carRoot（模型
-        /// 原始单位，与光带同一坐标空间），setupModelState 末尾一次性建好、
-        /// 初始 opacity 0；显隐只由 applyLampState 驱动（见 lampBeamNodes）。
-        /// 材质一律加色混合 + 不写深度，透明度靠代码生成的渐变贴图沿程衰减。
-        /// 坐标（usd-core 实测，measure_v81.py）：大灯玻璃左右簇中心
-        /// (±0.674, 0.731, 2.025)、前面 z 最大 2.295；尾灯玻璃并集中心
-        /// (0, 0.914, −2.020)、后面 z 最小 −2.301；地面 = 模型 min y ≈ −0.006。
-        /// 名字避开 setupLampMaterials 的灯 token 表（qiandadeng/weideng），且
-        /// 建在其运行之后（它只在 setup 时跑一次），不会被误收成灯材质。
-        private func setupLampBeams(_ carRoot: SCNNode) {
-            let warm = UIColor(red: 1, green: 0.95, blue: 0.85, alpha: 1)
-            func beamMaterial(peak: CGFloat) -> SCNMaterial {
-                let m = SCNMaterial()
-                m.lightingModel = .physicallyBased
-                m.diffuse.contents = UIColor.black
-                m.emission.contents = warm
-                m.emission.intensity = 1.0
-                m.transparent.contents = Self.beamGradientImage(peak: peak)
-                m.blendMode = .add
-                m.writesToDepthBuffer = false
-                m.isDoubleSided = true
-                return m
-            }
-            func glowMaterial(peak: CGFloat, tint: UIColor) -> SCNMaterial {
-                let m = SCNMaterial()
-                m.lightingModel = .physicallyBased
-                m.diffuse.contents = UIColor.black
-                m.emission.contents = tint
-                m.emission.intensity = 1.0
-                m.transparent.contents = Self.radialGlowImage(peak: peak)
-                m.blendMode = .add
-                m.writesToDepthBuffer = false
-                m.isDoubleSided = true
-                return m
-            }
-            var nodes: [SCNNode] = []
-            // —— 双光锥：圆柱小半径端（−Y）朝灯、大半径端（+Y）朝远，绕 X
-            // 转 π/2 把 +Y 对到 +Z，再加 0.07 rad 下倾让光束微微压向地面；
-            // 近端落在灯面前方 (±0.674, 0.73, 2.10)，节点位按方向向量推半长 ——
-            let tilt: Float = 0.07
-            let dirY = -sin(tilt), dirZ = cos(tilt)
-            for side: Float in [1, -1] {
-                let name = side > 0 ? "lampbeamL" : "lampbeamR"
-                let nearX = 0.674 * side
-                // 外锥：长 2.4、近 0.10 / 远 0.55，峰值 alpha 0.5
-                //（截锥用 SCNCone：topRadius/bottomRadius/height 即其初始化参数；
-                // SCNCylinder 只有等径 radius，没有两端半径）
-                let outer = SCNNode(geometry: SCNCone(topRadius: 0.55, bottomRadius: 0.10, height: 2.4))
-                outer.geometry?.materials = [beamMaterial(peak: 0.5)]
-                outer.name = name
-                outer.position = SCNVector3(nearX, 0.73 + dirY * 1.2, 2.10 + dirZ * 1.2)
-                outer.eulerAngles = SCNVector3(Float.pi / 2 + tilt, 0, 0)
-                outer.renderingOrder = 11
-                nodes.append(outer)
-                // 内锥：半径 0.7 倍、长 2.1、峰值 alpha 0.75，提亮光束核心
-                let inner = SCNNode(geometry: SCNCone(topRadius: 0.385, bottomRadius: 0.07, height: 2.1))
-                inner.geometry?.materials = [beamMaterial(peak: 0.75)]
-                inner.name = name + "Inner"
-                inner.position = SCNVector3(nearX, 0.73 + dirY * 1.05, 2.10 + dirZ * 1.05)
-                inner.eulerAngles = SCNVector3(Float.pi / 2 + tilt, 0, 0)
-                inner.renderingOrder = 12
-                nodes.append(inner)
-            }
-            // —— 地面光斑：车头前方 1.6（鼻尖 z 2.41 → 中心 z 4.0），椭圆
-            // 2.2（宽）× 3.0（沿 Z 长轴），y 贴地面（min y −0.006 + 0.005）——
-            let pool = SCNNode(geometry: SCNPlane(width: 2.2, height: 3.0))
-            pool.geometry?.materials = [glowMaterial(peak: 0.35, tint: warm)]
-            pool.name = "lamppool"
-            pool.position = SCNVector3(0, -0.001, 4.0)
-            pool.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-            pool.renderingOrder = 10
-            nodes.append(pool)
-            // —— 尾灯光晕：尾灯条后方（z −2.35，灯玻璃后面 −2.301 之后）一张
-            // 红色径向渐变片，朝后，克制（峰值 alpha 0.3）——
-            let glow = SCNNode(geometry: SCNPlane(width: 1.7, height: 0.36))
-            glow.geometry?.materials = [glowMaterial(peak: 0.3,
-                                                    tint: UIColor(red: 1, green: 0.10, blue: 0.06, alpha: 1))]
-            glow.name = "lampglow"
-            glow.position = SCNVector3(0, 0.914, -2.35)
-            glow.eulerAngles = SCNVector3(0, Float.pi, 0)
-            glow.renderingOrder = 10
-            nodes.append(glow)
-            for n in nodes {
-                n.opacity = 0
-                carRoot.addChildNode(n)
-            }
-            lampBeamNodes = nodes
-            applyLampState()
         }
 
         /// 发动机舱内件（v82）：模型的机舱是空腔——离线高度图实测（网格射线

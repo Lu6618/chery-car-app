@@ -152,10 +152,16 @@ enum BgPalette {
         luminance(choice: choice, customHex: customHex) < 0.45
     }
 
-    /// 当前所选背景是否为深色（读 UserDefaults，与 @AppStorage 同一份存储）
+    /// 当前所选背景是否为深色（读 UserDefaults，与 @AppStorage 同一份存储）。
+    /// v84：自定义图片模式不看所选纯色，按选图时采样存下的图片平均亮度判定
+    /// （CustomBackground.sampledDark）——亮图给深字、暗图给浅字，不会出现
+    /// 白字压白图。
     static var isDarkCurrent: Bool {
-        isDark(choice: UserDefaults.standard.string(forKey: "app.bgChoice") ?? BgChoice.white.rawValue,
-               customHex: UserDefaults.standard.string(forKey: "app.bgCustomHex") ?? "#8FB8DD")
+        if UserDefaults.standard.string(forKey: "app.stageTheme") == StageTheme.image.rawValue {
+            return CustomBackground.sampledDark
+        }
+        return isDark(choice: UserDefaults.standard.string(forKey: "app.bgChoice") ?? BgChoice.white.rawValue,
+                      customHex: UserDefaults.standard.string(forKey: "app.bgCustomHex") ?? "#8FB8DD")
     }
 
     /// 当前所选背景色（原样）
@@ -165,29 +171,130 @@ enum BgPalette {
     }
 }
 
-/// 展厅主题（v82，Lu 定：三个背景方向都做、设置里切换）：首页 3D 展台的
-/// 背景/地面形态。seamless/studio 的全部色值由当前所选背景色派生（压暗/提亮），
-/// 不写死黑；ice 是参考图定的深蓝灰固定色系（不跟随背景色）；flat = v81 以前
-/// 的纯色行为。存 app.stageTheme，默认 seamless（老用户升级即落此档）。
+/// 背景模式（存 app.stageTheme）：v82 曾有 seamless/studio/ice/flat 四档
+/// 展厅主题，v84 按 Lu 决定删掉三个生成式主题，只留两档——flat 纯色
+/// （颜色在「App 背景色」里选）与 image 自定义图片（相册选图全屏铺满，
+/// 3D 场景转透明以图当展台）。**旧存值（seamless/studio/ice）解码必然
+/// 失败，所有读取点一律 `StageTheme(rawValue:) ?? .flat` 安全回落纯色**，
+/// 不崩溃、不白屏；设置页打开时还会把失效存值回写成 flat。
 enum StageTheme: String, CaseIterable {
-    case seamless, studio, ice, flat
+    case flat, image
 
     var label: String {
         switch self {
-        case .seamless: return "无缝展厅"
-        case .studio: return "环形摄影棚"
-        case .ice: return "冰面质感"
         case .flat: return "纯色"
+        case .image: return "自定义图片"
         }
     }
 
     var detail: String {
         switch self {
-        case .seamless: return "渐变背景 + 镜面地板 + 车底光池"
-        case .studio: return "无缝展厅 + 一圈发光弧墙环绕"
-        case .ice: return "深蓝灰冰纹地板，固定深色不随背景色"
-        case .flat: return "纯平背景，与此前一样"
+        case .flat: return "纯平背景，颜色在上方「App 背景色」里选"
+        case .image: return "相册选图全屏铺满，3D 场景以图为展台"
         }
+    }
+}
+
+/// 自定义背景图（v84）：设置页经 PhotosPicker 选图后，压缩（长边
+/// ≤1536、JPEG 0.85）存进沙盒 Documents/custom-bg.jpg；选图时顺带把
+/// 图片缩到 16×16 采样平均亮度，结论存 app.bgImageDark 供前景 token
+/// 翻转判定（BgPalette.isDarkCurrent 在 image 模式读它）。
+/// 内存里按文件修改时间缓存解码结果，避免 AppBackground 每次求值读盘。
+enum CustomBackground {
+    private static let darkKey = "app.bgImageDark"
+
+    static var fileURL: URL {
+        FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("custom-bg.jpg")
+    }
+
+    static var exists: Bool {
+        FileManager.default.fileExists(atPath: fileURL.path)
+    }
+
+    /// 当前背景图是否为深色（选图时采样存下；无采样记录按深色兜底——
+    /// 深底浅字在亮图上顶多对比弱，白字压白图才是不可读）
+    static var sampledDark: Bool {
+        guard exists else { return true }
+        return UserDefaults.standard.object(forKey: darkKey) as? Bool ?? true
+    }
+
+    private static var cachedImage: UIImage?
+    private static var cachedModDate: Date?
+
+    static func loadImage() -> UIImage? {
+        let mod = (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.modificationDate] as? Date
+        guard let mod else {
+            cachedImage = nil
+            cachedModDate = nil
+            return nil
+        }
+        if cachedModDate == mod, let img = cachedImage { return img }
+        let img = UIImage(contentsOfFile: fileURL.path)
+        cachedImage = img
+        cachedModDate = mod
+        return img
+    }
+
+    @discardableResult
+    static func save(_ image: UIImage) -> Bool {
+        let small = downscaled(image)
+        guard let data = small.jpegData(compressionQuality: 0.85) else { return false }
+        do {
+            try data.write(to: fileURL, options: .atomic)
+        } catch {
+            return false
+        }
+        UserDefaults.standard.set(sampleIsDark(small), forKey: darkKey)
+        cachedImage = nil
+        cachedModDate = nil
+        return true
+    }
+
+    static func clear() {
+        try? FileManager.default.removeItem(at: fileURL)
+        UserDefaults.standard.removeObject(forKey: darkKey)
+        cachedImage = nil
+        cachedModDate = nil
+    }
+
+    /// 长边压到 1536 以内（全屏背景足够，再大只是白占内存与解码时间）
+    private static func downscaled(_ image: UIImage, maxLongEdge: CGFloat = 1536) -> UIImage {
+        let long = max(image.size.width, image.size.height)
+        guard long > maxLongEdge else { return image }
+        let scale = maxLongEdge / long
+        let newSize = CGSize(width: image.size.width * scale,
+                             height: image.size.height * scale)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: newSize, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: newSize))
+        }
+    }
+
+    /// 亮度采样：整图缩进 16×16 像素格取平均亮度（与 BgPalette.isDark
+    /// 同一 0.45 阈值、同一亮度公式）。平均值对方向不敏感，直接用
+    /// cgImage 绘制即可，不必处理 imageOrientation。
+    private static func sampleIsDark(_ image: UIImage) -> Bool {
+        let side = 16
+        guard let cg = image.cgImage else { return true }
+        var pixels = [UInt8](repeating: 0, count: side * side * 4)
+        guard let ctx = CGContext(data: &pixels, width: side, height: side,
+                                  bitsPerComponent: 8, bytesPerRow: side * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return true }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+        var sum = 0.0
+        var count = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            sum += 0.2126 * Double(pixels[i]) / 255
+                 + 0.7152 * Double(pixels[i + 1]) / 255
+                 + 0.0722 * Double(pixels[i + 2]) / 255
+            count += 1
+        }
+        guard count > 0 else { return true }
+        return (sum / Double(count)) < 0.45
     }
 }
 
@@ -344,11 +451,27 @@ enum CaliperColor: String, CaseIterable {
 struct AppBackground: View {
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
+    @AppStorage("app.stageTheme") private var stageTheme = StageTheme.flat.rawValue
+    /// 设置页每次存/清背景图后 +1，逼本视图重估值（图片文件本身不在
+    /// AppStorage 里，靠这个版本号感知变化；CustomBackground 内部另有
+    /// 按修改时间的解码缓存，不会每次都读盘）
+    @AppStorage("app.bgImageVersion") private var bgImageVersion = 0
 
     var body: some View {
-        // 纯平色：任何渐变都会与 3D 场景的平色背景在展示区边缘露馅，一体化优先
-        BgPalette.color(choice: bgChoice, customHex: bgCustomHex)
-            .ignoresSafeArea()
+        // v84：自定义图片模式且图片在位 → 照片全屏铺满当背景（3D 场景那侧
+        // 同步转透明，图直接当展台，见 CarShowcase 的 applyBackground）；
+        // 其余情形回落纯平色——任何渐变都会与 3D 场景的平色背景在展示区
+        // 边缘露馅，一体化优先
+        if StageTheme(rawValue: stageTheme) == .image,
+           let img = CustomBackground.loadImage() {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFill()
+                .ignoresSafeArea()
+        } else {
+            BgPalette.color(choice: bgChoice, customHex: bgCustomHex)
+                .ignoresSafeArea()
+        }
     }
 }
 

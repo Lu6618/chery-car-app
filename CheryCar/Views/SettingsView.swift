@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 
 /// 设置页（Lu v43 建页 / v44 加车控密码预存 / v45 美化）。
 /// v45 美化：每组收进圆角卡片（与详情页瓷砖、首页状态卡同一套语言），
@@ -12,7 +13,12 @@ struct SettingsView: View {
     let go: (ShellPage) -> Void
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
-    @AppStorage("app.stageTheme") private var stageTheme = StageTheme.seamless.rawValue
+    @AppStorage("app.stageTheme") private var stageTheme = StageTheme.flat.rawValue
+    /// 自定义背景图版本号（v84）：存/清图片后 +1，AppBackground 靠它感知变化
+    @AppStorage("app.bgImageVersion") private var bgImageVersion = 0
+    /// 相册选图（v84 背景卡）：picker 选中项 + 当前已存背景图的缩略预览
+    @State private var bgPickerItem: PhotosPickerItem?
+    @State private var bgPreview: UIImage?
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateNumber = ""
     @AppStorage("app.modelScale") private var modelScale = 1.0
@@ -38,7 +44,7 @@ struct SettingsView: View {
                     .entrance(2)
                 group("App 背景色") { bgCard }
                     .entrance(3)
-                group("展厅主题") { stageCard }
+                group("背景") { bgModeCard }
                     .entrance(4)
                 group("蓝牙钥匙") { bleCard }
                     .entrance(5)
@@ -370,13 +376,89 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 展厅主题（v82：首页 3D 展台四档单选；CarShowcase 读同一 AppStorage 实时生效）
+    // MARK: 背景（v84：纯色 / 自定义图片二选一；CarShowcase 与 AppBackground
+    // 读同一 AppStorage 实时生效。v82 的展厅主题三档已删，旧存值解码失败
+    // 时全链路回落 flat，本卡 onAppear 再把失效存值回写 flat 归一）
 
-    private var stageCard: some View {
+    private var bgModeCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(StageTheme.allCases.enumerated()), id: \.element.rawValue) { idx, theme in
                 if idx > 0 { Divider().overlay(Color.hairline) }
                 stageRow(theme)
+            }
+            if stageTheme == StageTheme.image.rawValue {
+                Divider().overlay(Color.hairline)
+                bgImageRow
+            }
+        }
+        .onAppear {
+            // v82 旧存值（seamless/studio/ice）不在两档内：回写 flat 归一，
+            // 本卡选中态与全链路回落口径一致
+            if StageTheme(rawValue: stageTheme) == nil {
+                stageTheme = StageTheme.flat.rawValue
+            }
+            bgPreview = CustomBackground.loadImage()
+        }
+    }
+
+    /// 自定义图片行（仅 image 档展开）：缩略图 + 从相册选择/更换 + 清除。
+    /// 选图经 CustomBackground 压缩存沙盒并采样亮度，存完 bump 版本号让
+    /// AppBackground 立即换图；清除图片同时切回纯色档（Lu 定：清除即回纯色）。
+    private var bgImageRow: some View {
+        HStack(spacing: 12) {
+            Group {
+                if let img = bgPreview {
+                    Image(uiImage: img)
+                        .resizable()
+                        .scaledToFill()
+                } else {
+                    ZStack {
+                        Color.softWhite.opacity(0.08)
+                        Image(systemName: "photo")
+                            .font(.system(size: 16, weight: .light))
+                            .foregroundStyle(Color.dimText)
+                    }
+                }
+            }
+            .frame(width: 54, height: 54)
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 7) {
+                PhotosPicker(selection: $bgPickerItem, matching: .images,
+                             photoLibrary: .shared()) {
+                    Text(bgPreview == nil ? "从相册选择" : "更换图片")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.softWhite.opacity(0.10)))
+                }
+                if bgPreview != nil {
+                    Button {
+                        CustomBackground.clear()
+                        bgPreview = nil
+                        bgImageVersion += 1
+                        stageTheme = StageTheme.flat.rawValue
+                    } label: {
+                        Text("清除图片")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.dimText)
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                }
+            }
+            Spacer()
+        }
+        .padding(.vertical, 10)
+        .onChange(of: bgPickerItem) { _, item in
+            guard let item else { return }
+            Task {
+                defer { bgPickerItem = nil }
+                guard let data = try? await item.loadTransferable(type: Data.self),
+                      let img = UIImage(data: data),
+                      CustomBackground.save(img) else { return }
+                bgPreview = CustomBackground.loadImage()
+                bgImageVersion += 1
             }
         }
     }

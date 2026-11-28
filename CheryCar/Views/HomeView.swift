@@ -15,13 +15,14 @@ struct HomeView: View {
     // 停在旧主题色上——白底时车控面板白字白图标几乎看不见（Lu 实测）
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
+    // 同 v53 口径补订背景模式（v84）：切到自定义图片时前景 token 的明暗判定
+    // 改走图片采样（BgPalette.isDarkCurrent），本视图不订阅的话整棵首页会
+    // 停在旧判定上；此属性只作重绘触发，不直接读值
+    @AppStorage("app.stageTheme") private var stageThemeToken = StageTheme.flat.rawValue
     // 只读订阅氛围灯设置色：进演示模式时据此初始化演示氛围灯开关（设置 != 关 = 开）
     @AppStorage("app.ambientColor") private var ambientColorSetting = AmbientColor.off.rawValue
 
     @State private var topMode = false
-    /// 启动按钮流光环的旋转开关（v82）：true 时配合 repeatForever 线性动画匀速转；
-    /// 首页被子页盖住（isActive = false）时置 false 停转省电
-    @State private var startRingSpin = false
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
     // 内存态不持久化：冷启动恒 false；手动值进模式时按当前真实状态初始化，模型不跳变
@@ -495,18 +496,18 @@ struct HomeView: View {
             }
         }
         .buttonStyle(PressableButtonStyle())
-        // 流光环启停：按钮出现且首页在最前才转；被子页盖住时停转省电
-        .onAppear { startRingSpin = isActive }
-        .onChange(of: isActive) { _, active in startRingSpin = active }
     }
 
-    /// 启动按钮流光环（v82，Lu 定：更显高级）：AngularGradient 锥形渐变亮弧
-    ///（约 1/3 圈、两端渐隐）绕大圆钮以 3.5 秒一圈匀速旋转，环下垫一层同色
-    /// 模糊光晕。颜色随发动机状态：未启动 = 银白（softWhite 自适应 token）、
-    /// 运行中 = 薄荷绿（发动机判定与 cellStatusText 同口径：engineState
-    /// 非 "0" 且有数据 = 运行中）。动画的 value 只挂 startRingSpin：发动机
-    /// 状态变色不会重启旋转；isActive 为 false 时动画换成不重复的收尾段，
-    /// 环停转（首页被子页盖住本就不可见，停转只为省电）。
+    /// 启动按钮流光环（v82 样式 / v84 换驱动，Lu 定：更显高级）：AngularGradient
+    /// 锥形渐变亮弧（约 1/3 圈、两端渐隐）绕大圆钮以 3.5 秒一圈匀速旋转，环下
+    /// 垫一层同色模糊光晕。颜色随发动机状态：未启动 = 银白（softWhite 自适应
+    /// token）、运行中 = 薄荷绿（发动机判定与 cellStatusText 同口径：
+    /// engineState 非 "0" 且有数据 = 运行中）。
+    /// v84 治卡顿：v82 用 withAnimation repeatForever 驱动，首页刷新 / 面板
+    /// 动画的事务一打断，动画就此停摆、环卡住不动（Lu 实测时不时卡住）。
+    /// 改 TimelineView(.animation) 按墙钟时间直接算角度——
+    /// angle = (now mod 3.5s) / 3.5s × 360°，不依赖任何动画事务，谁也
+    /// 打断不了；isActive = false 时以 paused 停住（省电，环冻在当前角度）。
     private var startFlowRing: some View {
         let es = store.condStr("engineState")
         let tint = (es != "0" && es != "-") ? Color.mint : Color.softWhite
@@ -518,21 +519,22 @@ struct HomeView: View {
             .init(color: tint.opacity(0), location: 0.38),
             .init(color: tint.opacity(0), location: 1.0),
         ]), center: .center)
-        return ZStack {
-            // 光晕层：同环加粗 + 模糊，垫在亮弧下面
-            Circle()
-                .stroke(grad, lineWidth: 7)
-                .blur(radius: 7)
-                .opacity(0.8)
-            Circle()
-                .stroke(grad, lineWidth: 2.5)
+        return TimelineView(.animation(paused: !isActive)) { context in
+            let angle = context.date.timeIntervalSinceReferenceDate
+                .truncatingRemainder(dividingBy: 3.5) / 3.5 * 360
+            ZStack {
+                // 光晕层：同环加粗 + 模糊，垫在亮弧下面
+                Circle()
+                    .stroke(grad, lineWidth: 7)
+                    .blur(radius: 7)
+                    .opacity(0.8)
+                Circle()
+                    .stroke(grad, lineWidth: 2.5)
+            }
+            .frame(width: 94, height: 94)
+            .rotationEffect(.degrees(angle))
         }
         .frame(width: 94, height: 94)
-        .rotationEffect(.degrees(startRingSpin ? 360 : 0))
-        .animation(isActive
-                   ? .linear(duration: 3.5).repeatForever(autoreverses: false)
-                   : .easeOut(duration: 0.25),
-                   value: startRingSpin)
         .allowsHitTesting(false)
     }
 
