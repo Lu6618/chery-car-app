@@ -16,6 +16,9 @@ struct SettingsView: View {
     @AppStorage("app.stageTheme") private var stageTheme = StageTheme.flat.rawValue
     /// 自定义背景图版本号（v84）：存/清图片后 +1，AppBackground 靠它感知变化
     @AppStorage("app.bgImageVersion") private var bgImageVersion = 0
+    /// 背景图源（v85）："custom" 相册图 / "preset:<Name>" 内置预设图，
+    /// 与 CustomBackground.source 读同一份 UserDefaults
+    @AppStorage("app.bgImageSource") private var bgImageSource = "custom"
     /// 相册选图（v84 背景卡）：picker 选中项 + 当前已存背景图的缩略预览
     @State private var bgPickerItem: PhotosPickerItem?
     @State private var bgPreview: UIImage?
@@ -379,6 +382,8 @@ struct SettingsView: View {
     // MARK: 背景（v84：纯色 / 自定义图片二选一；CarShowcase 与 AppBackground
     // 读同一 AppStorage 实时生效。v82 的展厅主题三档已删，旧存值解码失败
     // 时全链路回落 flat，本卡 onAppear 再把失效存值回写 flat 归一）
+    // v85：图片档下加内置预设区（Lu 选定 6 张），图源在预设与相册图之间
+    // 切换，解析统一走 CustomBackground.currentImage()
 
     private var bgModeCard: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -387,6 +392,8 @@ struct SettingsView: View {
                 stageRow(theme)
             }
             if stageTheme == StageTheme.image.rawValue {
+                Divider().overlay(Color.hairline)
+                bgPresetGrid
                 Divider().overlay(Color.hairline)
                 bgImageRow
             }
@@ -397,8 +404,53 @@ struct SettingsView: View {
             if StageTheme(rawValue: stageTheme) == nil {
                 stageTheme = StageTheme.flat.rawValue
             }
-            bgPreview = CustomBackground.loadImage()
+            bgPreview = CustomBackground.currentImage()
         }
+    }
+
+    /// 内置预设区（仅 image 档展开）：6 张缩略图三列两行，点选即把图源
+    /// 切到该预设并 bump 版本号，首页背景立即生效；选中态薄荷描边
+    private var bgPresetGrid: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                  spacing: 12) {
+            ForEach(CustomBackground.presets) { preset in
+                presetCell(preset)
+            }
+        }
+        .padding(.vertical, 12)
+    }
+
+    private func presetCell(_ preset: BgPreset) -> some View {
+        let selected = bgImageSource == preset.sourceID
+        return Button {
+            bgImageSource = preset.sourceID
+            bgPreview = CustomBackground.presetImage(preset.name)
+            bgImageVersion += 1
+        } label: {
+            VStack(spacing: 6) {
+                Group {
+                    if let thumb = CustomBackground.presetThumbnail(preset.name) {
+                        Image(uiImage: thumb)
+                            .resizable()
+                            .scaledToFill()
+                    } else {
+                        Color.softWhite.opacity(0.08)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .frame(height: 96)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .stroke(selected ? Color.mint : Color.clear, lineWidth: 2)
+                )
+                Text(preset.label)
+                    .font(.system(size: 11))
+                    .foregroundStyle(selected ? Color.softWhite : Color.dimText)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
     }
 
     /// 自定义图片行（仅 image 档展开）：缩略图 + 从相册选择/更换 + 清除。
@@ -436,6 +488,7 @@ struct SettingsView: View {
                 if bgPreview != nil {
                     Button {
                         CustomBackground.clear()
+                        bgImageSource = "custom"
                         bgPreview = nil
                         bgImageVersion += 1
                         stageTheme = StageTheme.flat.rawValue
@@ -457,7 +510,8 @@ struct SettingsView: View {
                 guard let data = try? await item.loadTransferable(type: Data.self),
                       let img = UIImage(data: data),
                       CustomBackground.save(img) else { return }
-                bgPreview = CustomBackground.loadImage()
+                bgImageSource = "custom"
+                bgPreview = CustomBackground.currentImage()
                 bgImageVersion += 1
             }
         }

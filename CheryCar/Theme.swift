@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 
 /// 设计 Token —— v5 极简黑（对齐参考视频）：
 /// 近黑底、大量留白、白色细线条图标、无卡片盒子、无玻璃拟态、无蓝紫渐变。
@@ -153,12 +154,12 @@ enum BgPalette {
     }
 
     /// 当前所选背景是否为深色（读 UserDefaults，与 @AppStorage 同一份存储）。
-    /// v84：自定义图片模式不看所选纯色，按选图时采样存下的图片平均亮度判定
-    /// （CustomBackground.sampledDark）——亮图给深字、暗图给浅字，不会出现
-    /// 白字压白图。
+    /// v84：自定义图片模式不看所选纯色，按图片平均亮度判定
+    /// （CustomBackground.currentDark）——亮图给深字、暗图给浅字，不会出现
+    /// 白字压白图。v85：预设图走同一入口（运行时采样资源图算一次并缓存）。
     static var isDarkCurrent: Bool {
         if UserDefaults.standard.string(forKey: "app.stageTheme") == StageTheme.image.rawValue {
-            return CustomBackground.sampledDark
+            return CustomBackground.currentDark
         }
         return isDark(choice: UserDefaults.standard.string(forKey: "app.bgChoice") ?? BgChoice.white.rawValue,
                       customHex: UserDefaults.standard.string(forKey: "app.bgCustomHex") ?? "#8FB8DD")
@@ -195,13 +196,53 @@ enum StageTheme: String, CaseIterable {
     }
 }
 
+/// 内置预设背景图（v85，Lu 选定 6 张）：jpg 直接放工程根目录随包发布，
+/// 图源标识写作 "preset:<name>"（name = 文件名去扩展名），与相册自定义图
+/// （标识 "custom"，沙盒文件）在 CustomBackground 里统一解析。
+struct BgPreset: Identifiable {
+    /// bundle 资源名（去扩展名）
+    let name: String
+    /// 设置页显示名
+    let label: String
+    var id: String { name }
+    /// 图源标识（存 app.bgImageSource）
+    var sourceID: String { "preset:\(name)" }
+}
+
 /// 自定义背景图（v84）：设置页经 PhotosPicker 选图后，压缩（长边
 /// ≤1536、JPEG 0.85）存进沙盒 Documents/custom-bg.jpg；选图时顺带把
 /// 图片缩到 16×16 采样平均亮度，结论存 app.bgImageDark 供前景 token
 /// 翻转判定（BgPalette.isDarkCurrent 在 image 模式读它）。
 /// 内存里按文件修改时间缓存解码结果，避免 AppBackground 每次求值读盘。
+/// v85：图源扩展为二选一——app.bgImageSource = "custom"（沙盒图，默认）
+/// 或 "preset:<Name>"（内置预设图）；currentImage()/currentDark 是唯一
+/// 解析入口，AppBackground 与设置页都只走它，预设的亮度采样在运行时
+/// 对资源图算一次并缓存，与 custom 路径行为一致。
 enum CustomBackground {
     private static let darkKey = "app.bgImageDark"
+    private static let sourceKey = "app.bgImageSource"
+
+    /// Lu 选定的 6 张内置预设（顺序即设置页展示顺序）
+    static let presets: [BgPreset] = [
+        BgPreset(name: "BgPresetNight", label: "星球夜"),
+        BgPreset(name: "BgPresetCity", label: "城市黄昏"),
+        BgPreset(name: "BgPresetCoast", label: "海边日落"),
+        BgPreset(name: "BgPresetSnow", label: "雪山星空"),
+        BgPreset(name: "BgPresetDesert", label: "沙漠星空"),
+        BgPreset(name: "BgPresetCityNight", label: "都市夜雨"),
+    ]
+
+    /// 当前图源标识："custom"（默认）或 "preset:<Name>"
+    static var source: String {
+        UserDefaults.standard.string(forKey: sourceKey) ?? "custom"
+    }
+
+    /// 当前选中的预设名（图源为 custom 时为 nil）
+    static var selectedPresetName: String? {
+        let s = source
+        guard s.hasPrefix("preset:") else { return nil }
+        return String(s.dropFirst("preset:".count))
+    }
 
     static var fileURL: URL {
         FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
@@ -217,6 +258,13 @@ enum CustomBackground {
     static var sampledDark: Bool {
         guard exists else { return true }
         return UserDefaults.standard.object(forKey: darkKey) as? Bool ?? true
+    }
+
+    /// 当前图源的明暗判定（统一入口）：预设走 presetDark（运行时采样
+    /// 资源图、算一次缓存），custom 走 sampledDark（选图时已采样存盘）
+    static var currentDark: Bool {
+        if let name = selectedPresetName { return presetDark(name) }
+        return sampledDark
     }
 
     private static var cachedImage: UIImage?
@@ -236,6 +284,59 @@ enum CustomBackground {
         return img
     }
 
+    /// 当前背景图（统一解析入口）：图源为预设 → bundle 资源图；
+    /// 为 custom → 沙盒 custom-bg.jpg。AppBackground 只走这里
+    static func currentImage() -> UIImage? {
+        if let name = selectedPresetName { return presetImage(name) }
+        return loadImage()
+    }
+
+    private static var cachedPresetName: String?
+    private static var cachedPresetImage: UIImage?
+
+    /// 内置预设图（bundle 根目录的松散 jpg，按名缓存一份解码结果）
+    static func presetImage(_ name: String) -> UIImage? {
+        if cachedPresetName == name, let img = cachedPresetImage { return img }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "jpg")
+        else { return nil }
+        let img = UIImage(contentsOfFile: url.path)
+        cachedPresetName = name
+        cachedPresetImage = img
+        return img
+    }
+
+    private static var cachedThumbnails: [String: UIImage] = [:]
+
+    /// 预设缩略图（设置页网格用）：ImageIO 直接解出 ≤360px 小图并缓存，
+    /// 不整图解码（原图约 1290×2796，全解码一张就占十几 MB）
+    static func presetThumbnail(_ name: String) -> UIImage? {
+        if let img = cachedThumbnails[name] { return img }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "jpg"),
+              let src = CGImageSourceCreateWithURL(url as CFURL, nil)
+        else { return nil }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 360,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary)
+        else { return nil }
+        let img = UIImage(cgImage: cg)
+        cachedThumbnails[name] = img
+        return img
+    }
+
+    private static var cachedPresetDark: [String: Bool] = [:]
+
+    /// 预设图明暗：对缩略图跑与 custom 选图时同一套 16×16 采样，
+    /// 算一次缓存；取不到图按深色兜底（与 sampledDark 同口径）
+    static func presetDark(_ name: String) -> Bool {
+        if let dark = cachedPresetDark[name] { return dark }
+        let dark = presetThumbnail(name).map { sampleIsDark($0) } ?? true
+        cachedPresetDark[name] = dark
+        return dark
+    }
+
     @discardableResult
     static func save(_ image: UIImage) -> Bool {
         let small = downscaled(image)
@@ -246,6 +347,8 @@ enum CustomBackground {
             return false
         }
         UserDefaults.standard.set(sampleIsDark(small), forKey: darkKey)
+        // 相册选图即把图源切回 custom（此前选过预设也以这次为准）
+        UserDefaults.standard.set("custom", forKey: sourceKey)
         cachedImage = nil
         cachedModDate = nil
         return true
@@ -254,6 +357,7 @@ enum CustomBackground {
     static func clear() {
         try? FileManager.default.removeItem(at: fileURL)
         UserDefaults.standard.removeObject(forKey: darkKey)
+        UserDefaults.standard.removeObject(forKey: sourceKey)
         cachedImage = nil
         cachedModDate = nil
     }
@@ -463,7 +567,7 @@ struct AppBackground: View {
         // 其余情形回落纯平色——任何渐变都会与 3D 场景的平色背景在展示区
         // 边缘露馅，一体化优先
         if StageTheme(rawValue: stageTheme) == .image,
-           let img = CustomBackground.loadImage() {
+           let img = CustomBackground.currentImage() {
             Image(uiImage: img)
                 .resizable()
                 .scaledToFill()

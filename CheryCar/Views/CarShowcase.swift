@@ -948,7 +948,7 @@ private struct SceneCarView: UIViewRepresentable {
                 //（光带建于 setupModelState，晚于 capturePristine，本就没有 pristine
                 // 副本会被上面的 guard 挡下；这里按名显式跳过做双保险）
                 if nodeName.hasPrefix("ambientstrip") { continue }
-                // 发动机舱内件（v82）：代码自建几何 + 自建材质（setupEngineBay，
+                // 发动机舱盖板（v85）：代码自建几何 + 自建材质（setupEngineBay，
                 // 建于 setupModelState 的机盖 rig 之后、晚于 capturePristine，
                 // 同样没有 pristine 副本会被 guard 挡下，这里按名跳过做双保险）
                 if nodeName.hasPrefix("enginebay") { continue }
@@ -1639,9 +1639,9 @@ private struct SceneCarView: UIViewRepresentable {
                 hoodPivot = makePivot(parent: carRoot, at: hinge, nodes: hoodNodes)
             }
 
-            // —— 5d. 发动机舱内件（v82：模型机舱是空腔，开盖露黑洞——Lu 发了
-            // 真车 2.0T 机舱实拍要求补。代码自建一组风格化内件，静态挂 carRoot，
-            // 盖合时藏在机盖下、开盖时露出；见 setupEngineBay 的实测注记）——
+            // —— 5d. 发动机舱盖板（v85：模型机舱是空腔、开盖露黑洞；v82 的
+            // 自建内件被 Lu 否掉，改一块带 CHERY 字的平面盖板铺满舱口，静态
+            // 挂 carRoot，盖合时藏在机盖下、开盖时露出；见 setupEngineBay）——
             setupEngineBay(carRoot)
 
             // —— 6. 氛围灯光带（v73：环绕式光带，替代 v72 的整面内饰发光）——
@@ -1718,118 +1718,63 @@ private struct SceneCarView: UIViewRepresentable {
             }
         }
 
-        /// 发动机舱内件（v82）：模型的机舱是空腔——离线高度图实测（网格射线
-        /// 采样，脚本 bay-measure/heightmap.py）：z 1.26–2.04 中央 83% 采样点
-        /// 在机盖下方无任何表面（直透地面，就是 Lu v81 截图里开盖的黑洞）；
-        /// 后部 z ≤ 1.20 是前围/雨刮结构（顶 0.47–0.64，在托盘后缘之外保留
-        /// 原样）；前部 z ≥ 2.26 是格栅/锁扣结构（顶 0.77–0.81，托盘前缘止于
-        /// 2.24 避开）；大灯壳体底 ≥ 0.63，不与托盘相交。机盖下表面最低点
-        /// 0.82（前缘），故内件最高点钳在 0.78 以下（实作最高 0.735）。
-        /// 布局照真车 2.0T 机舱（Lu 实拍）：托盘当舱底（顶面 y 0.46，z 1.25–
-        /// 2.24、x ±0.79，盖住空洞）；发动机罩盖正中偏后（压在当作机体的
-        /// 矮台上、顶上叠一层薄盒造台阶）；空滤盒在罩盖前方 −X、进气管斜连
-        /// 罩盖前缘；电瓶在 −X 后部（顶上红色正极盖）、保险丝盒贴其后；
-        /// 冷却液壶 +X 后角（半透明粉白 + 黑盖）；雨刮水壶只露 +X 前角的
-        /// 蓝盖（壶身藏舱内不做）。全部自建哑光材质、深灰阶分层（托盘最深、
-        /// 罩盖中灰、盒体近黑），静态挂 carRoot 不进任何 rig；点火线圈等
-        /// 细碎不做，保持整洁的风格化机舱。节点名统一 enginebay 前缀，
-        /// rebuildAppearance 按名跳过（且建于 capturePristine 之后、无副本）。
+        /// 发动机舱盖板（v85，替代 v82 的 14 件自建内件——Lu 截图否了内件
+        /// 方案「不要做这种了」）：模型的机舱是空腔（离线高度图实测：z 1.26–
+        /// 2.04 中央 83% 采样点在机盖下方无任何表面，开盖直透地面是黑洞），
+        /// 改用一整块平面盖板铺满舱口（x ±0.79、z 1.25–2.24，后缘避前围
+        /// 结构、前缘避格栅/锁扣结构），顶面 y 0.62——盖住空洞，又低于机盖
+        /// 下表面最低点 0.82，盖合不打架。深炭灰哑光；顶面贴代码生成的
+        /// 贴图（同色底 + 中央一行白色粗体 CHERY 字，像真车发动机罩盖的
+        /// 品牌字）。贴图方向：SCNBox 顶面 UV 的画布顶边落在 −Z（挡风
+        /// 玻璃）侧，文字在画布里正着画，字母顶部即朝挡风玻璃——俯视
+        /// 视角车头朝下时正读。节点名 enginebay 前缀，静态挂 carRoot
+        /// 不进任何 rig，rebuildAppearance 按名跳过（建于
+        /// capturePristine 之后、无副本）。
         private func setupEngineBay(_ carRoot: SCNNode) {
-            func bayMat(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, rough: CGFloat,
-                        metal: CGFloat = 0) -> SCNMaterial {
-                let m = SCNMaterial()
-                m.lightingModel = .physicallyBased
-                m.diffuse.contents = UIColor(red: r, green: g, blue: b, alpha: 1)
-                m.roughness.contents = rough
-                m.metalness.contents = metal
-                return m
-            }
-            let trayMat = bayMat(0.045, 0.045, 0.05, rough: 0.95)          // 托盘：最深
-            let blockMat = bayMat(0.06, 0.06, 0.065, rough: 0.85)          // 机体矮台
-            let coverMat = bayMat(0.13, 0.135, 0.145, rough: 0.55, metal: 0.15)  // 罩盖：中灰
-            let stepMat = bayMat(0.17, 0.175, 0.185, rough: 0.5, metal: 0.15)    // 罩盖台阶
-            let boxMat = bayMat(0.075, 0.075, 0.08, rough: 0.7)            // 盒体：近黑
-            let tubeMat = bayMat(0.09, 0.09, 0.095, rough: 0.5)            // 进气管
-            let redMat = bayMat(0.5, 0.07, 0.07, rough: 0.45)              // 电瓶正极盖
-            let capMat = bayMat(0.05, 0.05, 0.05, rough: 0.6)              // 壶盖（黑）
-            let blueMat = bayMat(0.10, 0.26, 0.66, rough: 0.4)             // 雨刮水壶盖
-            let coolantMat = SCNMaterial()                                  // 冷却液壶：半透明粉白
-            coolantMat.lightingModel = .physicallyBased
-            coolantMat.diffuse.contents = UIColor(red: 0.93, green: 0.78, blue: 0.80, alpha: 1)
-            coolantMat.transparency = 0.55
-            coolantMat.roughness.contents = 0.25
+            let charcoal = UIColor(red: 0.115, green: 0.12, blue: 0.13, alpha: 1)
+            let sideMat = SCNMaterial()
+            sideMat.lightingModel = .physicallyBased
+            sideMat.diffuse.contents = charcoal
+            sideMat.roughness.contents = 0.6
+            sideMat.metalness.contents = 0.1
+            let topMat = SCNMaterial()
+            topMat.lightingModel = .physicallyBased
+            topMat.diffuse.contents = Self.engineCoverTexture(base: charcoal)
+            topMat.roughness.contents = 0.55
+            topMat.metalness.contents = 0.1
+            // SCNBox 六面材质序：+Z / +X / −Z / −X / +Y（顶）/ −Y（底），
+            // 只有顶面带品牌字贴图，其余五面纯色炭灰
+            let plate = SCNBox(width: 1.58, height: 0.05, length: 0.99,
+                               chamferRadius: 0.01)
+            plate.materials = [sideMat, sideMat, sideMat, sideMat, topMat, sideMat]
+            let n = SCNNode(geometry: plate)
+            n.name = "enginebayCoverPlate"
+            // 顶面 0.62 → 中心 y = 0.62 − 0.025；z 中心 = (1.25 + 2.24) / 2
+            n.position = SCNVector3(0, 0.595, 1.745)
+            carRoot.addChildNode(n)
+        }
 
-            let trayTop: Float = 0.46
-            var nodes: [SCNNode] = []
-            func box(_ name: String, _ sx: Float, _ sy: Float, _ sz: Float,
-                     _ px: Float, _ py: Float, _ pz: Float, _ mat: SCNMaterial,
-                     chamfer: Float = 0.015) {
-                let g = SCNBox(width: CGFloat(sx), height: CGFloat(sy),
-                               length: CGFloat(sz), chamferRadius: CGFloat(chamfer))
-                g.materials = [mat]
-                let n = SCNNode(geometry: g)
-                n.name = name
-                n.position = SCNVector3(px, py, pz)
-                nodes.append(n)
+        /// 机舱盖板顶面贴图：底色与盖板同色，中央一行白色粗体 CHERY
+        /// （字距拉开，照真车发动机罩盖品牌字的排法）。画布长宽比贴合
+        /// 盖板顶面（1.58 × 0.99）；文字在画布里正着画——SCNBox 顶面 UV
+        /// 把画布顶边落在 −Z 侧，字母顶部因此朝挡风玻璃、俯视正读
+        private static func engineCoverTexture(base: UIColor) -> UIImage {
+            let size = CGSize(width: 1024, height: 642)
+            return UIGraphicsImageRenderer(size: size).image { _ in
+                base.setFill()
+                UIRectFill(CGRect(origin: .zero, size: size))
+                let font = UIFont.systemFont(ofSize: 205, weight: .heavy)
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: font,
+                    .foregroundColor: UIColor(white: 0.93, alpha: 1),
+                    .kern: 30,
+                ]
+                let text = NSAttributedString(string: "CHERY", attributes: attrs)
+                let ts = text.size()
+                // kern 给末字也加一份字距，居中时回补半份免得视觉偏左
+                text.draw(at: CGPoint(x: (size.width - ts.width) / 2 + 15,
+                                      y: (size.height - ts.height) / 2))
             }
-            func cyl(_ name: String, _ r: Float, _ h: Float,
-                     _ px: Float, _ py: Float, _ pz: Float, _ mat: SCNMaterial) {
-                let g = SCNCylinder(radius: CGFloat(r), height: CGFloat(h))
-                g.materials = [mat]
-                let n = SCNNode(geometry: g)
-                n.name = name
-                n.position = SCNVector3(px, py, pz)
-                nodes.append(n)
-            }
-            /// 两点间圆柱（进气管）：圆柱默认沿 Y，用轴角旋转对到 from→to 方向
-            func tube(_ name: String, from a: SCNVector3, to b: SCNVector3,
-                      radius: Float, _ mat: SCNMaterial) {
-                let d = SCNVector3(b.x - a.x, b.y - a.y, b.z - a.z)
-                let len = sqrt(d.x * d.x + d.y * d.y + d.z * d.z)
-                let g = SCNCylinder(radius: CGFloat(radius), height: CGFloat(len))
-                g.materials = [mat]
-                let n = SCNNode(geometry: g)
-                n.name = name
-                n.position = SCNVector3((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2)
-                let dn = Self.vnorm(d)
-                let axis = Self.vcross(SCNVector3(0, 1, 0), dn)
-                let la = sqrt(axis.x * axis.x + axis.y * axis.y + axis.z * axis.z)
-                if la > 1e-6 {
-                    let ang = acos(min(max(dn.y, -1), 1))
-                    n.rotation = SCNVector4(axis.x / la, axis.y / la, axis.z / la, ang)
-                }
-                nodes.append(n)
-            }
-
-            // 舱底托盘（厚 0.04，顶面 = trayTop；后缘 1.25 避前围结构、
-            // 前缘 2.24 避格栅/锁扣结构）
-            box("enginebayTrayPanel", 1.58, 0.04, 0.99, 0, trayTop - 0.02, 1.745, trayMat, chamfer: 0.01)
-            // 发动机：机体矮台 + 罩盖 + 台阶（正中偏后，整体顶 0.735）
-            box("enginebayBlockPlinth", 0.54, 0.14, 0.84, 0, trayTop + 0.07, 1.72, blockMat)
-            box("enginebayCoverMain", 0.62, 0.10, 0.95, 0, trayTop + 0.19, 1.72, coverMat, chamfer: 0.03)
-            box("enginebayCoverStep", 0.46, 0.035, 0.72, 0, trayTop + 0.2575, 1.72, stepMat, chamfer: 0.015)
-            // 空滤盒（罩盖前方 −X）+ 进气管（盒顶短竖管 + 斜管连罩盖前缘）
-            box("enginebayAirboxBody", 0.34, 0.15, 0.26, -0.53, trayTop + 0.075, 2.04, boxMat, chamfer: 0.02)
-            cyl("enginebayIntakeStub", 0.042, 0.05, -0.44, trayTop + 0.175, 1.96, tubeMat)
-            tube("enginebayIntakeTube",
-                 from: SCNVector3(-0.44, trayTop + 0.19, 1.96),
-                 to: SCNVector3(-0.26, trayTop + 0.225, 2.14), radius: 0.042, tubeMat)
-            // 电瓶（−X 后部）+ 红色正极盖 + 保险丝盒（贴电瓶后侧）
-            box("enginebayBatteryBody", 0.28, 0.16, 0.20, -0.55, trayTop + 0.08, 1.50, boxMat, chamfer: 0.015)
-            box("enginebayBattPlusCap", 0.10, 0.025, 0.08, -0.61, trayTop + 0.1725, 1.45, redMat, chamfer: 0.008)
-            box("enginebayFuseboxBody", 0.24, 0.07, 0.13, -0.56, trayTop + 0.035, 1.32, boxMat, chamfer: 0.012)
-            // 冷却液壶（+X 后角）：半透明胶囊壶身 + 黑盖
-            let tank = SCNNode(geometry: SCNCapsule(capRadius: 0.075, height: 0.19))
-            tank.geometry?.materials = [coolantMat]
-            tank.name = "enginebayCoolantTank"
-            tank.position = SCNVector3(0.58, trayTop + 0.095, 1.34)
-            nodes.append(tank)
-            cyl("enginebayCoolantCap", 0.032, 0.03, 0.58, trayTop + 0.205, 1.34, capMat)
-            // 雨刮水壶（+X 前角）：只露壶颈 + 蓝盖，壶身藏舱内不做
-            cyl("enginebayWasherNeck", 0.05, 0.05, 0.60, trayTop + 0.025, 2.08, boxMat)
-            cyl("enginebayWasherCap", 0.058, 0.028, 0.60, trayTop + 0.064, 2.08, blueMat)
-
-            for n in nodes { carRoot.addChildNode(n) }
         }
 
         /// 一扇门的 pivot 骨架：该门全部前缀节点保位姿挂到铰链 pivot 下；
