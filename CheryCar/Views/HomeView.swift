@@ -2,7 +2,7 @@ import SwiftUI
 import CoreLocation
 
 /// 首页（对齐参考视频）：纵向布局、大量留白、无卡片盒子。
-/// 顶栏（车名→详情 / 刷新 / 设置）→ 油量+续航 → 车辆展示区（3D）
+/// 顶栏（车名→详情 / 设置）→ 油量+续航 → 车辆展示区（3D）
 /// → 执行反馈 → 主控制区（左启动 / 中大圆解锁 / 右闪灯鸣笛）。
 /// 所有数据来自真实状态接口；控制走 A 线（doorState + PIN 流程）。
 struct HomeView: View {
@@ -13,13 +13,13 @@ struct HomeView: View {
 
     var body: some View {
         // 首页固定一屏、不滚动：3D 板块铺满全屏做 App 背景（Lu v36 定版），
-        // 顶栏 / 状态 / 按钮全部浮在板块上；拖动旋转模型时不带页面滑动（刷新走顶栏按钮）。
+        // 顶栏 / 状态 / 按钮全部浮在板块上；拖动旋转模型时不带页面滑动。
         ZStack {
             CarShowcase(onTopModeChange: { topMode = $0 })
                 .ignoresSafeArea()
                 .entrance(1)
             VStack(spacing: 0) {
-                // 俯视页不显示顶栏（车辆名称 + 右上角刷新/设置按钮都隐藏，Lu v37 定）
+                // 俯视页不显示顶栏（车辆名称 + 右上角设置按钮都隐藏，Lu v37 定）
                 if !topMode {
                     header
                         .entrance(0)
@@ -47,7 +47,7 @@ struct HomeView: View {
                     VStack(spacing: 0) {
                         feedback
                         heroControls
-                            .padding(.top, 76)
+                            .padding(.top, 26)
                     }
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
@@ -57,7 +57,7 @@ struct HomeView: View {
             .padding(.bottom, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .animation(.easeInOut(duration: 0.45), value: topMode)
+        .animation(.easeInOut(duration: 0.35), value: topMode)
     }
 
     // MARK: 顶栏
@@ -74,20 +74,11 @@ struct HomeView: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color.dimText)
                 }
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
             }
             .buttonStyle(PressableButtonStyle())
             Spacer()
-            Button {
-                Task {
-                    await store.refresh()
-                }
-            } label: {
-                Image(systemName: "arrow.clockwise")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Color.titanium)
-                    .frame(width: 38, height: 38)
-            }
-            .buttonStyle(PressableButtonStyle())
             Button { go(.settings) } label: {
                 Image(systemName: "gearshape")
                     .font(.system(size: 16, weight: .medium))
@@ -104,51 +95,64 @@ struct HomeView: View {
         return raw.isEmpty ? "艾瑞泽8高能版2.0T" : fullModelName(raw)
     }
 
-    // MARK: 油量 + 续航（左：小横条 + 油量%；右：续航）
+    // MARK: 油量 + 续航状态卡（Lu v44 美化：整块圆角卡——油量带量条 / 续航 / 驻车状态）
 
     private var statusStrip: some View {
-        HStack(alignment: .top, spacing: 14) {
-            RoundedRectangle(cornerRadius: 1.5)
-                .fill(Color.softWhite)
-                .frame(width: 3, height: 34)
-                .padding(.top, 4)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    RollingNumber(text: store.condStr("oilSurplus"))
-                        .font(.system(size: 27, weight: .light))
-                        .foregroundStyle(Color.softWhite)
-                    Text("%")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.dimText)
-                    Text("油量")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.dimText)
-                        .padding(.leading, 2)
-                }
-                if store.condition == nil || store.isOnline {
-                    HStack(spacing: 6) {
-                        BreathingDot(active: store.isOnline)
-                        Text(statusText)
-                            .font(.system(size: 12))
+        HStack(spacing: 12) {
+            HStack(spacing: 9) {
+                Image(systemName: "fuelpump.fill")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.titanium)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        RollingNumber(text: store.condStr("oilSurplus"))
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.softWhite)
+                        Text("% 油量")
+                            .font(.system(size: 11))
                             .foregroundStyle(Color.dimText)
                     }
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.hairline).frame(height: 3.5)
+                            if let pct = Double(store.condStr("oilSurplus")) {
+                                Capsule()
+                                    .fill(pct < 20 ? Color.amberSoft : Color.mint)
+                                    .frame(width: g.size.width * CGFloat(min(max(pct, 0), 100)) / 100, height: 3.5)
+                            }
+                        }
+                    }
+                    .frame(width: 74, height: 3.5)
                 }
             }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
+            Divider().overlay(Color.hairline).frame(height: 30)
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
                     RollingNumber(text: store.condStr("mileageSurplus"))
-                        .font(.system(size: 27, weight: .light))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Color.softWhite)
                     Text("km")
-                        .font(.system(size: 13))
+                        .font(.system(size: 11))
                         .foregroundStyle(Color.dimText)
                 }
                 Text("续航里程")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
             }
+            Spacer()
+            if store.condition == nil || store.isOnline {
+                HStack(spacing: 6) {
+                    BreathingDot(active: store.isOnline)
+                    Text(statusText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                }
+            }
         }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
     }
 
     private var statusText: String {
@@ -191,23 +195,33 @@ struct HomeView: View {
             Spacer()
             lockSideButton
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 22)
+        .padding(.vertical, 16)
+        // 底座坞（Lu v44 美化）：三键收进一块浮岛面板，填充圆 + 渐变，不再是三个光圈飘着
+        .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
     }
 
     /// 大圆主按钮：启动车辆（已点亮；功能等抓包接通）
     private var bigStartButton: some View {
         Button {} label: {
-            ZStack {
-                Circle()
-                    .strokeBorder(Color.hairline, lineWidth: 1)
-                    .frame(width: 118, height: 118)
-                VStack(spacing: 7) {
+            VStack(spacing: 7) {
+                ZStack {
+                    Circle()
+                        .fill(LinearGradient(colors: [Color.softWhite.opacity(0.20), Color.softWhite.opacity(0.05)],
+                                             startPoint: .topLeading, endPoint: .bottomTrailing))
+                        .frame(width: 84, height: 84)
+                    Circle()
+                        .strokeBorder(Color.hairline, lineWidth: 1)
+                        .frame(width: 84, height: 84)
                     Image(systemName: "power")
-                        .font(.system(size: 38, weight: .light))
-                    Text("启动车辆")
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: 32, weight: .light))
+                        .foregroundStyle(Color.softWhite)
                 }
-                .foregroundStyle(Color.softWhite)
+                Text("启动车辆")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.titanium)
             }
         }
         .buttonStyle(PressableButtonStyle())
@@ -234,13 +248,17 @@ struct HomeView: View {
     }
 
     private func sideButtonContent(icon: String, label: String) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 7) {
             ZStack {
                 Circle()
+                    .fill(LinearGradient(colors: [Color.softWhite.opacity(0.14), Color.softWhite.opacity(0.04)],
+                                         startPoint: .topLeading, endPoint: .bottomTrailing))
+                    .frame(width: 58, height: 58)
+                Circle()
                     .strokeBorder(Color.hairline, lineWidth: 1)
-                    .frame(width: 64, height: 64)
+                    .frame(width: 58, height: 58)
                 Image(systemName: icon)
-                    .font(.system(size: 24, weight: .light))
+                    .font(.system(size: 22, weight: .light))
                     .foregroundStyle(Color.softWhite)
             }
             Text(label)

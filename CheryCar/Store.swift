@@ -3,7 +3,8 @@ import CoreLocation
 
 /// 全局状态：调用时机与 Scripting 原型 index.tsx 保持一致
 /// （进 App 自动拉状态、控制成功后自动刷新、PIN 验证后 10 分钟免输）。
-/// PIN 只在内存中短暂存在，验证完成立即丢弃；jtwToken 同样只存内存。
+/// 临时输入的 PIN 只在内存中短暂存在、验证完成立即丢弃；jtwToken 同样只存内存。
+/// 设置页可主动预存 PIN（PinVault，本机钥匙串），执行时自动验证免输；退出登录时一并清除。
 @MainActor
 final class AppStore: ObservableObject {
     @Published var session: Session?
@@ -62,6 +63,7 @@ final class AppStore: ObservableObject {
 
     func logout() {
         CheryAPI.clearSession()
+        PinVault.delete()
         session = nil
         condition = nil
         jtwToken = nil
@@ -92,12 +94,16 @@ final class AppStore: ObservableObject {
         return false
     }
 
-    /// 点上锁/解锁：PIN 有效期内直接执行，否则先弹 PIN 输入
+    /// 点上锁/解锁：PIN 有效期内直接执行；预存了 PIN 就静默自动验证；都没有才弹 PIN 输入
     func requestDoor(lock: Bool) {
         guard session != nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
             Task { await executeDoor(lock: lock) }
+        } else if let saved = PinVault.load() {
+            pendingLock = lock
+            doorPhase = .running("正在验证车控密码…")
+            Task { await submitPin(saved, silent: true) }
         } else {
             pendingLock = lock
             pinError = nil
@@ -111,8 +117,9 @@ final class AppStore: ObservableObject {
         pinError = nil
     }
 
-    /// 在 PIN sheet 里提交：验证成功后立刻执行挂起的指令；PIN 用完即弃
-    func submitPin(_ pin: String) async {
+    /// 提交 PIN：验证成功后立刻执行挂起的指令。临时输入的 PIN 用完即弃；
+    /// silent = 用预存 PIN 静默验证——失败说明密码已改：清除预存、回退弹 sheet 手动输入（不盲重试）。
+    func submitPin(_ pin: String, silent: Bool = false) async {
         guard let sess = session else { return }
         guard pin.range(of: #"^\d{4,8}$"#, options: .regularExpression) != nil else {
             pinError = "PIN 为 4–8 位数字"
@@ -133,7 +140,14 @@ final class AppStore: ObservableObject {
                 await executeDoor(lock: lock)
             }
         } catch {
-            pinError = (error as? APIError)?.message ?? error.localizedDescription
+            if silent {
+                PinVault.delete()
+                doorPhase = .idle
+                pinError = "已保存的车控密码不正确（可能已修改），已清除，请重新输入"
+                pinSheetPresented = true
+            } else {
+                pinError = (error as? APIError)?.message ?? error.localizedDescription
+            }
         }
     }
 

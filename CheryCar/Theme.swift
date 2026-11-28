@@ -50,28 +50,28 @@ enum Space {
 /// 背景颜色（用户可在「我的 → 外观」自定义）：预置 16 档浅色 + 任意自定义色。
 /// 页面背景与 3D 场景背景共用同一选择，改色即两处同步。
 enum BgChoice: String, CaseIterable {
-    case white, grey, silver, beige, cream, apricot, peach, pink
-    case lavender, mist, sky, sage, mint, lagoon, sand, stone
+    case white, silver, beige, sky, mist, sage, pink, apricot
+    case sand, stone, graphite, navy, forest, wine, plum, espresso
     case custom
 
     var label: String {
         switch self {
         case .white: return "纯白"
-        case .grey: return "浅灰"
         case .silver: return "银灰"
         case .beige: return "米白"
-        case .cream: return "奶黄"
-        case .apricot: return "杏色"
-        case .peach: return "蜜桃"
-        case .pink: return "樱粉"
-        case .lavender: return "薰衣草"
-        case .mist: return "雾蓝"
         case .sky: return "晴空"
+        case .mist: return "雾蓝"
         case .sage: return "青瓷"
-        case .mint: return "薄荷"
-        case .lagoon: return "湖绿"
+        case .pink: return "樱粉"
+        case .apricot: return "杏色"
         case .sand: return "沙色"
         case .stone: return "岩灰"
+        case .graphite: return "石墨"
+        case .navy: return "藏青"
+        case .forest: return "墨绿"
+        case .wine: return "酒红"
+        case .plum: return "深紫"
+        case .espresso: return "咖啡"
         case .custom: return "自定义"
         }
     }
@@ -80,21 +80,21 @@ enum BgChoice: String, CaseIterable {
     var hex: UInt32 {
         switch self {
         case .white: return 0xFFFFFF
-        case .grey: return 0xB3AEA8
         case .silver: return 0xDCDCE0
         case .beige: return 0xF5F0E5
-        case .cream: return 0xFAF3D7
-        case .apricot: return 0xF7E8D5
-        case .peach: return 0xFBE9E4
-        case .pink: return 0xF9E3EC
-        case .lavender: return 0xECE7F7
-        case .mist: return 0xE5ECF2
         case .sky: return 0xDDEBF7
-        case .sage: return 0xE6EEE4
-        case .mint: return 0xDFF2E4
-        case .lagoon: return 0xD9EFEA
-        case .sand: return 0xEFE7DA
-        case .stone: return 0xCFCFC9
+        case .mist: return 0x8FAEC9
+        case .sage: return 0x8FAE94
+        case .pink: return 0xF6C9D8
+        case .apricot: return 0xEFC493
+        case .sand: return 0xC2A878
+        case .stone: return 0x767680
+        case .graphite: return 0x35353A
+        case .navy: return 0x20354F
+        case .forest: return 0x274435
+        case .wine: return 0x5E2432
+        case .plum: return 0x46335C
+        case .espresso: return 0x4A382A
         case .custom: return 0xFFFFFF
         }
     }
@@ -293,6 +293,10 @@ struct PressableButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? scale : 1)
             .brightness(configuration.isPressed ? 0.18 : 0)
             .animation(.spring(response: 0.28, dampingFraction: 0.75), value: configuration.isPressed)
+            .sensoryFeedback(trigger: configuration.isPressed) { _, pressed in
+                // 全 App 按钮/选项统一点击反馈：按下瞬间轻震一次（Lu v44）
+                pressed ? .impact(flexibility: .solid, intensity: 0.5) : nil
+            }
     }
 }
 

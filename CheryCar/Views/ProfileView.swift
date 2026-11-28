@@ -4,11 +4,7 @@ import SwiftUI
 struct ProfileView: View {
     @EnvironmentObject private var store: AppStore
     @State private var confirmLogout = false
-    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
-    @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
-    @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
-    @AppStorage("app.plateNumber") private var plateNumber = ""
-    @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
+    @AppStorage("app.driverName") private var driverName = ""
 
     var body: some View {
         ScrollView {
@@ -23,12 +19,10 @@ struct ProfileView: View {
                     StatusRow(label: "车牌", value: store.session?.plate ?? "-")
                     Divider().overlay(Color.hairline)
                     StatusRow(label: "VIN", value: maskedVin)
-                    Divider().overlay(Color.hairline)
-                    plateEditorRow
                 }
                 .entrance(1)
                 section("账号") {
-                    StatusRow(label: "驾驶员", value: "主人")
+                    driverEditorRow
                     Divider().overlay(Color.hairline)
                     StatusRow(label: "手机号", value: maskedPhone)
                     Divider().overlay(Color.hairline)
@@ -43,14 +37,6 @@ struct ProfileView: View {
                     StatusRow(label: "服务", value: "雄狮智云 Lion Cloud")
                 }
                 .entrance(3)
-                section("外观") {
-                    VStack(alignment: .leading, spacing: 0) {
-                        bgSwatches
-                        Divider().overlay(Color.hairline)
-                        paintSwatches
-                    }
-                }
-                .entrance(4)
 
                 Button {
                     confirmLogout = true
@@ -63,12 +49,12 @@ struct ProfileView: View {
                 }
                 .buttonStyle(PressableButtonStyle())
                 .padding(.top, 22)
-                .entrance(5)
+                .entrance(4)
                 .confirmationDialog("退出登录？", isPresented: $confirmLogout, titleVisibility: .visible) {
                     Button("退出登录", role: .destructive) { store.logout() }
                     Button("取消", role: .cancel) {}
                 } message: {
-                    Text("退出后需要重新短信登录。车控 PIN 从未保存在本机。")
+                    Text("退出后需要重新短信登录。设置页预存的车控密码会一并清除。")
                 }
             }
             .padding(.horizontal, Space.pagePad)
@@ -88,7 +74,7 @@ struct ProfileView: View {
                     .foregroundStyle(Color.titanium)
             }
             VStack(alignment: .leading, spacing: 3) {
-                Text("主人")
+                Text(driverName.isEmpty ? "主人" : driverName)
                     .font(.system(size: 19, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
                 Text(store.session?.carName.isEmpty == false ? store.session!.carName : "艾瑞泽8")
@@ -100,117 +86,21 @@ struct ProfileView: View {
         .padding(.bottom, 8)
     }
 
-    /// 模型车牌号（用户自设，只存本机）：首页 3D 模型车头/车尾的牌照显示它；留空 = 用账号车牌
-    private var plateEditorRow: some View {
-        HStack {
-            Text("模型车牌")
-                .font(.system(size: 14))
-                .foregroundStyle(Color.titanium)
-            Spacer()
-            TextField(store.session?.plate ?? "苏U·5WX81", text: $plateNumber)
-                .font(.system(size: 14, weight: .medium))
+    /// 驾驶员名称（Lu v44 可自定义，只存本机）：页头与账号行显示它；留空 = 主人
+    private var driverEditorRow: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text("驾驶员")
+                .font(.system(size: 15))
                 .foregroundStyle(Color.softWhite)
+            Spacer(minLength: 16)
+            TextField("主人", text: $driverName)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(Color.titanium)
                 .multilineTextAlignment(.trailing)
                 .autocorrectionDisabled()
                 .frame(maxWidth: 170)
         }
-        .padding(.vertical, 11)
-    }
-
-    /// 背景颜色选择：16 档预置 + 任意自定义色，页面与 3D 场景同步变色
-    private var bgSwatches: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 14) {
-                ForEach(BgChoice.presets, id: \.rawValue) { choice in
-                    Button {
-                        bgChoice = choice.rawValue
-                    } label: {
-                        VStack(spacing: 5) {
-                            Circle()
-                                .fill(choice.color)
-                                .frame(width: 38, height: 38)
-                                .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
-                                .overlay {
-                                    if bgChoice == choice.rawValue {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(Color.titanium)
-                                    }
-                                }
-                            Text(choice.label)
-                                .font(.system(size: 10))
-                                .foregroundStyle(Color.dimText)
-                        }
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                }
-            }
-            HStack(spacing: 10) {
-                ColorPicker("", selection: $customColor, supportsOpacity: false)
-                    .labelsHidden()
-                    .frame(width: 38, height: 38)
-                    .onChange(of: customColor) { _, new in
-                        bgCustomHex = UIColor(new).hexString
-                        bgChoice = BgChoice.custom.rawValue
-                    }
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text("自定义颜色")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Color.softWhite)
-                        if bgChoice == BgChoice.custom.rawValue {
-                            Image(systemName: "checkmark.circle.fill")
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color.mint)
-                        }
-                    }
-                    Text("点左侧色盘任意取色，所选即所得；深色背景时文字自动切浅色")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.dimText)
-                }
-                Spacer()
-            }
-        }
-        .padding(.vertical, 8)
-        .onAppear {
-            customColor = Color(uiColor: UIColor(hexString: bgCustomHex) ?? .white)
-        }
-    }
-
-    /// 车身颜色（官方 6 色）：改模型的车漆染色，选完回首页即变
-    private var paintSwatches: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("车身颜色（官方车漆）")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Color.softWhite)
-                .padding(.top, 14)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
-                ForEach(PaintChoice.allCases, id: \.rawValue) { choice in
-                    Button {
-                        paintChoice = choice.rawValue
-                    } label: {
-                        VStack(spacing: 5) {
-                            Circle()
-                                .fill(choice.color)
-                                .frame(width: 38, height: 38)
-                                .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
-                                .overlay {
-                                    if paintChoice == choice.rawValue {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(Color.titanium)
-                                    }
-                                }
-                            Text(choice.label)
-                                .font(.system(size: 10))
-                                .foregroundStyle(Color.dimText)
-                        }
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                }
-            }
-        }
-        .padding(.bottom, 8)
+        .padding(.vertical, 13)
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

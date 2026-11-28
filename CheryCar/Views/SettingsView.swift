@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 设置页（Lu v43：首页右上角按钮改成设置入口）：车身颜色 / 车牌号码 / App 背景色。
+/// 设置页（Lu v43：首页右上角按钮改成设置入口）：车身颜色 / 车牌号码 / 车控密码 / App 背景色。
 /// 与「我的」页共用同一套 AppStorage，两边改动实时同步；账号与退出登录仍在「我的」，
 /// 本页底部留入口。
 struct SettingsView: View {
@@ -11,6 +11,9 @@ struct SettingsView: View {
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateNumber = ""
     @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
+    @State private var pinInput = ""
+    @State private var pinSaved = false
+    @State private var pinNote: String?
 
     var body: some View {
         ScrollView {
@@ -19,10 +22,12 @@ struct SettingsView: View {
                     .entrance(0)
                 section("车牌号码") { plateEditor }
                     .entrance(1)
-                section("App 背景色") { bgSwatches }
+                section("车控密码") { pinSection }
                     .entrance(2)
-                section("账号") { profileLink }
+                section("App 背景色") { bgSwatches }
                     .entrance(3)
+                section("账号") { profileLink }
+                    .entrance(4)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 8)
@@ -81,6 +86,60 @@ struct SettingsView: View {
                 .foregroundStyle(Color.dimText)
                 .padding(.bottom, 8)
         }
+    }
+
+    /// 车控密码预存（Lu v44）：预填后执行车控自动验证、免每次输入；只存本机钥匙串
+    private var pinSection: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(pinSaved ? "已保存车控密码" : "预填车控密码")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.titanium)
+                Spacer()
+                if pinSaved {
+                    Text("执行时免输")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.mint)
+                    Button("清除") {
+                        PinVault.delete()
+                        pinSaved = false
+                        pinInput = ""
+                        pinNote = "已清除预存密码，下次执行车控时需手动输入"
+                    }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.redSoft)
+                    .buttonStyle(PressableButtonStyle())
+                } else {
+                    SecureField("4–8 位数字", text: $pinInput)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                        .multilineTextAlignment(.trailing)
+                        .keyboardType(.numberPad)
+                        .frame(maxWidth: 130)
+                    Button("保存") { savePin() }
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                        .buttonStyle(PressableButtonStyle())
+                }
+            }
+            .padding(.vertical, 11)
+            Text(pinNote ?? "只存这台手机的钥匙串里，不上传、不出设备；密码若改过，验证失败会自动清除预存并让你重新输入")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+                .padding(.bottom, 8)
+        }
+        .onAppear { pinSaved = PinVault.load() != nil }
+    }
+
+    private func savePin() {
+        guard pinInput.range(of: #"^\d{4,8}$"#, options: .regularExpression) != nil else {
+            pinNote = "密码须为 4–8 位数字"
+            return
+        }
+        PinVault.save(pinInput)
+        pinInput = ""
+        pinSaved = true
+        pinNote = "已保存。下次上锁/解锁会自动验证，不再弹输入框"
     }
 
     /// 背景颜色选择：16 档预置 + 任意自定义色，页面与 3D 场景同步变色

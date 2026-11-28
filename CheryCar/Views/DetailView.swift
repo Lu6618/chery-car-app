@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// 车辆详情页（入口 = 首页点头部车名）。
-/// v43 美化：车型头（蓝牌样式车牌片）+ 车辆控制卡片 + 关键指标瓷砖（油量带油量条 /
+/// v43 美化：车型头（蓝牌样式车牌片）+ 关键指标瓷砖（油量带油量条 /
 /// 续航 / 总里程 / 平均油耗）+ 车门·车窗四角小格 + 胎压四角格（气压 + 胎温）+
+/// v44：车辆控制板块按 Lu 要求移除（控制在首页与俯视面板）。
 /// 车身状态分组卡片 + 位置/时间页脚。
 /// 字段全部来自 A 线 getVehicleConditionData；缺失字段不展示（不虚构）。
 struct DetailView: View {
@@ -14,18 +15,16 @@ struct DetailView: View {
             VStack(alignment: .leading, spacing: 0) {
                 vehicleHead
                     .entrance(0)
-                controlCard
-                    .entrance(1)
                 metricTiles
-                    .entrance(2)
+                    .entrance(1)
                 doorWindowSection
-                    .entrance(3)
+                    .entrance(2)
                 tyreCard
-                    .entrance(4)
+                    .entrance(3)
                 stateCard
-                    .entrance(5)
+                    .entrance(4)
                 footerInfo
-                    .entrance(6)
+                    .entrance(5)
                 if metrics.isEmpty && stateRows().isEmpty {
                     Text("暂无状态数据，下拉刷新试试")
                         .font(.system(size: 14))
@@ -76,37 +75,6 @@ struct DetailView: View {
             }
             .padding(.top, 4)
         }
-        .padding(.bottom, 14)
-    }
-
-    // MARK: 车辆控制入口卡片
-
-    private var controlCard: some View {
-        Button { go(.control) } label: {
-            HStack(spacing: 14) {
-                Image(systemName: "lock.rotation")
-                    .font(.system(size: 17, weight: .light))
-                    .foregroundStyle(Color.titanium)
-                    .frame(width: 24, alignment: .center)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("车辆控制")
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color.softWhite)
-                    Text("解锁 / 上锁 / 后备箱 / 空调 / 寻车")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.dimText)
-                }
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.dimText)
-            }
-            .padding(.horizontal, 16)
-            .padding(.vertical, 15)
-            .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableButtonStyle())
         .padding(.bottom, 14)
     }
 

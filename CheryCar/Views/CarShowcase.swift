@@ -818,10 +818,14 @@ private struct SceneCarView: UIViewRepresentable {
         /// 刚拖动结束的那一下不触发（防误触）。
         @objc private func handleTap(_ g: UITapGestureRecognizer) {
             if Date().timeIntervalSince(lastPanEnd) < 0.25 { return }
+            // 顶部顶栏带是浮层 UI（车名 / 设置按钮）：点在那一带落空时不触发视角切换，
+            // 治「点击车辆名称有时会点进俯视图」（Lu v44）
+            if !isTop, let v = scnView, g.location(in: v).y < 120 { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             setTop(!isTop)
         }
 
-        /// 俯视 / 3/4 视角切换（0.8 秒过渡）：进俯视先同步真实 yaw 再就近对齐车头朝上，
+        /// 俯视 / 3/4 视角切换（0.5 秒过渡，v44 提速）：进俯视先同步真实 yaw 再就近对齐车头朝上，
         /// 相机飞到正上方；回 3/4 视角后恢复慢速自转。
         func setTop(_ top: Bool) {
             guard let cam = cameraNode, let pivot = carPivot else { return }
@@ -830,7 +834,7 @@ private struct SceneCarView: UIViewRepresentable {
             cancelIntro(pivot)
             yaw = pivot.eulerAngles.y
             SCNTransaction.begin()
-            SCNTransaction.animationDuration = 0.8
+            SCNTransaction.animationDuration = 0.5
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             // 俯视时压低环境反射与顶部 spot：车顶正对环境亮条和头顶光源会拉出强反光，俯视下尤其明显
             if let scene = scnView?.scene {
