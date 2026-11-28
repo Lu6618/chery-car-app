@@ -244,7 +244,7 @@ private struct SceneCarView: UIViewRepresentable {
             context.coordinator.setCarPivot(pivot)
             context.coordinator.plateMaterials = Self.applyPlateTexture(to: pivot, text: plate)
             context.coordinator.currentPlate = plate
-            context.coordinator.startAutoRotate(pivot)
+            context.coordinator.armIntro(pivot)
         }
         return view
     }
@@ -527,6 +527,9 @@ private struct SceneCarView: UIViewRepresentable {
         var isTopView: Bool { isTop }
         private var yaw: Float = 0
         private var lastPanEnd: Date = .distantPast
+        /// 开场驶入（Lu v40）：启动动画结束后车从右侧驶入，停稳才开始自转；只播一次
+        private var introPlayed = false
+        private var introObserver: NSObjectProtocol?
 
         /// 俯视时车头朝上的目标 yaw（模型原始朝向车头 +Z，俯视相机屏幕上 = -Z，故转 π）
         static let topViewYawBase: Float = .pi
@@ -618,6 +621,55 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.runAction(SCNAction.repeatForever(spin), forKey: "spin")
         }
 
+        /// 开场驶入准备：启动动画还在播时等它结束的广播；已结束（如登录后才进首页）直接播
+        func armIntro(_ pivot: SCNNode) {
+            if SplashState.done {
+                playIntro(pivot)
+            } else {
+                introObserver = NotificationCenter.default.addObserver(
+                    forName: .cherySplashDone, object: nil, queue: .main) { [weak self] _ in
+                    self?.playIntro(pivot)
+                }
+            }
+        }
+
+        /// 开场驶入（Lu v40）：车侧面朝向行驶方向停在画面右外，开进中心的同时回正到
+        /// 展示角度（约 1.8 秒，减速停稳），随后开始自转。轮子不转：模型左右轮是合并
+        /// 网格且节点轴心落在一侧轮心上，硬转另一侧轮会绕着它甩圈，只能整轮不动。
+        func playIntro(_ pivot: SCNNode) {
+            guard !introPlayed else { return }
+            introPlayed = true
+            if let o = introObserver {
+                NotificationCenter.default.removeObserver(o)
+                introObserver = nil
+            }
+            pivot.position = SCNVector3(8.6, 0, 0.9)
+            pivot.eulerAngles = SCNVector3(0, -.pi / 2, 0)
+            let move = SCNAction.move(to: SCNVector3(0, 0, 0), duration: 1.7)
+            move.timingMode = .easeOut
+            let turn = SCNAction.rotateTo(x: 0, y: 0, z: 0, duration: 1.45, usesShortestUnitArc: true)
+            turn.timingMode = .easeInOut
+            let group = SCNAction.group([move,
+                                         SCNAction.sequence([SCNAction.wait(duration: 0.35), turn])])
+            pivot.runAction(group, forKey: "intro") { [weak self] in
+                guard let self, !self.isTop else { return }
+                self.startAutoRotate(pivot)
+            }
+        }
+
+        /// 驶入途中被用户操作（拖动 / 切俯视）：取消驶入，车直接归位
+        func cancelIntro(_ pivot: SCNNode) {
+            introPlayed = true
+            if let o = introObserver {
+                NotificationCenter.default.removeObserver(o)
+                introObserver = nil
+            }
+            if pivot.action(forKey: "intro") != nil {
+                pivot.removeAction(forKey: "intro")
+                pivot.position = SCNVector3(0, 0, 0)
+            }
+        }
+
         /// 拖动旋转：横向转 yaw（车身自转轴）；纵向调相机俯仰角，但只允许从初始角度向上抬
         /// （手指下滑看车顶），不允许压到初始角度以下（Lu v35 定：不能向上滑看车底，
         /// 取消 v32 的无限制 orbit）。俯仰方位固定在 3/4 平面内，up 恒为世界向上。
@@ -627,6 +679,7 @@ private struct SceneCarView: UIViewRepresentable {
             switch g.state {
             case .began:
                 pivot.removeAction(forKey: "spin")
+                cancelIntro(pivot)
                 yaw = pivot.eulerAngles.y
             case .ended, .cancelled, .failed:
                 lastPanEnd = Date()
@@ -703,6 +756,7 @@ private struct SceneCarView: UIViewRepresentable {
             guard let cam = cameraNode, let pivot = carPivot else { return }
             isTop = top
             pivot.removeAction(forKey: "spin")
+            cancelIntro(pivot)
             yaw = pivot.eulerAngles.y
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0.8

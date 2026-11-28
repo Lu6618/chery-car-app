@@ -13,6 +13,16 @@ struct CheryCarApp: App {
     }
 }
 
+/// 开场驶入触发：启动动画结束（自动播完或点按跳过）后广播，首页车模据此从右侧驶入。
+/// SplashState.done 供晚创建的首页（如先登录后进首页）直接查询，不必等广播。
+enum SplashState {
+    static var done = false
+}
+
+extension Notification.Name {
+    static let cherySplashDone = Notification.Name("cherySplashDone")
+}
+
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
     @State private var splash = true
@@ -40,6 +50,12 @@ struct RootView: View {
         .onAppear {
             DispatchQueue.main.asyncAfter(deadline: .now() + 4.9) {
                 withAnimation(.easeInOut(duration: 0.7)) { splash = false }
+            }
+        }
+        .onChange(of: splash) { _, newValue in
+            if !newValue {
+                SplashState.done = true
+                NotificationCenter.default.post(name: .cherySplashDone, object: nil)
             }
         }
     }
