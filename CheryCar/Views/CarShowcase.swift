@@ -450,7 +450,8 @@ private struct SceneCarView: UIViewRepresentable {
     /// 对单个材质施加外观分支规则（v72：从原 applyMaterials 拆出，供 Coordinator 的
     /// rebuildAppearance 对「以原始副本为底新建的材质」逐个调用）。
     /// 分类键 = 节点名 + 材质名（USDZ 的部件名在材质上，如 CarPaint / D_glass / tire / Rim），
-    /// 分支顺序与判定与原 applyMaterials 一字不改（已用 usd-core 对全模型 103 个 mesh 逐个核过）。
+    /// 分支顺序与判定沿原 applyMaterials（已用 usd-core 对全模型 103 个 mesh 逐个核过）；
+    /// v74 仅在内饰组扩围：door_map 在 paint 之前截入内饰组、Interior_Map_1 改走预染色贴图。
     /// 带贴图的材质不覆盖 diffuse（贴图里有灯组、徽标、轮胎纹理），车漆改用 multiply 染色保留细节。
     /// 返回 true = 车漆材质（供 rebuild 收集 paintMaterials）。
     /// v73 起氛围灯不在这里落地：真实艾瑞泽8 是环绕式细光带（仪表台贯穿四门），
@@ -505,10 +506,23 @@ private struct SceneCarView: UIViewRepresentable {
             mat.metalness.contents = 0.1
             mat.roughness.contents = 0.55
             mat.transparency = 1.0
-        } else if key.contains("seat") || key.contains("interior") {
-            if hasTexture(mat) {
-                // 内饰染色（v70）：座椅（seats_map）与内饰贴图（Interior_Map_1）multiply 染色，
-                // 原色 = 白（不变）；multiply 只能压暗/染色，深色内饰效果更明显
+        } else if key.contains("seat") || key.contains("interior") || key.contains("door_map") {
+            // 内饰组（v74）：座椅 seats_map、座舱 Interior_Map_1、车门内板 door_Map 同归内饰色。
+            // door_Map 整张贴图都是门内板件（内饰板/扶手/音响罩/按键区，已离线核过，无外皮），
+            // 此前被 paint 分支的 "door" 子串抢走，本版在 paint 之前截住、整张染内饰色。
+            let matName = (mat.name ?? "").lowercased()
+            if matName == "interior_map_1", appearance.interior != .original,
+               let tinted = Coordinator.interiorTintTexture(for: appearance.interior) {
+                // Interior_Map_1 不走材质级 multiply（v74）：A/B 柱饰板与顶棚侧轨跟座舱
+                // 同属这一张贴图，multiply 会把柱子一起染了（Lu 定：柱子不改色）。
+                // 改用包内预染色贴图 InteriorMap1-<rawValue>.jpg——已按 UV 掩膜逐像素算好，
+                // 柱/轨区域保持原样、其余内饰区域已乘上对应色；此处 multiply 保持白色不叠乘。
+                mat.diffuse.contents = tinted
+                mat.multiply.contents = UIColor.white
+            } else if hasTexture(mat) {
+                // 内饰染色（v70）：multiply 染色，原色 = 白（不变）；
+                // multiply 只能压暗/染色，深色内饰效果更明显。
+                // 预染色贴图缺失/加载失败时 Interior_Map_1 也兜底回这条路，不崩。
                 mat.multiply.contents = appearance.interior.uiColor
             } else {
                 mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
@@ -859,6 +873,20 @@ private struct SceneCarView: UIViewRepresentable {
                 map[ObjectIdentifier(geo)] = geo.materials.map { $0.copy() as! SCNMaterial }
             }
             pristineMats = map
+        }
+
+        /// 预染色内饰贴图缓存（v74）：InteriorMap1-<InteriorTint.rawValue>.jpg 位于包根，
+        /// 按 rawValue 缓存加载结果，避免每次外观重建都读盘。加载失败返回 nil，
+        /// 调用方（applyAppearance）兜底回 multiply 染色。
+        private static var interiorTintCache: [String: UIImage] = [:]
+
+        static func interiorTintTexture(for tint: InteriorTint) -> UIImage? {
+            if let cached = interiorTintCache[tint.rawValue] { return cached }
+            guard let url = Bundle.main.url(forResource: "InteriorMap1-\(tint.rawValue)",
+                                            withExtension: "jpg"),
+                  let img = UIImage(contentsOfFile: url.path) else { return nil }
+            interiorTintCache[tint.rawValue] = img
+            return img
         }
 
         /// 外观重建：遍历全部 geometry 节点（chepai 跳过——牌照材质归 applyPlateTexture 管），
