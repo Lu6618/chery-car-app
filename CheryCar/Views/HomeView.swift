@@ -19,8 +19,12 @@ struct HomeView: View {
                 .ignoresSafeArea()
                 .entrance(1)
             VStack(spacing: 0) {
-                header
-                    .entrance(0)
+                // 俯视页不显示顶栏（车辆名称 + 右上角刷新/菜单按钮都隐藏，Lu v37 定）
+                if !topMode {
+                    header
+                        .entrance(0)
+                        .transition(.opacity)
+                }
                 // 油量/续航只在 3/4 首页显示；俯视模式隐藏
                 if !topMode {
                     statusStrip

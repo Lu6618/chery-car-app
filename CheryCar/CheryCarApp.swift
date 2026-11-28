@@ -38,22 +38,25 @@ struct RootView: View {
         }
         .animation(.easeInOut(duration: 0.35), value: store.session == nil)
         .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 2.7) {
-                withAnimation(.easeInOut(duration: 0.45)) { splash = false }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.9) {
+                withAnimation(.easeInOut(duration: 0.7)) { splash = false }
             }
         }
     }
 }
 
-/// 启动动画（v33）：用 Lu 提供的官方标志素材（黑稿转 alpha 的 PNG，模板渲染套金属渐变）。
-/// 奇瑞标志渐入 + 流光扫过 → 虚化消散 → ARRIZO 8 官方字标浮现 + 流光扫字。
-/// 全程约 2.7 秒后淡出进主界面（点按可跳过，RootView 处理）。
+/// 启动动画（v33 官方素材；v37 慢节奏高级版：Lu 评 2.7 秒版「太快、没有高级感」）。
+/// 柔光先起 → 奇瑞标志缓缓浮现（1.3 秒）→ 慢流光扫过 → 停留 → 标志虚化退场 →
+/// ARRIZO 8 字标升起 + 发丝线展开 → 慢流光扫字 → 停留后整页淡出。全程约 4.9 秒。
+/// 点按可跳过（RootView 处理）。
 struct SplashView: View {
+    @State private var glowIn = false
     @State private var logoIn = false
-    @State private var logoSheenX: CGFloat = -230
+    @State private var logoSheenX: CGFloat = -260
     @State private var logoGone = false
     @State private var wordIn = false
-    @State private var wordSheenX: CGFloat = -280
+    @State private var lineIn = false
+    @State private var wordSheenX: CGFloat = -300
 
     private let emblem = SplashView.asset("CheryEmblem")
     private let wordmark = SplashView.asset("Arrizo8Wordmark")
@@ -74,24 +77,39 @@ struct SplashView: View {
         ZStack {
             AppBackground()
 
+            // 呼吸柔光：标志背后一团极淡的钛色光晕，缓缓亮起又随标志退场
+            Circle()
+                .fill(RadialGradient(colors: [Color.titanium.opacity(0.20), .clear],
+                                     center: .center, startRadius: 10, endRadius: 190))
+                .frame(width: 380, height: 380)
+                .blur(radius: 24)
+                .opacity(glowIn && !logoGone ? 1 : 0)
+                .scaleEffect(glowIn ? 1.05 : 0.85)
+
             // 阶段一：奇瑞标志（官方图：徽标 + CHERY 字标）
             if let emblem {
                 brandImage(emblem, width: 248)
                     .foregroundStyle(metal)
                     .overlay { sheen(img: emblem, width: 248, x: logoSheenX) }
                     .opacity(logoIn ? (logoGone ? 0 : 1) : 0)
-                    .scaleEffect(logoGone ? 0.86 : (logoIn ? 1 : 0.94))
-                    .blur(radius: logoGone ? 10 : 0)
+                    .scaleEffect(logoGone ? 0.94 : (logoIn ? 1 : 0.92))
+                    .blur(radius: logoGone ? 12 : 0)
             }
 
-            // 阶段二：ARRIZO 8 官方字标（自带倒影）
+            // 阶段二：ARRIZO 8 官方字标（自带倒影）+ 下方发丝线展开
             if let wordmark {
-                brandImage(wordmark, width: 302)
-                    .foregroundStyle(metal)
-                    .overlay { sheen(img: wordmark, width: 302, x: wordSheenX) }
-                    .opacity(wordIn ? 1 : 0)
-                    .scaleEffect(wordIn ? 1 : 1.04)
-                    .offset(y: wordIn ? 0 : 8)
+                VStack(spacing: 18) {
+                    brandImage(wordmark, width: 302)
+                        .foregroundStyle(metal)
+                        .overlay { sheen(img: wordmark, width: 302, x: wordSheenX) }
+                    Capsule()
+                        .fill(Color.titanium.opacity(0.8))
+                        .frame(width: lineIn ? 118 : 0, height: 1.5)
+                        .opacity(lineIn ? 1 : 0)
+                }
+                .opacity(wordIn ? 1 : 0)
+                .scaleEffect(wordIn ? 1 : 1.03)
+                .offset(y: wordIn ? 0 : 12)
             }
         }
         .onAppear(perform: run)
@@ -105,30 +123,39 @@ struct SplashView: View {
             .frame(width: width)
     }
 
-    /// 一道柔光横扫过标志本体（以标志自身 alpha 为 mask，光只落在笔画上）
+    /// 一道宽而柔的慢光横扫过标志本体（以标志自身 alpha 为 mask，光只落在笔画上）
     private func sheen(img: UIImage, width: CGFloat, x: CGFloat) -> some View {
         Rectangle()
-            .fill(LinearGradient(colors: [.clear, .white.opacity(0.85), .clear],
+            .fill(LinearGradient(colors: [.clear, .white.opacity(0.55), .clear],
                                  startPoint: .leading, endPoint: .trailing))
-            .frame(width: 80)
-            .blur(radius: 6)
+            .frame(width: 110)
+            .blur(radius: 10)
             .offset(x: x)
             .mask(brandImage(img, width: width))
     }
 
     private func run() {
-        withAnimation(.easeOut(duration: 0.7)) { logoIn = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
-            withAnimation(.easeInOut(duration: 0.55)) { logoSheenX = 230 }
+        // 慢节奏时间轴（高级感来自克制与停留，不来自速度）：
+        // 柔光 1.6s 亮起 → 标志 1.3s 浮现 → 1.2s 慢流光 → 停留 → 0.9s 虚化退场
+        // → 字标 1.0s 升起 → 发丝线 0.9s 展开 → 1.1s 慢流光扫字 → 停留至 4.9s 淡出
+        withAnimation(.easeInOut(duration: 1.6)) { glowIn = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            withAnimation(.easeInOut(duration: 1.3)) { logoIn = true }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
-            withAnimation(.easeInOut(duration: 0.5)) { logoGone = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+            withAnimation(.easeInOut(duration: 1.2)) { logoSheenX = 260 }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            withAnimation(.easeOut(duration: 0.6)) { wordIn = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.9) {
+            withAnimation(.easeInOut(duration: 0.9)) { logoGone = true }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-            withAnimation(.easeInOut(duration: 0.55)) { wordSheenX = 280 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.3) {
+            withAnimation(.easeInOut(duration: 1.0)) { wordIn = true }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.8) {
+            withAnimation(.easeInOut(duration: 0.9)) { lineIn = true }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.1) {
+            withAnimation(.easeInOut(duration: 1.1)) { wordSheenX = 300 }
         }
     }
 }
