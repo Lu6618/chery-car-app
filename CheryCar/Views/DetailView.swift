@@ -23,8 +23,10 @@ struct DetailView: View {
                     .entrance(3)
                 stateCard
                     .entrance(4)
-                footerInfo
+                tripsEntry
                     .entrance(5)
+                footerInfo
+                    .entrance(6)
                 if metrics.isEmpty && stateRows().isEmpty {
                     Text("暂无状态数据，下拉刷新试试")
                         .font(.system(size: 14))
@@ -284,6 +286,40 @@ struct DetailView: View {
             }
             .padding(.bottom, 16)
         }
+    }
+
+    // MARK: 行程记录入口（v57）
+
+    private var tripsEntry: some View {
+        Button { go(.trips) } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.softWhite.opacity(0.10))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "map")
+                        .font(.system(size: 15, weight: .light))
+                        .foregroundStyle(Color.titanium)
+                }
+                Text("行程记录")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Text("按天查看行程")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.dimText)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 20))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .padding(.top, 16)
     }
 
     // MARK: 页脚（位置 / 数据时间）

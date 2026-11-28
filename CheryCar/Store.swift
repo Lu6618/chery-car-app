@@ -86,6 +86,49 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // MARK: - 行程记录（按天，官方 vehicleTripRecord/oneDay）
+
+    @Published var trips: [TripRecord] = []
+    @Published var tripsLoading = false
+    @Published var tripsError: String?
+    @Published var tripsDay: Date?
+
+    private func tripStr(_ v: Any?) -> String {
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    func loadTrips(day: Date) async {
+        guard let sess = session else { return }
+        tripsLoading = true
+        tripsError = nil
+        tripsDay = day
+        defer { tripsLoading = false }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        do {
+            let raw = try await CheryAPI.getTrips(sess, date: f.string(from: day))
+            // 无行程的日子官方返回占位 [{"points":[{}]}]（无 startTime），过滤掉
+            trips = raw.compactMap { t in
+                let start = tripStr(t["startTime"])
+                guard !start.isEmpty else { return nil }
+                return TripRecord(id: tripStr(t["keyId"]),
+                                  startTime: start,
+                                  endTime: tripStr(t["endTime"]),
+                                  mileageKm: Double(tripStr(t["mileage"])) ?? 0,
+                                  fuelL: Double(tripStr(t["fuelConsumption"])) ?? 0,
+                                  avgSpeed: tripStr(t["avgSpeed"]),
+                                  maxSpeed: tripStr(t["maxSpeed"]),
+                                  pointCount: (t["points"] as? [Any])?.count ?? 0)
+            }
+        } catch {
+            tripsError = (error as? APIError)?.message ?? error.localizedDescription
+            trips = []
+        }
+    }
+
     // MARK: - 车控（上锁 / 解锁）
 
     private var pinStillValid: Bool {

@@ -215,6 +215,15 @@ enum CheryAPI {
                             dataPairs: [("userId", sess.dtspId), ("vin", sess.vin)])
     }
 
+    /// 行程记录（按天）：返回 dataList 原始数组，字段解析在 Store 层。
+    /// 接口与字段经 Lu 2026-11-28 抓包实证（vehicleTripRecord/oneDay）。
+    static func getTrips(_ sess: Session, date: String) async throws -> [[String: Any]] {
+        let d = try await cloudrive(sess,
+                                    path: "/cheryAppData/vehicleTripRecord/oneDay",
+                                    dataPairs: [("searchDate", date), ("userId", sess.dtspId), ("vin", sess.vin)])
+        return (d["dataList"] as? [[String: Any]]) ?? []
+    }
+
     static func doorCommand(_ sess: Session, lock: Bool) async throws -> String {
         let d = try await cloudrive(sess,
                                     path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/doorState",
