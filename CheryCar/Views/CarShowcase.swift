@@ -614,7 +614,8 @@ private struct SceneCarView: UIViewRepresentable {
             yaw += Float(t.x) * 0.0075
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
             if t.y != 0 {
-                orbitElevation = min(1.25, max(0.02, orbitElevation - Float(t.y) * 0.005))
+                // 方向按 Lu v29 实测翻转：手指上滑 = 视角抬高看车顶（抓着车往上拖的手感）
+                orbitElevation = min(1.25, max(0.02, orbitElevation + Float(t.y) * 0.005))
                 let d: Float = 4.109 // 3/4 视角的相机静止距离（与默认相机位一致）
                 let az: Float = .pi / 4
                 let ce = cos(orbitElevation)
