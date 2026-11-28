@@ -24,7 +24,7 @@ struct HomeView: View {
                     .transition(.opacity)
             }
             CarShowcase(onTopModeChange: { topMode = $0 })
-                .frame(height: topMode ? 344 : 308)
+                .frame(height: topMode ? 380 : 340)
                 .padding(.top, 10)
                 .padding(.horizontal, -Space.pagePad)
                 .entrance(1)
