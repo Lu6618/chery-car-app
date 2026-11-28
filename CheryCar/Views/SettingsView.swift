@@ -12,6 +12,7 @@ struct SettingsView: View {
     let go: (ShellPage) -> Void
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
+    @AppStorage("app.stageTheme") private var stageTheme = StageTheme.seamless.rawValue
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateNumber = ""
     @AppStorage("app.modelScale") private var modelScale = 1.0
@@ -37,12 +38,14 @@ struct SettingsView: View {
                     .entrance(2)
                 group("App 背景色") { bgCard }
                     .entrance(3)
-                group("蓝牙钥匙") { bleCard }
+                group("展厅主题") { stageCard }
                     .entrance(4)
-                group("高德地图") { amapCard }
+                group("蓝牙钥匙") { bleCard }
                     .entrance(5)
-                group("账号") { profileCard }
+                group("高德地图") { amapCard }
                     .entrance(6)
+                group("账号") { profileCard }
+                    .entrance(7)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
@@ -365,6 +368,46 @@ struct SettingsView: View {
         .onAppear {
             customColor = Color(uiColor: UIColor(hexString: bgCustomHex) ?? .white)
         }
+    }
+
+    // MARK: 展厅主题（v82：首页 3D 展台四档单选；CarShowcase 读同一 AppStorage 实时生效）
+
+    private var stageCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(Array(StageTheme.allCases.enumerated()), id: \.element.rawValue) { idx, theme in
+                if idx > 0 { Divider().overlay(Color.hairline) }
+                stageRow(theme)
+            }
+        }
+    }
+
+    /// 主题选项行：名称 + 一行说明，选中时右侧 mint 对勾圆（与背景色卡自定义行的
+    /// 选中标记同一语言）；整行可点、统一按压反馈
+    private func stageRow(_ theme: StageTheme) -> some View {
+        let selected = stageTheme == theme.rawValue
+        return Button {
+            stageTheme = theme.rawValue
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(theme.label)
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.softWhite)
+                    Text(theme.detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 16))
+                        .foregroundStyle(Color.mint)
+                }
+            }
+            .padding(.vertical, 10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
     }
 
     // MARK: 蓝牙钥匙（探针入口：扫描车辆 BLE 模块，为蓝牙钥匙功能取证）

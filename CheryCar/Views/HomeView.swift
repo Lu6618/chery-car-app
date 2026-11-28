@@ -19,6 +19,9 @@ struct HomeView: View {
     @AppStorage("app.ambientColor") private var ambientColorSetting = AmbientColor.off.rawValue
 
     @State private var topMode = false
+    /// 启动按钮流光环的旋转开关（v82）：true 时配合 repeatForever 线性动画匀速转；
+    /// 首页被子页盖住（isActive = false）时置 false 停转省电
+    @State private var startRingSpin = false
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
     // 内存态不持久化：冷启动恒 false；手动值进模式时按当前真实状态初始化，模型不跳变
@@ -476,6 +479,7 @@ struct HomeView: View {
                         .fill(LinearGradient(colors: [Color.softWhite.opacity(0.20), Color.softWhite.opacity(0.05)],
                                              startPoint: .topLeading, endPoint: .bottomTrailing))
                         .frame(width: 84, height: 84)
+
                     Circle()
                         .strokeBorder(Color.hairline, lineWidth: 1)
                         .frame(width: 84, height: 84)
@@ -483,12 +487,53 @@ struct HomeView: View {
                         .font(.system(size: 32, weight: .light))
                         .foregroundStyle(Color.softWhite)
                 }
+                // 流光环（v82）：overlay 叠加，不改变按钮尺寸/布局/点击域
+                .overlay { startFlowRing }
                 Text("启动车辆")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.titanium)
             }
         }
         .buttonStyle(PressableButtonStyle())
+        // 流光环启停：按钮出现且首页在最前才转；被子页盖住时停转省电
+        .onAppear { startRingSpin = isActive }
+        .onChange(of: isActive) { _, active in startRingSpin = active }
+    }
+
+    /// 启动按钮流光环（v82，Lu 定：更显高级）：AngularGradient 锥形渐变亮弧
+    ///（约 1/3 圈、两端渐隐）绕大圆钮以 3.5 秒一圈匀速旋转，环下垫一层同色
+    /// 模糊光晕。颜色随发动机状态：未启动 = 银白（softWhite 自适应 token）、
+    /// 运行中 = 薄荷绿（发动机判定与 cellStatusText 同口径：engineState
+    /// 非 "0" 且有数据 = 运行中）。动画的 value 只挂 startRingSpin：发动机
+    /// 状态变色不会重启旋转；isActive 为 false 时动画换成不重复的收尾段，
+    /// 环停转（首页被子页盖住本就不可见，停转只为省电）。
+    private var startFlowRing: some View {
+        let es = store.condStr("engineState")
+        let tint = (es != "0" && es != "-") ? Color.mint : Color.softWhite
+        let grad = AngularGradient(gradient: Gradient(stops: [
+            .init(color: tint.opacity(0), location: 0.0),
+            .init(color: tint.opacity(0.30), location: 0.10),
+            .init(color: tint, location: 0.19),
+            .init(color: tint.opacity(0.30), location: 0.28),
+            .init(color: tint.opacity(0), location: 0.38),
+            .init(color: tint.opacity(0), location: 1.0),
+        ]), center: .center)
+        return ZStack {
+            // 光晕层：同环加粗 + 模糊，垫在亮弧下面
+            Circle()
+                .stroke(grad, lineWidth: 7)
+                .blur(radius: 7)
+                .opacity(0.8)
+            Circle()
+                .stroke(grad, lineWidth: 2.5)
+        }
+        .frame(width: 94, height: 94)
+        .rotationEffect(.degrees(startRingSpin ? 360 : 0))
+        .animation(isActive
+                   ? .linear(duration: 3.5).repeatForever(autoreverses: false)
+                   : .easeOut(duration: 0.25),
+                   value: startRingSpin)
+        .allowsHitTesting(false)
     }
 
     /// 右侧解锁/上锁按钮：按当前锁状态切换——已锁显示「解锁」、未锁显示「上锁」，走 A 线 PIN 流程

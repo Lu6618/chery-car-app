@@ -165,6 +165,32 @@ enum BgPalette {
     }
 }
 
+/// 展厅主题（v82，Lu 定：三个背景方向都做、设置里切换）：首页 3D 展台的
+/// 背景/地面形态。seamless/studio 的全部色值由当前所选背景色派生（压暗/提亮），
+/// 不写死黑；ice 是参考图定的深蓝灰固定色系（不跟随背景色）；flat = v81 以前
+/// 的纯色行为。存 app.stageTheme，默认 seamless（老用户升级即落此档）。
+enum StageTheme: String, CaseIterable {
+    case seamless, studio, ice, flat
+
+    var label: String {
+        switch self {
+        case .seamless: return "无缝展厅"
+        case .studio: return "环形摄影棚"
+        case .ice: return "冰面质感"
+        case .flat: return "纯色"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .seamless: return "渐变背景 + 镜面地板 + 车底光池"
+        case .studio: return "无缝展厅 + 一圈发光弧墙环绕"
+        case .ice: return "深蓝灰冰纹地板，固定深色不随背景色"
+        case .flat: return "纯平背景，与此前一样"
+        }
+    }
+}
+
 /// 车身颜色（官方艾瑞泽8高能版车漆，共 6 色：钻石银 / 珍珠白 / 石墨黑 / 晶钻灰 / 翡翠绿 / 玛瑙红）。
 /// 模型的车漆为 multiply 染色，取值 ≈ 目标漆色。用户在「我的 → 外观」选择，存 app.paintChoice，默认钻石银。
 enum PaintChoice: String, CaseIterable {
