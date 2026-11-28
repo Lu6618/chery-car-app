@@ -26,8 +26,10 @@ struct Snapshot: Codable {
         return doorLock == "0" ? "已驻车 · 已锁" : "已驻车"
     }
     var airText: String {
-        if airState == "-" || airState.isEmpty { return "—" }
-        return airState == "0" ? "已关闭" : "运行中"
+        // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
+        if airState == "0" { return "已开启" }
+        if airState == "1" { return "已关闭" }
+        return "—"
     }
     var doorText: String {
         doorLock == "0" ? "已锁" : doorLock == "1" ? "未锁" : "—"

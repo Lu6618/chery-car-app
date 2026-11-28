@@ -186,6 +186,47 @@ func doorLockText(_ store: AppStore) -> String {
     }
 }
 
+/// 空调状态文本（官方 SDK 枚举 LdkAirState：0 = on / 1 = off / 0xFF = invalid——与直觉相反，
+/// 以官方枚举为准；此前按 0=关显示，整体反了，Lu 锁车时仍显示已开启即此故）
+@MainActor
+func airConditionText(_ store: AppStore) -> String {
+    switch store.condStr("airState") {
+    case "0": return "已开启"
+    case "1": return "已关闭"
+    default: return "-"
+    }
+}
+
+/// 车窗状态文本（官方 LdkWindowState：1 = 通风 / 2 = 关闭 / 3 = 打开 / 5 = 关闭中 / 6 = 打开中）
+func windowStateText(_ v: String) -> String {
+    switch v {
+    case "2": return "关闭"
+    case "1": return "通风"
+    case "3": return "打开"
+    case "5": return "关闭中"
+    case "6": return "打开中"
+    default: return "-"
+    }
+}
+
+/// 天窗状态文本：优先 sunroofOperateState（官方 LdkSunroofOperateState：1/8 = 翘起 / 2 = 关闭 / 6 = 打开），
+/// 缺失时回落 sunroofState（同平台字典：0/1/0xFF = 关闭、12 = 翘起、其余开度码 = 打开）
+@MainActor
+func sunroofText(_ store: AppStore) -> String {
+    switch store.condStr("sunroofOperateState") {
+    case "1", "8": return "翘起"
+    case "2": return "关闭"
+    case "6": return "打开"
+    default: break
+    }
+    switch store.condStr("sunroofState") {
+    case "0", "1", "255", "0xFF": return "关闭"
+    case "12": return "翘起"
+    case "-": return "-"
+    default: return "打开"
+    }
+}
+
 /// 入场动画：轻微上移 + 淡入，按 index 交错
 struct Entrance: ViewModifier {
     let index: Int

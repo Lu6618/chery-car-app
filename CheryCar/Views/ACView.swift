@@ -63,14 +63,16 @@ struct ACView: View {
     }
 
     private var airRunning: Bool {
-        let v = store.condStr("airState")
-        return v != "-" && v != "0"
+        // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
+        store.condStr("airState") == "0"
     }
 
     private var airStateText: String {
-        let v = store.condStr("airState")
-        if v == "-" { return "—" }
-        return v == "0" ? "已关闭" : "已开启"
+        switch store.condStr("airState") {
+        case "0": return "已开启"
+        case "1": return "已关闭"
+        default: return "—"
+        }
     }
 
     private var engineText: String {

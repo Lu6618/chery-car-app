@@ -104,18 +104,18 @@ struct DetailView: View {
         let wins = ["frontLeftWindowState", "frontRightWindowState", "backLeftWindowState", "backRightWindowState"].map { store.condStr($0) }
         if wins.contains(where: { $0 != "-" }) {
             add("车窗",
-                "左前\(store.winText(wins[0])) · 右前\(store.winText(wins[1])) · 左后\(store.winText(wins[2])) · 右后\(store.winText(wins[3]))")
+                "左前\(windowStateText(wins[0])) · 右前\(windowStateText(wins[1])) · 左后\(windowStateText(wins[2])) · 右后\(windowStateText(wins[3]))")
         }
         add("后备箱", store.doorText(store.condStr("trunkDoor")))
         add("引擎盖", store.doorText(store.condStr("hood")))
-        add("天窗", store.doorText(store.condStr("sunroofState")))
+        add("天窗", sunroofText(store))
         let eng = store.condStr("engineState")
         if eng != "-" {
             add("发动机", eng == "0" ? "熄火" : "运行中", eng == "0" ? .titanium : .mint)
         }
-        let air = store.condStr("airState")
+        let air = airConditionText(store)
         if air != "-" {
-            add("空调", air == "0" ? "已关闭" : "已开启")
+            add("空调", air)
         }
         add("油量", store.condStr("oilSurplus") == "-" ? "-" : "\(store.condStr("oilSurplus")) %")
         add("续航里程", store.condStr("mileageSurplus") == "-" ? "-" : "\(store.condStr("mileageSurplus")) km")

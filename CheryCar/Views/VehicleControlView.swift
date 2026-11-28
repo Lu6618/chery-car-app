@@ -76,9 +76,12 @@ struct VehicleControlView: View {
     }
 
     private var airSub: String {
-        let v = store.condStr("airState")
-        if v == "-" { return "查看状态" }
-        return v == "0" ? "已关闭" : "已开启"
+        // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
+        switch store.condStr("airState") {
+        case "0": return "已开启"
+        case "1": return "已关闭"
+        default: return "查看状态"
+        }
     }
 
     // MARK: 反馈（A 线 doorPhase）

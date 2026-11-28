@@ -290,9 +290,12 @@ struct HomeView: View {
     }
 
     private var airStateText: String {
-        let v = store.condStr("airState")
-        if v == "-" { return "—" }
-        return v == "0" ? "空调已关闭" : "空调已开启"
+        // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
+        switch store.condStr("airState") {
+        case "0": return "空调已开启"
+        case "1": return "空调已关闭"
+        default: return "—"
+        }
     }
 
     private var placeText: String {
