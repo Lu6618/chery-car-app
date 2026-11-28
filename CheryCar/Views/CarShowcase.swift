@@ -6,8 +6,8 @@ import WidgetKit
 ///
 /// 真实 3D 路线：若 bundle 内存在艾瑞泽 8 模型文件（arrizo8.usdz/.obj/.stl/.scn，
 /// 放 CheryCar/Models/ 或资源根目录），用 SceneKit 呈现——真实光照/材质、
-/// 缓慢自转（交互暂停、3 秒后恢复）、拖动 360°、捏合缩放、双击切换俯视图
-/// （俯视时四角叠加真实胎压标签）。
+/// 缓慢自转（交互暂停、3 秒后恢复）、拖动 360°、捏合缩放、单击切换俯视图
+/// （俯视时四角叠加真实胎压标签）、双指双击进入演示模式（v71 隐藏入口）。
 ///
 /// 现状（本版）：三路公开来源均需账号登录才能下载模型（Sketchfab 401 /
 /// Cults 需登录 / GitHub 无模型文件），模型未取得 → 回退现有羽化银车图占位，
@@ -29,12 +29,11 @@ struct CarShowcase: View {
     @AppStorage("app.glassTint") private var glassTint = 0.92
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
-    // 模型演示开关（v70）：纯展示层手动演示，Coordinator 合并层里优先于真实状态；关 = 跟随真实
-    @AppStorage("app.playDoors") private var playDoors = false
-    @AppStorage("app.playWindows") private var playWindows = false
-    @AppStorage("app.playTrunk") private var playTrunk = false
-    @AppStorage("app.playSunroof") private var playSunroof = false
-    @AppStorage("app.mirrorMode") private var mirrorMode = MirrorMode.follow.rawValue
+    // 首页演示模式（v71）：演示状态是 HomeView 的内存态，经 props 下发——
+    // demoState 非 nil = 手动模式全量覆盖；nil = 零覆盖（真实跟随 / 退出演示 / 动态跟随开）
+    var demoState: CarModelState? = nil
+    /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式
+    var onEnterDemo: (() -> Void)? = nil
 
     /// 车模外观参数组（传给 SceneCarView；Equatable 供 updateUIView 按值检测变化）
     private var appearance: ModelAppearance {
@@ -57,7 +56,8 @@ struct CarShowcase: View {
 
     /// 模型状态快照（v66）：全部来自真实 condition，只驱动展示层动画——
     /// 车门/车窗/天窗/后备箱的开合与车灯亮灭都跟随车辆实际上报状态。
-    /// v70 起另有手动演示开关（车模设置页）：Coordinator 合并层里演示值优先，关掉即回到这里的真实状态。
+    /// v71 起另有首页演示模式（双指双击进入）：HomeView 把手动值打包成 demoState 下发，
+    /// Coordinator 合并层里非 nil 即全量覆盖，nil 即回到这里的真实状态。
     /// 键与语义与 DetailView/Theme 现行口径一致（doorText / windowStateText / sunroofText）。
     private var modelState: CarModelState {
         func door(_ k: String) -> Bool { store.condStr(k) == "1" }
@@ -82,8 +82,7 @@ struct CarShowcase: View {
             sunroof: sr,
             trunkOpen: store.condStr("trunkDoor") == "1",
             lightsOn: store.condStr("doorLock") == "1",
-            // 后视镜「跟随车锁」的原始值：上锁（doorLock=0）折叠、解锁展开（真车锁车自动折叠）；
-            // 保持展开/保持折叠两档在 Coordinator 合并层里覆盖它
+            // 后视镜「跟随车锁」：上锁（doorLock=0）折叠、解锁展开（真车锁车自动折叠）
             mirrorsFolded: store.condStr("doorLock") == "0")
     }
 
@@ -94,9 +93,8 @@ struct CarShowcase: View {
                              paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
                              appearance: appearance,
-                             playDoors: playDoors, playWindows: playWindows,
-                             playTrunk: playTrunk, playSunroof: playSunroof,
-                             mirrorMode: MirrorMode(rawValue: mirrorMode) ?? .follow,
+                             demoState: demoState,
+                             onTwoFingerDoubleTap: onEnterDemo,
                              modelState: modelState) { top in
                     topView = top
                     showTires = top
@@ -227,7 +225,7 @@ struct CarModelState: Equatable {
     var sunroof: Int        // 0 = 关，1 = 翘起，2 = 打开（后滑）
     var trunkOpen: Bool
     var lightsOn: Bool      // 未锁 = 点亮
-    var mirrorsFolded: Bool // 跟随车锁的原始值：已锁 = 折叠（保持展开/折叠在 Coordinator 合并层覆盖）
+    var mirrorsFolded: Bool // 跟随车锁：已锁 = 折叠、未锁 = 展开
 }
 
 /// 车模外观参数组（v70 车模设置页）：玻璃膜深浅 / 内饰染色 / 氛围灯 / 轮毂 / 卡钳。
@@ -250,13 +248,10 @@ private struct SceneCarView: UIViewRepresentable {
     var modelScale: Double = 1.0
     /// 车模外观参数组（app.glassTint / interiorTint / ambientColor / rimColor / caliperColor）
     var appearance: ModelAppearance = ModelAppearance()
-    /// 模型演示开关（纯展示层；Coordinator 合并层里优先于真实状态，false = 跟随真实）
-    var playDoors: Bool = false
-    var playWindows: Bool = false
-    var playTrunk: Bool = false
-    var playSunroof: Bool = false
-    /// 后视镜模式（跟随车锁 / 保持展开 / 保持折叠）
-    var mirrorMode: MirrorMode = .follow
+    /// 首页演示模式的手动覆盖快照（v71；nil = 零覆盖，模型跟随真实状态）
+    var demoState: CarModelState? = nil
+    /// 双指双击车模 → 进入演示模式（Coordinator 手势回调）
+    var onTwoFingerDoubleTap: (() -> Void)? = nil
     let modelState: CarModelState
     let onTopViewChange: (Bool) -> Void
 
@@ -279,6 +274,7 @@ private struct SceneCarView: UIViewRepresentable {
         scene.background.contents = bg
         view.scene = scene
         context.coordinator.attach(view: view)
+        context.coordinator.onDemoRequest = onTwoFingerDoubleTap
 
         // 环境反射（PBR 金属漆面需要）：代码生成的暗色渐变环境图
         scene.lightingEnvironment.contents = Self.environmentImage()
@@ -363,9 +359,7 @@ private struct SceneCarView: UIViewRepresentable {
             context.coordinator.currentPlate = plate
             // v66：玻璃加深 / 车灯材质 / 车门·天窗·后备箱 pivot 骨架（状态动画的地基）
             context.coordinator.setupModelState(pivot)
-            context.coordinator.setPlayOverrides(doors: playDoors, windows: playWindows,
-                                                 trunk: playTrunk, sunroof: playSunroof,
-                                                 mirror: mirrorMode)
+            context.coordinator.setDemoState(demoState)
             context.coordinator.armIntro(pivot)
         }
         return view
@@ -409,11 +403,9 @@ private struct SceneCarView: UIViewRepresentable {
         }
         // 模型大小设置变更时同步到 pivot 缩放（Coordinator 内部按值去重）
         context.coordinator.setModelScale(Float(modelScale))
-        // 模型演示开关 / 后视镜模式变更时转发给 Coordinator 合并层（内部按值去重，变了才重算有效状态）
-        context.coordinator.setPlayOverrides(doors: playDoors, windows: playWindows,
-                                             trunk: playTrunk, sunroof: playSunroof,
-                                             mirror: mirrorMode)
-        // v66：车辆真实状态 → 模型动画（Coordinator 合并演示开关后按有效值去重，同值 no-op）
+        // 演示覆盖变更时转发给 Coordinator 合并层（内部按值去重，变了才重算有效状态）
+        context.coordinator.setDemoState(demoState)
+        // v66：车辆真实状态 → 模型动画（Coordinator 合并演示覆盖后按有效值去重，同值 no-op）
         context.coordinator.applyModelState(modelState)
         // 小组件用的本车模型渲染图：车漆/车牌变了才重渲（Coordinator 内部去重）
         context.coordinator.renderWidgetCarIfNeeded(paint: paint, plate: plate)
@@ -681,6 +673,8 @@ private struct SceneCarView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let onTopViewChange: (Bool) -> Void
+        /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式（makeUIView 注入）
+        var onDemoRequest: (() -> Void)?
         private var isTop = false
         /// 当前视角的默认相机位（捏合缩放以此为基准，松手弹回这里）
         private var restPos = SCNVector3(4.29, 2.70, 4.29)
@@ -750,6 +744,23 @@ private struct SceneCarView: UIViewRepresentable {
             view.addGestureRecognizer(tap)
             let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
             view.addGestureRecognizer(pinch)
+            // 演示模式隐藏入口（v71）：双指双击车模。cancelsTouchesInView = false +
+            // delegate 允许同时识别——识别成败都不吞捏合/拖动；单击识别器只认单指，
+            // 双指落点天然不触发它，单击切俯视的现有行为不动。
+            let demoTap = UITapGestureRecognizer(target: self,
+                                                 action: #selector(handleTwoFingerDoubleTap(_:)))
+            demoTap.numberOfTouchesRequired = 2
+            demoTap.numberOfTapsRequired = 2
+            demoTap.cancelsTouchesInView = false
+            demoTap.delegate = self
+            view.addGestureRecognizer(demoTap)
+        }
+
+        /// 双指双击 → 进入演示模式（仅正视；俯视是车控面板的地盘，不进）
+        @objc private func handleTwoFingerDoubleTap(_ g: UITapGestureRecognizer) {
+            guard g.state == .recognized, !isTop else { return }
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            onDemoRequest?()
         }
 
         /// 双指捏合缩放：相机沿视线推近/拉远（倍率钳制 0.6–1.7，Lu v39 定上限再收一点），松手平滑弹回默认距离
@@ -1117,15 +1128,12 @@ private struct SceneCarView: UIViewRepresentable {
         private var trunkPivot: SCNNode?
         private var headlightMats: [SCNMaterial] = []
         private var taillightMats: [SCNMaterial] = []
-        /// 真实状态（applyModelState 收到的原样）与合并演示开关后的有效状态（实际驱动动画的）
+        /// 真实状态（applyModelState 收到的原样）与合并演示覆盖后的有效状态（实际驱动动画的）
         private var lastRawState: CarModelState?
         private var lastEffectiveState: CarModelState?
-        // 模型演示开关（v70，纯展示层）：true = 手动打开演示；false = 跟随真实状态
-        private var playDoors = false
-        private var playWindows = false
-        private var playTrunk = false
-        private var playSunroof = false
-        private var mirrorMode: MirrorMode = .follow
+        // 首页演示模式的手动覆盖（v71，纯展示层内存态）：非 nil = 六项全量覆盖；
+        // nil = 零覆盖（未进演示 / 动态跟随开 / 已退出），模型回到真实状态跟随
+        private var demoOverride: CarModelState?
 
         // MARK: 节点查找小工具（状态动画专用）
 
@@ -1332,16 +1340,10 @@ private struct SceneCarView: UIViewRepresentable {
                              foldedAngle: (left ? Float(75) : Float(-75)) * .pi / 180)
         }
 
-        /// 演示开关 / 后视镜模式转发入口（照 setModelScale 的模式）：值变了才重算有效状态
-        func setPlayOverrides(doors: Bool, windows: Bool, trunk: Bool, sunroof: Bool,
-                              mirror: MirrorMode) {
-            guard doors != playDoors || windows != playWindows || trunk != playTrunk
-                || sunroof != playSunroof || mirror != mirrorMode else { return }
-            playDoors = doors
-            playWindows = windows
-            playTrunk = trunk
-            playSunroof = sunroof
-            mirrorMode = mirror
+        /// 演示覆盖转发入口（照 setModelScale 的模式）：值变了才重算有效状态
+        func setDemoState(_ s: CarModelState?) {
+            guard s != demoOverride else { return }
+            demoOverride = s
             applyEffectiveState()
         }
 
@@ -1352,22 +1354,14 @@ private struct SceneCarView: UIViewRepresentable {
             applyEffectiveState()
         }
 
-        /// 合并层：有效状态 = 真实状态，被演示开关覆盖（开 = 手动打开演示，关 = 跟随真实）；
-        /// 后视镜按 mirrorMode 算（follow 用真实的跟随车锁值，open 恒展开，folded 恒折叠）。
+        /// 合并层：有效状态 = 演示覆盖 ?? 真实状态。演示模式手动时 HomeView 下发全量
+        /// 快照（含 v71 新增的车灯手动值，emission 仍由下面 lightsOn 分支驱动）；
+        /// 覆盖为 nil 时真实状态原样生效（后视镜跟随车锁、车灯随锁都在真实快照里）。
         /// 与上次有效值同值直接 no-op（condition 周期刷新，不能反复重启动画）；
         /// 首次应用（lastEffectiveState == nil）无动画直接到位。
         private func applyEffectiveState() {
             guard let raw = lastRawState else { return }
-            var s = raw
-            if playDoors { s.doors = [true, true, true, true] }
-            if playWindows { s.windows = [0.78, 0.78, 0.78, 0.78] }
-            if playTrunk { s.trunkOpen = true }
-            if playSunroof { s.sunroof = 2 }
-            switch mirrorMode {
-            case .folded: s.mirrorsFolded = true
-            case .open: s.mirrorsFolded = false
-            case .follow: break   // raw.mirrorsFolded 已是跟随车锁值（doorLock=0 折叠）
-            }
+            let s = demoOverride ?? raw
             guard s != lastEffectiveState else { return }
             let first = lastEffectiveState == nil
             let prev = lastEffectiveState
@@ -1431,8 +1425,8 @@ private struct SceneCarView: UIViewRepresentable {
                 SCNTransaction.commit()
             }
 
-            // 后视镜折叠（v70）：有效值已在合并层按 mirrorMode 算好
-            //（follow = 跟随车锁：doorLock 变化经 raw.mirrorsFolded 触发，与车灯联动同路）；
+            // 后视镜折叠：有效值在合并层已定（真实态 = 跟随车锁，doorLock 变化经
+            // raw.mirrorsFolded 触发，与车灯联动同路；演示态 = HomeView 手动值）；
             //子 pivot 绕内侧竖轴收拢/展开，0.6 秒
             if first || prev?.mirrorsFolded != s.mirrorsFolded {
                 SCNTransaction.begin()

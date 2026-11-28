@@ -315,20 +315,6 @@ enum CaliperColor: String, CaseIterable {
     var color: Color { Color(uiColor: uiColor) }
 }
 
-/// 后视镜模式（v70 车模设置）：follow = 跟随车锁（上锁折叠 / 解锁展开，同真车锁车自动折叠）；
-/// open = 恒展开；folded = 恒折叠。合并层在 Coordinator 里按此算有效折叠状态。
-enum MirrorMode: String, CaseIterable {
-    case follow, open, folded
-
-    var label: String {
-        switch self {
-        case .follow: return "跟随车锁"
-        case .open: return "保持展开"
-        case .folded: return "保持折叠"
-        }
-    }
-}
-
 struct AppBackground: View {
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"

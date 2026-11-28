@@ -18,11 +18,54 @@ struct HomeView: View {
 
     @State private var topMode = false
 
+    // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
+    // 内存态不持久化：冷启动恒 false；六项手动值进模式时按当前真实状态初始化，模型不跳变。
+    @State private var demoMode = false
+    @State private var demoWindowsOpen = false
+    @State private var demoDoorsOpen = false
+    @State private var demoMirrorsFolded = false
+    @State private var demoSunroofOpen = false
+    @State private var demoTrunkOpen = false
+    @State private var demoLightsOn = false
+    @State private var demoFollowReal = false
+
+    /// 下发给模型的演示覆盖：未进演示 / 动态跟随开 = nil（零覆盖，真实状态实时跟随）；
+    /// 手动时六项打包成全量快照（车门四门同动、车窗全开 = 下滑 0.78、天窗打开 = 后滑 2）
+    private var demoOverride: CarModelState? {
+        guard demoMode, !demoFollowReal else { return nil }
+        return CarModelState(
+            doors: [Bool](repeating: demoDoorsOpen, count: 4),
+            windows: [Float](repeating: demoWindowsOpen ? 0.78 : 0, count: 4),
+            sunroof: demoSunroofOpen ? 2 : 0,
+            trunkOpen: demoTrunkOpen,
+            lightsOn: demoLightsOn,
+            mirrorsFolded: demoMirrorsFolded)
+    }
+
+    /// 进入演示模式：六项按当前真实状态初始化（与 CarShowcase.modelState 同口径），
+    /// 动态跟随初始关——进来就是手动玩，进出都不让模型跳变
+    private func enterDemo() {
+        guard !demoMode else { return }
+        demoDoorsOpen = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"]
+            .contains { store.condStr($0) == "1" }
+        demoWindowsOpen = ["frontLeftWindowState", "frontRightWindowState",
+                           "backLeftWindowState", "backRightWindowState"]
+            .contains { store.condStr($0) == "1" || store.condStr($0) == "3" }
+        demoMirrorsFolded = store.condStr("doorLock") == "0"
+        let sr = store.condStr("sunroofOperateState")
+        demoSunroofOpen = sr == "1" || sr == "8" || sr == "6"
+        demoTrunkOpen = store.condStr("trunkDoor") == "1"
+        demoLightsOn = store.condStr("doorLock") == "1"
+        demoFollowReal = false
+        withAnimation(.easeInOut(duration: 0.35)) { demoMode = true }
+    }
+
     var body: some View {
         // 首页固定一屏、不滚动：3D 板块铺满全屏做 App 背景（Lu v36 定版），
         // 顶栏 / 状态 / 按钮全部浮在板块上；拖动旋转模型时不带页面滑动。
         ZStack {
-            CarShowcase(onTopModeChange: { topMode = $0 }, isActive: isActive)
+            CarShowcase(onTopModeChange: { topMode = $0 }, isActive: isActive,
+                        demoState: demoOverride, onEnterDemo: enterDemo)
                 .ignoresSafeArea()
                 .entrance(1)
             VStack(spacing: 0) {
@@ -47,8 +90,13 @@ struct HomeView: View {
                         .padding(.bottom, 12)
                 }
                 if topMode {
-                    // 俯视模式：底部换成车控面板（淡入 + 上浮，与相机飞行动画同步）
+                    // 俯视模式：底部换成车控面板（淡入 + 上浮，与相机飞行动画同步）；
+                    // 演示模式与俯视独立：俯视时演示按钮组不渲染，但手动覆盖继续生效
                     ControlPanelView()
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                } else if demoMode {
+                    // 演示模式：底部五键（快捷入口两枚 + 浮岛坞三枚）隐藏，换成演示按钮组
+                    demoPanel
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 } else {
                     VStack(spacing: 0) {
@@ -66,6 +114,7 @@ struct HomeView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .animation(.easeInOut(duration: 0.35), value: topMode)
+        .animation(.easeInOut(duration: 0.35), value: demoMode)
     }
 
     // MARK: 顶栏
@@ -278,6 +327,76 @@ struct HomeView: View {
         .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
         .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
+    }
+
+    // MARK: 演示按钮组（v71：Lu 定版式——两行三枚 + 动态跟随 + 退出；收进与浮岛坞同风格的容器）
+
+    private var demoPanel: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                demoButton(name: "车窗", word: demoWindowsOpen ? "开" : "关",
+                           active: demoWindowsOpen, dimmed: demoFollowReal) { demoWindowsOpen.toggle() }
+                demoButton(name: "车门", word: demoDoorsOpen ? "开" : "关",
+                           active: demoDoorsOpen, dimmed: demoFollowReal) { demoDoorsOpen.toggle() }
+                demoButton(name: "后视镜", word: demoMirrorsFolded ? "折叠" : "展开",
+                           active: demoMirrorsFolded, dimmed: demoFollowReal) { demoMirrorsFolded.toggle() }
+            }
+            HStack(spacing: 10) {
+                demoButton(name: "天窗", word: demoSunroofOpen ? "开" : "关",
+                           active: demoSunroofOpen, dimmed: demoFollowReal) { demoSunroofOpen.toggle() }
+                demoButton(name: "后备箱", word: demoTrunkOpen ? "开" : "关",
+                           active: demoTrunkOpen, dimmed: demoFollowReal) { demoTrunkOpen.toggle() }
+                demoButton(name: "车灯", word: demoLightsOn ? "开" : "关",
+                           active: demoLightsOn, dimmed: demoFollowReal) { demoLightsOn.toggle() }
+            }
+            // 动态跟随：开 = 模型实时跟随车辆真实状态（六枚部件按钮随之变暗不可点）
+            demoButton(name: "动态跟随", word: demoFollowReal ? "开" : "关",
+                       active: demoFollowReal) { demoFollowReal.toggle() }
+                .frame(maxWidth: 170)
+                .frame(maxWidth: .infinity, alignment: .center)
+            Button {
+                withAnimation(.easeInOut(duration: 0.35)) { demoMode = false }
+            } label: {
+                Text("退出演示模式")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.titanium)
+                    .padding(.vertical, 2)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 16)
+        // 底座坞与浮岛坞同一套语言（tile 底 + 发丝描边 + 投影）
+        .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
+    }
+
+    /// 演示按钮：名称 + 当前状态词（状态词在「开启态」用 mint 标亮）；
+    /// dimmed = 动态跟随时六枚部件按钮的 disabled 态（变暗 + 不可点）
+    private func demoButton(name: String, word: String, active: Bool, dimmed: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(name)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.softWhite)
+                Text(word)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(active ? Color.mint : Color.dimText)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 12)
+            .background(RoundedRectangle(cornerRadius: 18).fill(Color.softWhite.opacity(0.07)))
+            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 18))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(dimmed)
+        .opacity(dimmed ? 0.45 : 1)
     }
 
     /// 大圆主按钮：启动车辆 / 熄火——按当前发动机状态切换（engineState 为 "0" 或无数据 = 点按启动，

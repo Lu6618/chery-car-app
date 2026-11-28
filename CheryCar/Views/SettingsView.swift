@@ -3,8 +3,8 @@ import SwiftUI
 /// 设置页（Lu v43 建页 / v44 加车控密码预存 / v45 美化）。
 /// v45 美化：每组收进圆角卡片（与详情页瓷砖、首页状态卡同一套语言），
 /// 选中的色圈加高亮环 + 按底色明暗取色的对勾；密码已保存状态做成徽章。
-/// v70：车漆与模型大小收进「车模设置」组，新增内饰/氛围灯/玻璃膜/轮毂/卡钳，
-/// 另加「模型演示」组（纯展示层手动开关 + 后视镜三档模式）。
+/// v70：车漆与模型大小收进「车模设置」组，新增内饰/氛围灯/玻璃膜/轮毂/卡钳。
+/// v71：演示控制从设置页拆走——外观归设置页，演示改成首页隐藏模式（双指双击车模进入）。
 /// 与「我的」页共用同一套 AppStorage，两边改动实时同步；账号与退出登录仍在「我的」，
 /// 本页底部留入口。
 struct SettingsView: View {
@@ -20,11 +20,6 @@ struct SettingsView: View {
     @AppStorage("app.glassTint") private var glassTint = 0.92
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
-    @AppStorage("app.playDoors") private var playDoors = false
-    @AppStorage("app.playWindows") private var playWindows = false
-    @AppStorage("app.playTrunk") private var playTrunk = false
-    @AppStorage("app.playSunroof") private var playSunroof = false
-    @AppStorage("app.mirrorMode") private var mirrorMode = MirrorMode.follow.rawValue
     @AppStorage("app.amapKey") private var amapKey = ""
     @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
     @State private var pinInput = ""
@@ -36,20 +31,18 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 22) {
                 group("车模设置") { modelCard }
                     .entrance(0)
-                group("模型演示") { demoCard }
-                    .entrance(1)
                 group("车牌号码") { plateCard }
-                    .entrance(2)
+                    .entrance(1)
                 group("车控密码") { pinCard }
-                    .entrance(3)
+                    .entrance(2)
                 group("App 背景色") { bgCard }
-                    .entrance(4)
+                    .entrance(3)
                 group("蓝牙钥匙") { bleCard }
-                    .entrance(5)
+                    .entrance(4)
                 group("高德地图") { amapCard }
-                    .entrance(6)
+                    .entrance(5)
                 group("账号") { profileCard }
-                    .entrance(7)
+                    .entrance(6)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
@@ -243,42 +236,6 @@ struct SettingsView: View {
                     caliperColor = choice.rawValue
                 }
             }
-        }
-    }
-
-    // MARK: 模型演示（v70：纯展示层手动开关，只动模型不控制真车；关 = 回到跟随车辆真实状态）
-
-    private func demoToggle(_ title: String, isOn: Binding<Bool>) -> some View {
-        Toggle(isOn: isOn) {
-            Text(title)
-                .font(.system(size: 15))
-                .foregroundStyle(Color.softWhite)
-        }
-        .tint(Color.mint)
-    }
-
-    private var demoCard: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            demoToggle("车门打开", isOn: $playDoors)
-            demoToggle("车窗打开", isOn: $playWindows)
-            demoToggle("后备箱打开", isOn: $playTrunk)
-            demoToggle("天窗打开", isOn: $playSunroof)
-            Divider().overlay(Color.hairline)
-            VStack(alignment: .leading, spacing: 8) {
-                Text("后视镜折叠")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Picker("后视镜折叠", selection: $mirrorMode) {
-                    ForEach(MirrorMode.allCases, id: \.rawValue) { mode in
-                        Text(mode.label).tag(mode.rawValue)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-            }
-            Text("手动演示只动模型，不控制真车；关闭后恢复跟随车辆状态。车灯与后视镜（跟随模式）会随车辆上锁/解锁实时变化")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.dimText)
         }
     }
 
