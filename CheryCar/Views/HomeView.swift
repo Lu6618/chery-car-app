@@ -53,8 +53,9 @@ struct HomeView: View {
                 } else {
                     VStack(spacing: 0) {
                         feedback
+                        quickNavRow
                         heroControls
-                            .padding(.top, 26)
+                            .padding(.top, 12)
                     }
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
@@ -208,6 +209,35 @@ struct HomeView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
+    }
+
+    // MARK: 快捷入口行（Lu v58 追加：主控制坞上方两枚——车辆位置 / 行程记录）
+
+    private var quickNavRow: some View {
+        HStack(spacing: 10) {
+            quickNavButton(icon: "location.fill", label: "车辆位置") { go(.location) }
+            quickNavButton(icon: "map", label: "行程记录") { go(.trips) }
+        }
+    }
+
+    private func quickNavButton(icon: String, label: String,
+                                action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .light))
+                    .foregroundStyle(Color.titanium)
+                Text(label)
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.softWhite)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 13)
+            .background(RoundedRectangle(cornerRadius: 22).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 22))
+        }
+        .buttonStyle(PressableButtonStyle())
     }
 
     // MARK: 主控制区（左：闪灯鸣笛 / 中：大圆启动 / 右：解锁-上锁）
