@@ -1122,12 +1122,15 @@ private struct SceneCarView: UIViewRepresentable {
                 // 光、无镜面光泽。旧口径 physicallyBased 的近黑 diffuse 在
                 // 掠射角会被环境/主光打亮泛灰，照片像蒙了层雾（Lu 截图，
                 // 下半部湖面发灰发糊）。constant 纯黑 + transparency 0.3
-                // 只是一层均匀的轻压暗；reflectivity 0.3 保留车身倒影
-                //（SCNFloor 的反射由几何层合成，与 lightingModel 无关）
+                // 只是一层均匀的轻压暗
+                // v87：reflectivity 归 0——半透地板的平面反射会把镜像车
+                // 拉成明亮斜带浮在照片上（与照片自身透视/倒影对不上），
+                // 相机一动就扫过屏幕、俯视时充满全屏（Lu 实测）。图片
+                // 模式彻底关反射，车靠这层静态压暗落地
                 floorMat?.lightingModel = .constant
                 floorMat?.diffuse.contents = UIColor.black
                 floorMat?.transparency = 0.3
-                floor?.reflectivity = 0.3
+                floor?.reflectivity = 0
             }
         }
 
