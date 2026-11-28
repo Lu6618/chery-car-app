@@ -890,6 +890,12 @@ private struct SceneCarView: UIViewRepresentable {
         /// diffuse 互换通道在关灯时原样换回。
         private var lampMats: [(mat: SCNMaterial, isHead: Bool, offDiffuse: Any?)] = []
 
+        /// 假体积光组节点（v81）：双光锥（+内锥）/ 地面光斑 / 尾灯光晕，
+        /// setupLampBeams 在 setupModelState 末尾一次性建好（初始 opacity 0），
+        /// 显隐只由 applyLampState 按 currentLightsOn 写 node.opacity——与灯
+        /// 本体共用 setLights 唯一入口，演示与真实（解锁）两条路径自动跟随。
+        private var lampBeamNodes: [SCNNode] = []
+
         /// 灯组节点名 token（usd-core 逐 prim 核过）：大灯两件 / 尾灯四件
         private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"]
         private static let taillightTokens = ["weideng_glass", "weideng_red_plastic",
@@ -942,6 +948,11 @@ private struct SceneCarView: UIViewRepresentable {
                 //（光带建于 setupModelState，晚于 capturePristine，本就没有 pristine
                 // 副本会被上面的 guard 挡下；这里按名显式跳过做双保险）
                 if nodeName.hasPrefix("ambientstrip") { continue }
+                // 假体积光（v81）：代码自建几何 + 专用材质，与光带同等对待按名
+                // 跳过（建于 setupModelState 末尾、晚于 capturePristine，本就没有
+                // pristine 副本会被上面的 guard 挡下，这里显式跳过做双保险）
+                if nodeName.hasPrefix("lampbeam") || nodeName.hasPrefix("lamppool")
+                    || nodeName.hasPrefix("lampglow") { continue }
                 // 车灯（v78）：灯几何挂的是自建材质（setupLampMaterials），与光带
                 // 同等对待——按 token 跳过，重建永不碰（关灯外观由自建材质的
                 // pristine 搬运保证，发光只归 applyLampState）
@@ -1070,6 +1081,10 @@ private struct SceneCarView: UIViewRepresentable {
                     lamp.mat.diffuse.contents = lamp.offDiffuse
                 }
             }
+            // v81：假体积光组（光锥 / 光斑 / 光晕）跟随同一开关——本函数的
+            // 调用点都在 0.4 秒事务语境里（setLights 的两条来路），node.opacity
+            // 随事务淡入淡出；材质本身的渐变不碰（opacity 与之相乘）
+            for n in lampBeamNodes { n.opacity = currentLightsOn ? 1 : 0 }
         }
 
         /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建
@@ -1548,6 +1563,10 @@ private struct SceneCarView: UIViewRepresentable {
             // —— 6. 氛围灯光带（v73：环绕式光带，替代 v72 的整面内饰发光）——
             setupAmbientStrips(carRoot)
             updateAmbientStrips()
+
+            // —— 7. 车灯假体积光（v81：双光锥 / 地面光斑 / 尾灯光晕，自建几何，
+            // 建在光带之后；显隐归 applyLampState，不在这里驱动）——
+            setupLampBeams(carRoot)
         }
 
         /// 氛围灯光带几何（v73）：真实艾瑞泽8 的氛围灯是一条细光带从仪表台贯穿到
@@ -1617,6 +1636,130 @@ private struct SceneCarView: UIViewRepresentable {
                     m.emission.intensity = 0
                 }
             }
+        }
+
+        /// 光束渐变贴图（v81）：竖向线性渐变，灯面端 alpha 高 → 远端 0，
+        /// 让光束尾端自然消失而不是硬切。圆柱 UV 口径：v=0 在 −Y 端
+        ///（小半径端，本版转到灯面侧）、v=1 在 +Y 端（远端）；UIImage 顶部
+        /// 行对应 v=1。故贴图内顶部 alpha 0、底部 alpha = peak——绘图坐标
+        /// y 向下：从顶（y=0，alpha 0）渐到底（y=H，alpha peak）。
+        private static func beamGradientImage(peak: CGFloat) -> UIImage {
+            let size = CGSize(width: 16, height: 256)
+            return UIGraphicsImageRenderer(size: size).image { ctx in
+                let colors = [UIColor(white: 1, alpha: 0).cgColor,
+                              UIColor(white: 1, alpha: peak).cgColor] as CFArray
+                let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                      colors: colors, locations: [0, 1])!
+                ctx.cgContext.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0),
+                                                 end: CGPoint(x: 0, y: size.height),
+                                                 options: [])
+            }
+        }
+
+        /// 径向光晕贴图（v81）：中心 alpha = peak → 边缘 0（地面光斑 / 尾灯光晕共用）。
+        private static func radialGlowImage(peak: CGFloat) -> UIImage {
+            let size = CGSize(width: 256, height: 256)
+            return UIGraphicsImageRenderer(size: size).image { ctx in
+                let colors = [UIColor(white: 1, alpha: peak).cgColor,
+                              UIColor(white: 1, alpha: 0).cgColor] as CFArray
+                let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                      colors: colors, locations: [0, 1])!
+                let c = CGPoint(x: size.width / 2, y: size.height / 2)
+                ctx.cgContext.drawRadialGradient(grad, startCenter: c, startRadius: 0,
+                                                 endCenter: c, endRadius: size.width / 2,
+                                                 options: [])
+            }
+        }
+
+        /// 假体积光（v81）：Lu 实测 v79/v80 大灯本体亮了，但没有光投射出去的
+        /// 效果——补三组代码自建几何（与氛围光带同一套路：自建几何 + 自建
+        /// 材质，本 App 已实证这条渲染通道有效）：左右双光锥（各叠一层内锥
+        /// 提亮核心）、车头前地面光斑、尾灯红色光晕。全部挂 carRoot（模型
+        /// 原始单位，与光带同一坐标空间），setupModelState 末尾一次性建好、
+        /// 初始 opacity 0；显隐只由 applyLampState 驱动（见 lampBeamNodes）。
+        /// 材质一律加色混合 + 不写深度，透明度靠代码生成的渐变贴图沿程衰减。
+        /// 坐标（usd-core 实测，measure_v81.py）：大灯玻璃左右簇中心
+        /// (±0.674, 0.731, 2.025)、前面 z 最大 2.295；尾灯玻璃并集中心
+        /// (0, 0.914, −2.020)、后面 z 最小 −2.301；地面 = 模型 min y ≈ −0.006。
+        /// 名字避开 setupLampMaterials 的灯 token 表（qiandadeng/weideng），且
+        /// 建在其运行之后（它只在 setup 时跑一次），不会被误收成灯材质。
+        private func setupLampBeams(_ carRoot: SCNNode) {
+            let warm = UIColor(red: 1, green: 0.95, blue: 0.85, alpha: 1)
+            func beamMaterial(peak: CGFloat) -> SCNMaterial {
+                let m = SCNMaterial()
+                m.lightingModel = .physicallyBased
+                m.diffuse.contents = UIColor.black
+                m.emission.contents = warm
+                m.emission.intensity = 1.0
+                m.transparent.contents = Self.beamGradientImage(peak: peak)
+                m.blendMode = .add
+                m.writesToDepthBuffer = false
+                m.isDoubleSided = true
+                return m
+            }
+            func glowMaterial(peak: CGFloat, tint: UIColor) -> SCNMaterial {
+                let m = SCNMaterial()
+                m.lightingModel = .physicallyBased
+                m.diffuse.contents = UIColor.black
+                m.emission.contents = tint
+                m.emission.intensity = 1.0
+                m.transparent.contents = Self.radialGlowImage(peak: peak)
+                m.blendMode = .add
+                m.writesToDepthBuffer = false
+                m.isDoubleSided = true
+                return m
+            }
+            var nodes: [SCNNode] = []
+            // —— 双光锥：圆柱小半径端（−Y）朝灯、大半径端（+Y）朝远，绕 X
+            // 转 π/2 把 +Y 对到 +Z，再加 0.07 rad 下倾让光束微微压向地面；
+            // 近端落在灯面前方 (±0.674, 0.73, 2.10)，节点位按方向向量推半长 ——
+            let tilt: Float = 0.07
+            let dirY = -sin(tilt), dirZ = cos(tilt)
+            for side: Float in [1, -1] {
+                let name = side > 0 ? "lampbeamL" : "lampbeamR"
+                let nearX = 0.674 * side
+                // 外锥：长 2.4、近 0.10 / 远 0.55，峰值 alpha 0.5
+                let outer = SCNNode(geometry: SCNCylinder(topRadius: 0.55, bottomRadius: 0.10, height: 2.4))
+                outer.geometry?.materials = [beamMaterial(peak: 0.5)]
+                outer.name = name
+                outer.position = SCNVector3(nearX, 0.73 + dirY * 1.2, 2.10 + dirZ * 1.2)
+                outer.eulerAngles = SCNVector3(Float.pi / 2 + tilt, 0, 0)
+                outer.renderingOrder = 11
+                nodes.append(outer)
+                // 内锥：半径 0.7 倍、长 2.1、峰值 alpha 0.75，提亮光束核心
+                let inner = SCNNode(geometry: SCNCylinder(topRadius: 0.385, bottomRadius: 0.07, height: 2.1))
+                inner.geometry?.materials = [beamMaterial(peak: 0.75)]
+                inner.name = name + "Inner"
+                inner.position = SCNVector3(nearX, 0.73 + dirY * 1.05, 2.10 + dirZ * 1.05)
+                inner.eulerAngles = SCNVector3(Float.pi / 2 + tilt, 0, 0)
+                inner.renderingOrder = 12
+                nodes.append(inner)
+            }
+            // —— 地面光斑：车头前方 1.6（鼻尖 z 2.41 → 中心 z 4.0），椭圆
+            // 2.2（宽）× 3.0（沿 Z 长轴），y 贴地面（min y −0.006 + 0.005）——
+            let pool = SCNNode(geometry: SCNPlane(width: 2.2, height: 3.0))
+            pool.geometry?.materials = [glowMaterial(peak: 0.35, tint: warm)]
+            pool.name = "lamppool"
+            pool.position = SCNVector3(0, -0.001, 4.0)
+            pool.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+            pool.renderingOrder = 10
+            nodes.append(pool)
+            // —— 尾灯光晕：尾灯条后方（z −2.35，灯玻璃后面 −2.301 之后）一张
+            // 红色径向渐变片，朝后，克制（峰值 alpha 0.3）——
+            let glow = SCNNode(geometry: SCNPlane(width: 1.7, height: 0.36))
+            glow.geometry?.materials = [glowMaterial(peak: 0.3,
+                                                    tint: UIColor(red: 1, green: 0.10, blue: 0.06, alpha: 1))]
+            glow.name = "lampglow"
+            glow.position = SCNVector3(0, 0.914, -2.35)
+            glow.eulerAngles = SCNVector3(0, Float.pi, 0)
+            glow.renderingOrder = 10
+            nodes.append(glow)
+            for n in nodes {
+                n.opacity = 0
+                carRoot.addChildNode(n)
+            }
+            lampBeamNodes = nodes
+            applyLampState()
         }
 
         /// 一扇门的 pivot 骨架：该门全部前缀节点保位姿挂到铰链 pivot 下；
