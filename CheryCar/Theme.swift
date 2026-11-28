@@ -387,8 +387,8 @@ struct LastOnlineBar: View {
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11))
-            .foregroundStyle(Color.dimText)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.titanium)
             .lineLimit(1)
             .frame(maxWidth: .infinity, alignment: .center)
     }
