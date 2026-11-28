@@ -98,7 +98,7 @@ struct HomeView: View {
     // MARK: 油量 + 续航状态卡（Lu v44 美化：整块圆角卡——油量带量条 / 续航 / 驻车状态）
 
     private var statusStrip: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 22) {
             HStack(spacing: 9) {
                 Image(systemName: "fuelpump.fill")
                     .font(.system(size: 15))
@@ -122,7 +122,7 @@ struct HomeView: View {
                             }
                         }
                     }
-                    .frame(width: 74, height: 3.5)
+                    .frame(width: 88, height: 3.5)
                 }
             }
             Divider().overlay(Color.hairline).frame(height: 30)
