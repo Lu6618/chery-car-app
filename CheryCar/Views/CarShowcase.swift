@@ -100,21 +100,21 @@ struct CarShowcase: View {
                            alignment: HorizontalAlignment = .leading) -> some View {
         VStack(alignment: alignment, spacing: 1) {
             Text(title)
-                .font(.system(size: 10))
+                .font(.system(size: 9))
                 .foregroundStyle(Color.dimText)
             Text(part.pressure)
-                .font(.system(size: 19, weight: .semibold))
+                .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
             if let temp = part.temp {
                 Text("\(temp)°C")
-                    .font(.system(size: 12))
+                    .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
             .strokeBorder(Color.hairline, lineWidth: 1))
     }
 

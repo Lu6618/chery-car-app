@@ -103,15 +103,15 @@ struct HomeView: View {
         HStack(spacing: 16) {
             HStack(spacing: 9) {
                 Image(systemName: "fuelpump.fill")
-                    .font(.system(size: 15))
+                    .font(.system(size: 14))
                     .foregroundStyle(Color.titanium)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(alignment: .firstTextBaseline, spacing: 2) {
                         RollingNumber(text: store.condStr("oilSurplus"))
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(Color.softWhite)
                         Text("% 油量")
-                            .font(.system(size: 11))
+                            .font(.system(size: 10))
                             .foregroundStyle(Color.dimText)
                     }
                     .lineLimit(1)
@@ -134,16 +134,16 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     RollingNumber(text: store.condStr("mileageSurplus"))
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Color.softWhite)
                     Text("km")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10))
                         .foregroundStyle(Color.dimText)
                 }
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 Text("续航里程")
-                    .font(.system(size: 11))
+                    .font(.system(size: 10))
                     .foregroundStyle(Color.dimText)
             }
             .layoutPriority(1)
@@ -152,16 +152,16 @@ struct HomeView: View {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     RollingNumber(text: store.condStr("averageFuel"))
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Color.softWhite)
                     Text("L/100km")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10))
                         .foregroundStyle(Color.dimText)
                 }
                 .lineLimit(1)
                 .fixedSize(horizontal: true, vertical: false)
                 Text("平均油耗")
-                    .font(.system(size: 11))
+                    .font(.system(size: 10))
                     .foregroundStyle(Color.dimText)
             }
             .layoutPriority(1)
@@ -170,13 +170,13 @@ struct HomeView: View {
                 HStack(spacing: 6) {
                     BreathingDot(active: store.isOnline)
                     Text(statusText)
-                        .font(.system(size: 12))
+                        .font(.system(size: 11))
                         .foregroundStyle(Color.dimText)
                 }
             }
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 12)
+        .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
     }
