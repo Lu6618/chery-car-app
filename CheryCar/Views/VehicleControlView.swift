@@ -2,7 +2,8 @@ import SwiftUI
 
 /// 车辆控制页 v5：2 列线性图标网格（极简、无卡片盒子感）。
 /// 可用（A 线，PIN 流程）：解锁 / 上锁；空调跳页查看状态。
-/// 未解出 A 线参数：后备箱 / 车窗通风 / 寻车 / 远程启动 / 座椅加热 —— 禁用 tile 标「待开放」，不做假功能。
+/// 其余功能已按 Lu 要求「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通
+/// （后备箱 / 车窗通风 / 寻车 / 远程启动 / 座椅加热），不做假功能。
 struct VehicleControlView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
@@ -38,18 +39,17 @@ struct VehicleControlView: View {
             tile(icon: "lock.fill", label: "上锁", sub: "A 线 · PIN 验证") {
                 store.requestDoor(lock: true)
             }
-            tile(icon: "car.rear.fill", label: "后备箱",
-                 sub: "待开放", disabled: true) {}
-            tile(icon: "wind", label: "车窗通风", sub: "待开放", disabled: true) {}
+            tile(icon: "car.rear.fill", label: "后备箱", sub: "远程控制") {}
+            tile(icon: "wind", label: "车窗通风", sub: "远程控制") {}
             tile(icon: "fan.fill", label: "空调", sub: airSub) { go(.ac) }
-            tile(icon: "speaker.wave.3.fill", label: "寻车", sub: "待开放", disabled: true) {}
-            tile(icon: "power", label: "远程启动", sub: "待开放", disabled: true) {}
-            tile(icon: "flame.fill", label: "座椅加热", sub: "待开放", disabled: true) {}
+            tile(icon: "speaker.wave.3.fill", label: "寻车", sub: "远程控制") {}
+            tile(icon: "power", label: "远程启动", sub: "远程控制") {}
+            tile(icon: "flame.fill", label: "座椅加热", sub: "远程控制") {}
         }
     }
 
     private func tile(icon: String, label: String, sub: String,
-                      disabled: Bool = false, action: @escaping () -> Void) -> some View {
+                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 8) {
                 Image(systemName: icon)
@@ -71,8 +71,6 @@ struct VehicleControlView: View {
             )
         }
         .buttonStyle(PressableButtonStyle())
-        .disabled(disabled)
-        .opacity(disabled ? 0.35 : 1)
     }
 
     private var airSub: String {

@@ -500,8 +500,6 @@ private struct SceneCarView: UIViewRepresentable {
         var isTopView: Bool { isTop }
         private var yaw: Float = 0
         private var lastPanEnd: Date = .distantPast
-        /// 纵向拖动控制的相机俯仰角（绕车 orbit）：基准 0.196 rad 与默认相机位 (2.85,1.18,2.85) 对应
-        private var orbitElevation: Float = 0.196
 
         /// 俯视时车头朝上的目标 yaw（模型原始朝向车头 +Z，俯视相机屏幕上 = -Z，故转 π）
         static let topViewYawBase: Float = .pi
@@ -593,9 +591,10 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.runAction(SCNAction.repeatForever(spin), forKey: "spin")
         }
 
-        /// 拖动旋转（Lu v29 要求全角度）：横向转 yaw（车身自转轴），纵向绕车 orbit 相机做俯仰
-        /// （0.02–1.25 rad，从近地面仰看一路到近俯视，永远不钻到车底下）。
-        /// 拖动时暂停自转，松手立即恢复自转（不再等 3 秒）。
+        /// 拖动旋转（Lu v29 全角度 → v32 取消限位）：横向转 yaw（车身自转轴）；纵向绕相机
+        /// 右轴连续 orbit——无上下限位，可过顶、可绕到车底看底盘；up 向量随相机一起转，
+        /// 过顶/钻底都不会翻转画面。方向为跟手式（v30 定版）。
+        /// 拖动时暂停自转；松手时相机平滑恢复到固定 3/4 视角并立即恢复自转（Lu v32 要求）。
         @objc private func handlePan(_ g: UIPanGestureRecognizer) {
             guard !isTop, let pivot = carPivot, let view = g.view else { return }
             switch g.state {
@@ -605,6 +604,17 @@ private struct SceneCarView: UIViewRepresentable {
             case .ended, .cancelled, .failed:
                 lastPanEnd = Date()
                 startAutoRotate(pivot)
+                // 松手恢复固定角度：飞回标准 3/4 视角（rest 基准同步复位，捏合以此为基准）
+                if let cam = cameraNode {
+                    restPos = SCNVector3(2.85, 1.18, 2.85)
+                    restTarget = SCNVector3(0, 0.38, 0)
+                    restUp = SCNVector3(0, 1, 0)
+                    SCNTransaction.begin()
+                    SCNTransaction.animationDuration = 0.55
+                    SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    Self.setCamera(cam, position: restPos, target: restTarget, up: restUp)
+                    SCNTransaction.commit()
+                }
             default:
                 break
             }
@@ -614,16 +624,39 @@ private struct SceneCarView: UIViewRepresentable {
             yaw += Float(t.x) * 0.0075
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
             if t.y != 0 {
-                // 方向按 Lu v29 实测翻转：手指上滑 = 视角抬高看车顶（抓着车往上拖的手感）
-                orbitElevation = min(1.25, max(0.02, orbitElevation + Float(t.y) * 0.005))
-                let d: Float = 4.109 // 3/4 视角的相机静止距离（与默认相机位一致）
-                let az: Float = .pi / 4
-                let ce = cos(orbitElevation)
-                restPos = SCNVector3(restTarget.x + d * ce * sin(az),
-                                     restTarget.y + d * sin(orbitElevation),
-                                     restTarget.z + d * ce * cos(az))
+                let angle = -Float(t.y) * 0.005
+                let off = SCNVector3(restPos.x - restTarget.x,
+                                     restPos.y - restTarget.y,
+                                     restPos.z - restTarget.z)
+                let right = Self.vnorm(Self.vcross(restUp, Self.vnorm(off)))
+                let newOff = Self.vrotate(off, axis: right, angle: angle)
+                restPos = SCNVector3(restTarget.x + newOff.x,
+                                     restTarget.y + newOff.y,
+                                     restTarget.z + newOff.z)
+                restUp = Self.vnorm(Self.vrotate(restUp, axis: right, angle: angle))
                 Self.setCamera(cam, position: restPos, target: restTarget, up: restUp)
             }
+        }
+
+        // MARK: 向量小工具（orbit 连续旋转用）
+
+        static func vnorm(_ a: SCNVector3) -> SCNVector3 {
+            let l = sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+            return l > 0 ? SCNVector3(a.x / l, a.y / l, a.z / l) : a
+        }
+
+        static func vcross(_ a: SCNVector3, _ b: SCNVector3) -> SCNVector3 {
+            SCNVector3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+        }
+
+        /// Rodrigues 旋转：向量 v 绕单位轴 axis 转 angle 弧度
+        static func vrotate(_ v: SCNVector3, axis: SCNVector3, angle: Float) -> SCNVector3 {
+            let c = cos(angle), s = sin(angle)
+            let kxv = vcross(axis, v)
+            let kdv = axis.x * v.x + axis.y * v.y + axis.z * v.z
+            return SCNVector3(v.x * c + kxv.x * s + axis.x * kdv * (1 - c),
+                              v.y * c + kxv.y * s + axis.y * kdv * (1 - c),
+                              v.z * c + kxv.z * s + axis.z * kdv * (1 - c))
         }
 
         /// 单击车辆：在俯视 / 3/4 视角间原地切换（首页下方内容随之换成车控面板 / 常规内容）。
@@ -662,7 +695,6 @@ private struct SceneCarView: UIViewRepresentable {
                 restPos = SCNVector3(2.85, 1.18, 2.85)
                 restTarget = SCNVector3(0, 0.38, 0)
                 restUp = SCNVector3(0, 1, 0)
-                orbitElevation = 0.196
                 Self.setCamera(cam, position: restPos,
                                target: restTarget, up: restUp)
             }

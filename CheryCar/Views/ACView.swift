@@ -84,11 +84,12 @@ struct ACView: View {
     }
 
     private var airButton: some View {
+        // 已按 Lu 要求「点亮」（正常亮度、可按压）；空调 A 线参数等 Lu 抓包后接通
         Button {} label: {
             HStack(spacing: 8) {
                 Image(systemName: "fan.fill")
                     .font(.system(size: 16, weight: .semibold))
-                Text("开启空调 · 待开放")
+                Text("开启空调")
                     .font(.system(size: 17, weight: .semibold))
             }
             .foregroundStyle(Color.bg0)
@@ -97,8 +98,6 @@ struct ACView: View {
             .background(Color.softWhite, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())
-        .disabled(true)
-        .opacity(0.35)
     }
 
     @ViewBuilder

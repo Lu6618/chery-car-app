@@ -178,11 +178,11 @@ struct HomeView: View {
     }
 
     // MARK: 主控制区（左：闪灯鸣笛 / 中：大圆启动 / 右：解锁-上锁）
-    // 启动与闪灯鸣笛的 A 线参数尚未解出 —— 按钮先占位标「待开放」，解出后接真功能，不做假动作。
+    // 启动与闪灯鸣笛已按 Lu 要求「点亮」（正常亮度、可按压）；A 线参数等 Lu 抓包后接通，不做假动作。
 
     private var heroControls: some View {
         HStack(alignment: .center, spacing: 0) {
-            sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛", pending: true) {}
+            sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛") {}
             Spacer()
             bigStartButton
             Spacer()
@@ -191,24 +191,23 @@ struct HomeView: View {
         .padding(.horizontal, 6)
     }
 
-    /// 大圆主按钮：启动车辆（A 线参数未解出，先占位标「待开放」）
+    /// 大圆主按钮：启动车辆（已点亮；功能等抓包接通）
     private var bigStartButton: some View {
-        ZStack {
-            Circle()
-                .strokeBorder(Color.hairline, lineWidth: 1)
-                .frame(width: 118, height: 118)
-            VStack(spacing: 7) {
-                Image(systemName: "power")
-                    .font(.system(size: 38, weight: .light))
-                Text("启动车辆")
-                    .font(.system(size: 15, weight: .medium))
-                Text("待开放")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.dimText)
+        Button {} label: {
+            ZStack {
+                Circle()
+                    .strokeBorder(Color.hairline, lineWidth: 1)
+                    .frame(width: 118, height: 118)
+                VStack(spacing: 7) {
+                    Image(systemName: "power")
+                        .font(.system(size: 38, weight: .light))
+                    Text("启动车辆")
+                        .font(.system(size: 15, weight: .medium))
+                }
+                .foregroundStyle(Color.softWhite)
             }
-            .foregroundStyle(Color.softWhite)
         }
-        .opacity(0.45)
+        .buttonStyle(PressableButtonStyle())
     }
 
     /// 右侧解锁/上锁按钮：按当前锁状态切换——已锁显示「解锁」、未锁显示「上锁」，走 A 线 PIN 流程
@@ -218,21 +217,20 @@ struct HomeView: View {
             store.requestDoor(lock: !locked)
         } label: {
             sideButtonContent(icon: locked ? "lock.open.fill" : "lock.fill",
-                              label: locked ? "解锁" : "上锁", pending: false)
+                              label: locked ? "解锁" : "上锁")
         }
         .buttonStyle(PressableButtonStyle())
     }
 
-    private func sideButton(icon: String, label: String, pending: Bool,
+    private func sideButton(icon: String, label: String,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            sideButtonContent(icon: icon, label: label, pending: pending)
+            sideButtonContent(icon: icon, label: label)
         }
         .buttonStyle(PressableButtonStyle())
-        .disabled(pending)
     }
 
-    private func sideButtonContent(icon: String, label: String, pending: Bool) -> some View {
+    private func sideButtonContent(icon: String, label: String) -> some View {
         VStack(spacing: 8) {
             ZStack {
                 Circle()
@@ -245,14 +243,8 @@ struct HomeView: View {
             Text(label)
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.titanium)
-            if pending {
-                Text("待开放")
-                    .font(.system(size: 9))
-                    .foregroundStyle(Color.dimText)
-            }
         }
         .frame(width: 76)
-        .opacity(pending ? 0.4 : 1)
     }
 
 }
