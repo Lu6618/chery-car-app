@@ -10,7 +10,9 @@ import SwiftUI
 /// 位置入口与位置坐标按 Lu 要求移除（首页已有入口），页脚只留数据时间。
 /// v90：九格同宽同高定格（以带副文案的最高格为基准，内容少的留白、
 /// 顶对齐不漂移）；引擎盖 / 发动机 / 空调并入同一网格凑第三行，
-/// 不再用整宽补充行。
+/// 不再用整宽补充行；车门 / 车窗主值改点名口径（「<方位>未关闭」）。
+/// 页底新增「今日油价」：汽油价格网手机版省份页（拼音 slug 拼 URL），
+/// 默认江苏、选省持久化，拉不到用同省缓存并标日期。
 /// 字段全部来自 A 线 getVehicleConditionData；缺失字段不展示（不虚构）。
 struct DetailView: View {
     @EnvironmentObject private var store: AppStore
@@ -29,6 +31,8 @@ struct DetailView: View {
                     .entrance(3)
                 footerInfo
                     .entrance(4)
+                oilCard
+                    .entrance(5)
                 if metrics.isEmpty && stateModules().isEmpty && extraModules().isEmpty {
                     Text("暂无状态数据，下拉刷新试试")
                         .font(.system(size: 14))
@@ -333,5 +337,191 @@ struct DetailView: View {
         if time != "-" {
             StatusRow(label: "数据时间", value: time)
         }
+    }
+
+    // MARK: 今日油价（v90，Lu 指定数据源：汽油价格网手机版省份页）
+
+    /// 油价数据（价格 = 页面原文数字，不加工）：省份 / 四种价格 / 页面标注日期
+    private struct OilPriceData: Codable, Equatable {
+        var province: String
+        var p92: String
+        var p95: String
+        var p98: String
+        var p0: String
+        var date: String
+    }
+
+    /// 数据源基址（以后换源只改这一处）：省份页 = 基址 + "/" + 拼音 slug + ".shtml"
+    private static let oilBaseURL = "http://m.qiyoujiage.com"
+    private static let oilCacheKey = "app.oilCache.v1"
+
+    /// 省份 → 拼音 slug（Lu 口径：选省后自动以拼音字母填入 URL 查询）。
+    /// slug 以汽油价格网实际路径为准（2026-11-28 从该站导航逐个核对、
+    /// 抽查五省页面无误）：陕西 = shanxi-3、山西 = shanxi（同拼音靠后缀
+    /// 区分）、内蒙古 = neimenggu、黑龙江 = heilongjiang
+    private static let oilProvinces: [(name: String, slug: String)] = [
+        ("北京", "beijing"), ("上海", "shanghai"), ("天津", "tianjin"), ("重庆", "chongqing"),
+        ("河北", "hebei"), ("山西", "shanxi"), ("内蒙古", "neimenggu"), ("辽宁", "liaoning"),
+        ("吉林", "jilin"), ("黑龙江", "heilongjiang"), ("江苏", "jiangsu"), ("浙江", "zhejiang"),
+        ("安徽", "anhui"), ("福建", "fujian"), ("江西", "jiangxi"), ("山东", "shandong"),
+        ("河南", "henan"), ("湖北", "hubei"), ("湖南", "hunan"), ("广东", "guangdong"),
+        ("广西", "guangxi"), ("海南", "hainan"), ("四川", "sichuan"), ("贵州", "guizhou"),
+        ("云南", "yunnan"), ("西藏", "xizang"), ("陕西", "shanxi-3"), ("甘肃", "gansu"),
+        ("青海", "qinghai"), ("宁夏", "ningxia"), ("新疆", "xinjiang"),
+    ]
+
+    @AppStorage("app.oilProvince") private var oilProvince = "江苏"
+    @State private var oilData: OilPriceData?
+    @State private var oilStale = false
+    @State private var oilLoaded = false
+    @State private var showOilPicker = false
+
+    @ViewBuilder
+    private var oilCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("今日油价")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.dimText)
+                    .tracking(1.2)
+                Spacer()
+                Button {
+                    showOilPicker = true
+                } label: {
+                    HStack(spacing: 3) {
+                        Text(oilProvince)
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundStyle(Color.titanium)
+                        Image(systemName: "chevron.up.chevron.down")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(Color.dimText)
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+            if let oil = oilData {
+                HStack(spacing: 8) {
+                    oilCell("0# 柴油", oil.p0)
+                    oilCell("92#", oil.p92)
+                    oilCell("95#", oil.p95)
+                    oilCell("98#", oil.p98)
+                }
+                Text("数据日期 \(oil.date) · 汽油价格网\(oilStale ? " · 离线缓存" : "")")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+            } else {
+                Text(oilLoaded ? "油价暂时拉不到，联网后重进本页再试" : "油价加载中…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                    .padding(.vertical, 6)
+            }
+        }
+        .padding(.bottom, 16)
+        .task(id: oilProvince) { await loadOil() }
+        .sheet(isPresented: $showOilPicker) { oilPicker }
+    }
+
+    private func oilCell(_ label: String, _ price: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(price)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.85)
+                Text("元/升")
+                    .font(.system(size: 8))
+                    .foregroundStyle(Color.dimText)
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+    }
+
+    private var oilPicker: some View {
+        NavigationStack {
+            List {
+                ForEach(Self.oilProvinces, id: \.name) { p in
+                    Button {
+                        oilProvince = p.name
+                        showOilPicker = false
+                    } label: {
+                        HStack {
+                            Text(p.name)
+                                .foregroundStyle(Color.softWhite)
+                            Spacer()
+                            if p.name == oilProvince {
+                                Image(systemName: "checkmark")
+                                    .foregroundStyle(Color.mint)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("选择省份")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { showOilPicker = false }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    /// 先上同省缓存（标离线），再拉新页覆盖；拉不到就留缓存，不编造数字
+    private func loadOil() async {
+        if let raw = UserDefaults.standard.string(forKey: Self.oilCacheKey),
+           let cached = try? JSONDecoder().decode(OilPriceData.self, from: Data(raw.utf8)),
+           cached.province == oilProvince {
+            oilData = cached
+            oilStale = true
+        }
+        defer { oilLoaded = true }
+        guard let slug = Self.oilProvinces.first(where: { $0.name == oilProvince })?.slug,
+              let url = URL(string: "\(Self.oilBaseURL)/\(slug).shtml") else { return }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        req.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15",
+                     forHTTPHeaderField: "User-Agent")
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let html = String(data: data, encoding: .utf8),
+              let fresh = Self.parseOil(html: html, province: oilProvince) else { return }
+        oilData = fresh
+        oilStale = false
+        if let enc = try? JSONEncoder().encode(fresh) {
+            UserDefaults.standard.set(String(data: enc, encoding: .utf8), forKey: Self.oilCacheKey)
+        }
+    }
+
+    /// 解析省份页顶部的省级汇总块：<dt>{省}92号汽油</dt><dd>7.99(元)</dd> ×4
+    /// + 标题区日期（daota01_title 后的第一个 yyyy-MM-dd）；任一价格缺失即判失败
+    private static func parseOil(html: String, province: String) -> OilPriceData? {
+        func price(_ label: String) -> String? {
+            let pattern = "<dt>\(province)\(label)</dt>\\s*<dd>([0-9]+(?:\\.[0-9]+)?)"
+            guard let re = try? NSRegularExpression(pattern: pattern),
+                  let m = re.firstMatch(in: html, range: NSRange(html.startIndex..., in: html)),
+                  let r = Range(m.range(at: 1), in: html) else { return nil }
+            return String(html[r])
+        }
+        guard let p92 = price("92号汽油"), let p95 = price("95号汽油"),
+              let p98 = price("98号汽油"), let p0 = price("0号柴油") else { return nil }
+        var date = ""
+        if let t = html.range(of: "daota01_title"),
+           let re = try? NSRegularExpression(pattern: "\\d{4}-\\d{1,2}-\\d{1,2}"),
+           let m = re.firstMatch(in: html, range: NSRange(t.lowerBound..., in: html)),
+           let r = Range(m.range, in: html) {
+            date = String(html[r])
+        }
+        if date.isEmpty {
+            let f = DateFormatter()
+            f.dateFormat = "yyyy-MM-dd"
+            date = f.string(from: Date())
+        }
+        return OilPriceData(province: province, p92: p92, p95: p95, p98: p98, p0: p0, date: date)
     }
 }
