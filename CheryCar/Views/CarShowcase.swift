@@ -183,7 +183,7 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
-        Coordinator.setCamera(camNode, position: SCNVector3(4.73, 1.27, 4.73),
+        Coordinator.setCamera(camNode, position: SCNVector3(4.29, 2.70, 4.29),
                               target: SCNVector3(0, -0.8, 0), up: SCNVector3(0, 1, 0))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
@@ -511,7 +511,7 @@ private struct SceneCarView: UIViewRepresentable {
         let onTopViewChange: (Bool) -> Void
         private var isTop = false
         /// 当前视角的默认相机位（捏合缩放以此为基准，松手弹回这里）
-        private var restPos = SCNVector3(4.73, 1.27, 4.73)
+        private var restPos = SCNVector3(4.29, 2.70, 4.29)
         private var restTarget = SCNVector3(0, -0.8, 0)
         private var restUp = SCNVector3(0, 1, 0)
         weak var cameraNode: SCNNode?
@@ -633,7 +633,7 @@ private struct SceneCarView: UIViewRepresentable {
                 startAutoRotate(pivot)
                 // 松手恢复固定角度：飞回标准 3/4 视角（rest 基准同步复位，捏合以此为基准）
                 if let cam = cameraNode {
-                    restPos = SCNVector3(4.73, 1.27, 4.73)
+                    restPos = SCNVector3(4.29, 2.70, 4.29)
                     restTarget = SCNVector3(0, -0.8, 0)
                     restUp = SCNVector3(0, 1, 0)
                     SCNTransaction.begin()
@@ -651,7 +651,7 @@ private struct SceneCarView: UIViewRepresentable {
             yaw += Float(t.x) * 0.0075
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
             if t.y != 0 {
-                // 纵向俯仰钳制：下限 = 初始视角俯仰角 0.30（v37 起初始视角带一点俯视），
+                // 纵向俯仰钳制：下限 = 初始视角俯仰角 30°（≈0.5236，Lu v38 定），
                 // 上限 1.35（约 77°，接近俯视但不越过车顶）。手指下滑 → 俯仰角变大 →
                 // 相机升高看车顶；手指上滑最多回到初始角度，看不到车底。
                 let off = SCNVector3(restPos.x - restTarget.x,
@@ -659,7 +659,7 @@ private struct SceneCarView: UIViewRepresentable {
                                      restPos.z - restTarget.z)
                 let len = sqrt(off.x * off.x + off.y * off.y + off.z * off.z)
                 let horiz = sqrt(off.x * off.x + off.z * off.z)
-                let el = min(max(atan2(off.y, horiz) + Float(t.y) * 0.005, 0.30), 1.35)
+                let el = min(max(atan2(off.y, horiz) + Float(t.y) * 0.005, 0.5236), 1.35)
                 let ch = len * cos(el) * 0.70710678
                 restPos = SCNVector3(restTarget.x + ch,
                                      restTarget.y + len * sin(el),
@@ -723,13 +723,13 @@ private struct SceneCarView: UIViewRepresentable {
                 let target = Self.topViewYawBase + twoPi * ((yaw - Self.topViewYawBase) / twoPi).rounded()
                 yaw = target
                 pivot.eulerAngles = SCNVector3(0, target, 0)
-                restPos = SCNVector3(0, 7.9, 2.02)
-                restTarget = SCNVector3(0, 0.3, 2.0)
+                restPos = SCNVector3(0, 7.9, 1.72)
+                restTarget = SCNVector3(0, 0.3, 1.7)
                 restUp = SCNVector3(0, 0, -1)
                 Self.setCamera(cam, position: restPos,
                                target: restTarget, up: restUp)
             } else {
-                restPos = SCNVector3(4.73, 1.27, 4.73)
+                restPos = SCNVector3(4.29, 2.70, 4.29)
                 restTarget = SCNVector3(0, -0.8, 0)
                 restUp = SCNVector3(0, 1, 0)
                 Self.setCamera(cam, position: restPos,
