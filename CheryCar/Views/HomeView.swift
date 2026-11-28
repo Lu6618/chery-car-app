@@ -10,6 +10,11 @@ struct HomeView: View {
     let go: (ShellPage) -> Void
     /// 首页是否在最前（v50 壳层常驻）：被子页盖住时透传给展示区暂停 3D 渲染
     var isActive: Bool = true
+    // 订阅背景色（v53）：v50 首页常驻后不再重建，改主题色时靠这里触发整棵首页重绘，
+    // 让前景 token（softWhite / titanium / hairline）跟着新底色翻转；不订阅的子视图会
+    // 停在旧主题色上——白底时车控面板白字白图标几乎看不见（Lu 实测）
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
 
     @State private var topMode = false
 

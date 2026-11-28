@@ -6,6 +6,9 @@ import SwiftUI
 /// 天窗翘起 / 座椅加热 / 座椅通风），不做假功能。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
+    // 订阅背景色（v53）：主题色变化时本面板直接重绘，前景 token 跟着翻转（同 HomeView 的修复）
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
 
     var body: some View {
         VStack(spacing: 0) {
