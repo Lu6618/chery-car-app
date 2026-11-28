@@ -496,7 +496,7 @@ private struct SceneCarView: UIViewRepresentable {
             guard g.state == .changed else { return }
             let t = g.translation(in: view)
             g.setTranslation(.zero, in: view)
-            yaw += Float(t.x) * 0.0055
+            yaw += Float(t.x) * 0.0075
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
         }
 

@@ -38,7 +38,7 @@ struct HomeView: View {
                     feedback
                         .padding(.top, 10)
                     heroControls
-                        .padding(.top, 30)
+                        .padding(.top, 76)
                 }
                 .transition(.opacity)
             }
@@ -177,44 +177,62 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
-    // MARK: 主控制区（左：启动车辆 / 中：大圆解锁-上锁 / 右：闪灯鸣笛）
+    // MARK: 主控制区（左：闪灯鸣笛 / 中：大圆启动 / 右：解锁-上锁）
     // 启动与闪灯鸣笛的 A 线参数尚未解出 —— 按钮先占位标「待开放」，解出后接真功能，不做假动作。
 
     private var heroControls: some View {
         HStack(alignment: .center, spacing: 0) {
-            sideButton(icon: "power", label: "启动车辆", pending: true)
+            sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛", pending: true) {}
             Spacer()
-            bigLockButton
+            bigStartButton
             Spacer()
-            sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛", pending: true)
+            lockSideButton
         }
         .padding(.horizontal, 6)
     }
 
-    /// 大圆主按钮：按当前锁状态切换——已锁显示「解锁」、未锁显示「上锁」，走 A 线 PIN 流程
-    private var bigLockButton: some View {
+    /// 大圆主按钮：启动车辆（A 线参数未解出，先占位标「待开放」）
+    private var bigStartButton: some View {
+        ZStack {
+            Circle()
+                .strokeBorder(Color.hairline, lineWidth: 1)
+                .frame(width: 118, height: 118)
+            VStack(spacing: 7) {
+                Image(systemName: "power")
+                    .font(.system(size: 38, weight: .light))
+                Text("启动车辆")
+                    .font(.system(size: 15, weight: .medium))
+                Text("待开放")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+            }
+            .foregroundStyle(Color.softWhite)
+        }
+        .opacity(0.45)
+    }
+
+    /// 右侧解锁/上锁按钮：按当前锁状态切换——已锁显示「解锁」、未锁显示「上锁」，走 A 线 PIN 流程
+    private var lockSideButton: some View {
         let locked = doorLockText(store) == "已锁"
         return Button {
             store.requestDoor(lock: !locked)
         } label: {
-            ZStack {
-                Circle()
-                    .strokeBorder(Color.hairline, lineWidth: 1)
-                    .frame(width: 118, height: 118)
-                VStack(spacing: 8) {
-                    Image(systemName: locked ? "lock.open.fill" : "lock.fill")
-                        .font(.system(size: 38, weight: .light))
-                    Text(locked ? "解锁" : "上锁")
-                        .font(.system(size: 15, weight: .medium))
-                }
-                .foregroundStyle(Color.softWhite)
-            }
-            .contentShape(Circle())
+            sideButtonContent(icon: locked ? "lock.open.fill" : "lock.fill",
+                              label: locked ? "解锁" : "上锁", pending: false)
         }
         .buttonStyle(PressableButtonStyle())
     }
 
-    private func sideButton(icon: String, label: String, pending: Bool) -> some View {
+    private func sideButton(icon: String, label: String, pending: Bool,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            sideButtonContent(icon: icon, label: label, pending: pending)
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(pending)
+    }
+
+    private func sideButtonContent(icon: String, label: String, pending: Bool) -> some View {
         VStack(spacing: 8) {
             ZStack {
                 Circle()
