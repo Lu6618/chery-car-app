@@ -77,13 +77,14 @@ struct RootView: View {
 }
 
 /// 启动动画（v33 官方素材；v37 慢节奏高级版：Lu 评 2.7 秒版「太快、没有高级感」）。
-/// v89（Lu 定）：只留徽标段——柔光先起 → 奇瑞标志缓缓浮现（1.3 秒）→ 流光
-/// 扫过 → 停留后整页淡出（RootView 3.4s 触发 + 0.7s 淡出）；ARRIZO 8 字标
-/// 段整段删除、素材一并出包。扫光按 Lu 要求加强可见度（更亮、更宽、更实），
-/// 扫过速度保持 v37 口径不变。点按可跳过（RootView 处理）。
+/// v89（Lu 定）：只留徽标段；ARRIZO 8 字标段整段删除、素材一并出包。扫光
+/// 按 Lu 要求加强可见度（更亮、更宽、更实），扫过速度保持 v37 口径不变。
+/// v90（Lu 定）：系统启动屏同图同位先行——UILaunchScreen 的 LaunchEmblem
+/// 与本视图徽标同为 248pt 宽、屏幕正中，点开图标第一瞬即黑底+徽标，App
+/// 接管后徽标原地不动、只有柔光亮起与流光扫过，整页 3.4s 淡出（RootView
+/// 触发 + 0.7s）。点按可跳过（RootView 处理）。
 struct SplashView: View {
     @State private var glowIn = false
-    @State private var logoIn = false
     @State private var logoSheenX: CGFloat = -260
 
     private let emblem = SplashView.asset("CheryEmblem")
@@ -114,12 +115,13 @@ struct SplashView: View {
                 .scaleEffect(glowIn ? 1.05 : 0.85)
 
             // 奇瑞标志（官方图：徽标 + CHERY 字标）——v89 起启动动画只有这一段
+            // v90：徽标本体从第一帧起静止满格——系统启动屏已画了同一张徽标
+            // （UILaunchScreen 的 LaunchEmblem，248pt 宽、屏幕正中），App 接管
+            // 时原地续动，不淡入不缩放，交接看不出跳变；动的只有柔光与扫光
             if let emblem {
                 brandImage(emblem, width: 248)
                     .foregroundStyle(metal)
                     .overlay { sheen(img: emblem, width: 248, x: logoSheenX) }
-                    .opacity(logoIn ? 1 : 0)
-                    .scaleEffect(logoIn ? 1 : 0.92)
             }
         }
         .onAppear(perform: run)
@@ -148,12 +150,10 @@ struct SplashView: View {
     }
 
     private func run() {
-        // 时间轴（v89 只留徽标段）：柔光 1.6s 亮起 → 标志 1.3s 浮现 →
-        // 1.2s 流光扫过（速度不变）→ 停留至 3.4s 由 RootView 整页淡出
+        // 时间轴（v90）：徽标静止帧与系统启动屏同图同位、开场即在位；
+        // 柔光 1.6s 亮起 → 1.2s 流光扫过（速度不变）→ 停留至 3.4s 由
+        // RootView 整页淡出
         withAnimation(.easeInOut(duration: 1.6)) { glowIn = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-            withAnimation(.easeInOut(duration: 1.3)) { logoIn = true }
-        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
             withAnimation(.easeInOut(duration: 1.2)) { logoSheenX = 260 }
         }

@@ -500,6 +500,17 @@ struct SettingsView: View {
             Text("把行程起终点、车辆位置的坐标解析成地名用；只存这台手机，不上传。不填则不解析地名（地图和轨迹不受影响）")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
+            // v90：免费申请入口（点开跳 Safari 到高德开放平台创建 Key 页）
+            Link(destination: URL(string: "https://console.amap.com/dev/key/app")!) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("免费申请 Key")
+                        .font(.system(size: 13, weight: .medium))
+                    Text("console.amap.com/dev/key/app")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                }
+            }
+            .padding(.top, 4)
         }
     }
 }
