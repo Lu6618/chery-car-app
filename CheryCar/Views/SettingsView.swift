@@ -1,5 +1,4 @@
 import SwiftUI
-import PhotosUI
 
 /// 设置页（Lu v43 建页 / v44 加车控密码预存 / v45 美化）。
 /// v45 美化：每组收进圆角卡片（与详情页瓷砖、首页状态卡同一套语言），
@@ -13,15 +12,6 @@ struct SettingsView: View {
     let go: (ShellPage) -> Void
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
-    @AppStorage("app.stageTheme") private var stageTheme = StageTheme.flat.rawValue
-    /// 自定义背景图版本号（v84）：存/清图片后 +1，AppBackground 靠它感知变化
-    @AppStorage("app.bgImageVersion") private var bgImageVersion = 0
-    /// 背景图源（v85）："custom" 相册图 / "preset:<Name>" 内置预设图，
-    /// 与 CustomBackground.source 读同一份 UserDefaults
-    @AppStorage("app.bgImageSource") private var bgImageSource = "custom"
-    /// 相册选图（v84 背景卡）：picker 选中项 + 当前已存背景图的缩略预览
-    @State private var bgPickerItem: PhotosPickerItem?
-    @State private var bgPreview: UIImage?
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateNumber = ""
     @AppStorage("app.modelScale") private var modelScale = 1.0
@@ -47,14 +37,12 @@ struct SettingsView: View {
                     .entrance(2)
                 group("App 背景色") { bgCard }
                     .entrance(3)
-                group("背景") { bgModeCard }
-                    .entrance(4)
                 group("蓝牙钥匙") { bleCard }
-                    .entrance(5)
+                    .entrance(4)
                 group("高德地图") { amapCard }
-                    .entrance(6)
+                    .entrance(5)
                 group("账号") { profileCard }
-                    .entrance(7)
+                    .entrance(6)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
@@ -377,173 +365,6 @@ struct SettingsView: View {
         .onAppear {
             customColor = Color(uiColor: UIColor(hexString: bgCustomHex) ?? .white)
         }
-    }
-
-    // MARK: 背景（v84：纯色 / 自定义图片二选一；CarShowcase 与 AppBackground
-    // 读同一 AppStorage 实时生效。v82 的展厅主题三档已删，旧存值解码失败
-    // 时全链路回落 flat，本卡 onAppear 再把失效存值回写 flat 归一）
-    // v85：图片档下加内置预设区（Lu 选定 6 张），图源在预设与相册图之间
-    // 切换，解析统一走 CustomBackground.currentImage()
-
-    private var bgModeCard: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(StageTheme.allCases.enumerated()), id: \.element.rawValue) { idx, theme in
-                if idx > 0 { Divider().overlay(Color.hairline) }
-                stageRow(theme)
-            }
-            if stageTheme == StageTheme.image.rawValue {
-                Divider().overlay(Color.hairline)
-                bgPresetGrid
-                Divider().overlay(Color.hairline)
-                bgImageRow
-            }
-        }
-        .onAppear {
-            // v82 旧存值（seamless/studio/ice）不在两档内：回写 flat 归一，
-            // 本卡选中态与全链路回落口径一致
-            if StageTheme(rawValue: stageTheme) == nil {
-                stageTheme = StageTheme.flat.rawValue
-            }
-            bgPreview = CustomBackground.currentImage()
-        }
-    }
-
-    /// 内置预设区（仅 image 档展开）：6 张缩略图三列两行，点选即把图源
-    /// 切到该预设并 bump 版本号，首页背景立即生效；选中态薄荷描边
-    private var bgPresetGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
-                  spacing: 12) {
-            ForEach(CustomBackground.presets) { preset in
-                presetCell(preset)
-            }
-        }
-        .padding(.vertical, 12)
-    }
-
-    private func presetCell(_ preset: BgPreset) -> some View {
-        let selected = bgImageSource == preset.sourceID
-        return Button {
-            bgImageSource = preset.sourceID
-            bgPreview = CustomBackground.presetImage(preset.name)
-            bgImageVersion += 1
-        } label: {
-            VStack(spacing: 6) {
-                Group {
-                    if let thumb = CustomBackground.presetThumbnail(preset.name) {
-                        Image(uiImage: thumb)
-                            .resizable()
-                            .scaledToFill()
-                    } else {
-                        Color.softWhite.opacity(0.08)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .frame(height: 96)
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(selected ? Color.mint : Color.clear, lineWidth: 2)
-                )
-                Text(preset.label)
-                    .font(.system(size: 11))
-                    .foregroundStyle(selected ? Color.softWhite : Color.dimText)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableButtonStyle())
-    }
-
-    /// 自定义图片行（仅 image 档展开）：缩略图 + 从相册选择/更换 + 清除。
-    /// 选图经 CustomBackground 压缩存沙盒并采样亮度，存完 bump 版本号让
-    /// AppBackground 立即换图；清除图片同时切回纯色档（Lu 定：清除即回纯色）。
-    private var bgImageRow: some View {
-        HStack(spacing: 12) {
-            Group {
-                if let img = bgPreview {
-                    Image(uiImage: img)
-                        .resizable()
-                        .scaledToFill()
-                } else {
-                    ZStack {
-                        Color.softWhite.opacity(0.08)
-                        Image(systemName: "photo")
-                            .font(.system(size: 16, weight: .light))
-                            .foregroundStyle(Color.dimText)
-                    }
-                }
-            }
-            .frame(width: 54, height: 54)
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-
-            VStack(alignment: .leading, spacing: 7) {
-                PhotosPicker(selection: $bgPickerItem, matching: .images,
-                             photoLibrary: .shared()) {
-                    Text(bgPreview == nil ? "从相册选择" : "更换图片")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Color.softWhite)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.softWhite.opacity(0.10)))
-                }
-                if bgPreview != nil {
-                    Button {
-                        CustomBackground.clear()
-                        bgImageSource = "custom"
-                        bgPreview = nil
-                        bgImageVersion += 1
-                        stageTheme = StageTheme.flat.rawValue
-                    } label: {
-                        Text("清除图片")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.dimText)
-                    }
-                    .buttonStyle(PressableButtonStyle())
-                }
-            }
-            Spacer()
-        }
-        .padding(.vertical, 10)
-        .onChange(of: bgPickerItem) { _, item in
-            guard let item else { return }
-            Task {
-                defer { bgPickerItem = nil }
-                guard let data = try? await item.loadTransferable(type: Data.self),
-                      let img = UIImage(data: data),
-                      CustomBackground.save(img) else { return }
-                bgImageSource = "custom"
-                bgPreview = CustomBackground.currentImage()
-                bgImageVersion += 1
-            }
-        }
-    }
-
-    /// 主题选项行：名称 + 一行说明，选中时右侧 mint 对勾圆（与背景色卡自定义行的
-    /// 选中标记同一语言）；整行可点、统一按压反馈
-    private func stageRow(_ theme: StageTheme) -> some View {
-        let selected = stageTheme == theme.rawValue
-        return Button {
-            stageTheme = theme.rawValue
-        } label: {
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(theme.label)
-                        .font(.system(size: 15))
-                        .foregroundStyle(Color.softWhite)
-                    Text(theme.detail)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.dimText)
-                }
-                Spacer()
-                if selected {
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 16))
-                        .foregroundStyle(Color.mint)
-                }
-            }
-            .padding(.vertical, 10)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableButtonStyle())
     }
 
     // MARK: 蓝牙钥匙（探针入口：扫描车辆 BLE 模块，为蓝牙钥匙功能取证）

@@ -19,9 +19,6 @@ struct CarShowcase: View {
     var isActive: Bool = true
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
-    /// 背景模式（v84）：设置页两档单选（纯色 / 自定义图片），场景由
-    /// Coordinator.applyBackground 按档应用；旧存值解码失败回落 flat
-    @AppStorage("app.stageTheme") private var stageTheme = StageTheme.flat.rawValue
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateSetting = ""
     /// 默认模型大小系数（设置页可调，0.85–1.25；乘在 normalize 归一化缩放之上）
@@ -104,7 +101,6 @@ struct CarShowcase: View {
                              paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
                              appearance: appearance,
-                             stageTheme: StageTheme(rawValue: stageTheme) ?? .flat,
                              demoState: demoState,
                              demoLights: demoLights,
                              onTwoFingerDoubleTap: onEnterDemo,
@@ -269,8 +265,6 @@ private struct SceneCarView: UIViewRepresentable {
     var modelScale: Double = 1.0
     /// 车模外观参数组（app.glassTint / interiorTint / ambientColor / rimColor / caliperColor）
     var appearance: ModelAppearance = ModelAppearance()
-    /// 背景模式（app.stageTheme，v84）：updateUIView 转发 Coordinator.applyBackground
-    var stageTheme: StageTheme = .flat
     /// 首页演示模式的手动覆盖快照（v71；nil = 零覆盖，模型跟随真实状态）
     var demoState: CarModelState? = nil
     /// 演示车灯直连通道（v79；非 nil = 演示手动模式的车灯值，updateUIView
@@ -404,12 +398,9 @@ private struct SceneCarView: UIViewRepresentable {
         // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）；
         // 俯视中保持压低的环境反射（车顶强反光抑制，见 Coordinator.setTop）
         context.coordinator.baseEnvIntensity = Self.envIntensity(bg)
-        // v84：场景背景与反射地面归 Coordinator.applyBackground 按背景
-        // 模式统一管理（内部按 (mode, bg) 去重）——flat = 纯色背景 + 纯色
-        // 地面（v81 口径）；image = 场景转透明、地板整块隐藏（v87），
-        // SwiftUI 侧的 AppBackground 全屏照片直接当展台，落地靠车底
-        // contactShadow 柔影
-        context.coordinator.applyBackground(mode: stageTheme, bg: bg, view: uiView)
+        // 场景背景与反射地面归 Coordinator.applyBackground 统一管理
+        // （内部按 bg 去重）——纯色背景 + 纯色地面（v81 口径）
+        context.coordinator.applyBackground(bg: bg, view: uiView)
         // 视角按板块宽高比校正：3/4 视图锁定水平视角 55°（全屏竖板块下车不被左右裁切、
         // 默认大小由相机距离决定），俯视保持 60°（大小与之前带状布局一致）
         if let cam = context.coordinator.cameraNode?.camera,
@@ -1083,106 +1074,30 @@ private struct SceneCarView: UIViewRepresentable {
             }
         }
 
-        // MARK: 背景模式（v84：删 v82 展厅主题三档，只剩纯色 / 自定义图片）
+        // MARK: 背景（v87：图片主题整套移除，恒纯色单一路径）
 
-        /// 已应用的背景模式与纯色值（updateUIView 高频调用，按值去重，变了才应用）
-        private var appliedBgMode: StageTheme?
+        /// 已应用的纯色值（updateUIView 高频调用，按值去重，变了才应用）
         private var appliedBgColor: UIColor?
 
-        /// 车底接触阴影贴图：椭圆径向渐变（中心黑 alpha 0.35 → 边缘 0）。
-        /// 画布比例与阴影平面一致（2.1 : 4.7），上下文纵向拉伸后画圆渐变
-        /// 即得椭圆渐变（v86 删掉的 radialGlowImage 的暗色版，只服务于
-        /// contactShadow，不是已删除的 groundPool 光池）
-        private static func contactShadowImage() -> UIImage {
-            let size = CGSize(width: 256, height: 574)
-            return UIGraphicsImageRenderer(size: size).image { ctx in
-                let c = ctx.cgContext
-                c.translateBy(x: size.width / 2, y: size.height / 2)
-                c.scaleBy(x: 1, y: size.height / size.width)
-                let colors = [UIColor.black.withAlphaComponent(0.35).cgColor,
-                              UIColor.black.withAlphaComponent(0).cgColor] as CFArray
-                let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                      colors: colors, locations: [0, 1])!
-                c.drawRadialGradient(grad, startCenter: .zero, startRadius: 0,
-                                     endCenter: .zero, endRadius: size.width / 2,
-                                     options: [])
-            }
-        }
-
-        /// 车底接触阴影：车身足迹大小的柔和暗椭圆（长 4.7 × 宽 2.1，模型
-        /// 归一化长 4.4 的占地略放），贴地 y 0.005。.constant 材质 + 正常
-        /// alpha 混合（非加色）、不写深度。挂 scene.rootNode 不随车转
-        /// （椭圆近似，转不转看不出差别）；只在 image 模式显示——flat 模式
-        /// 藏起它、照旧用 SCNFloor 地板
-        private func makeContactShadow() -> SCNNode {
-            let m = SCNMaterial()
-            m.lightingModel = .constant
-            m.diffuse.contents = UIColor.black
-            m.transparent.contents = Self.contactShadowImage()
-            m.blendMode = .alpha
-            m.writesToDepthBuffer = false
-            m.isDoubleSided = true
-            let n = SCNNode(geometry: SCNPlane(width: 2.1, height: 4.7))
-            n.geometry?.materials = [m]
-            n.name = "contactShadow"
-            n.position = SCNVector3(0, 0.005, 0)
-            n.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-            n.renderingOrder = 9
-            return n
-        }
-
-        /// 背景模式应用：按模式 + 当前纯色值切换场景背景与地面形态。
-        /// - flat：v81 口径——scene.background = 所选背景色，SCNFloor 纯色
-        ///   diffuse + reflectivity 0.45、不透明；lightingModel 恒
-        ///   .constant（地板创建时即此值，v35 定版：地面不吃光照、恒定
-        ///   色 = 背景色，不拉地平线色块）
-        /// - image（v87 改）：scene.background = nil（SCNView 本身 clear，
-        ///   SwiftUI 侧 AppBackground 的全屏照片透过来直接当展台）；
-        ///   **SCNFloor 整块隐藏**——v86 的半透黑地板（transparency 0.3）
-        ///   无限延伸，从相机地平线往下把照片均匀压暗：画面约 27% 高度
-        ///   处一条横贯分界线、转动/俯视时阴影扩张满屏，它的平面反射
-        ///   还是车底那条斜向镜像亮带（Lu 圈图实证，同源一块地板）。
-        ///   地板退场后落地感改由 contactShadow 承担（见上）
-        /// v86：车底白色光池已整组删除（Lu 截图：平色地板上糊成奶白椭圆
-        /// 垫）——两模式都不再有任何光池。
+        /// 背景应用：scene.background = 所选背景色，SCNFloor 纯色 diffuse
+        /// + reflectivity 0.45、不透明（即 v86 的 flat 口径）；lightingModel
+        /// 恒 .constant（地板创建时即此值，v35 定版：地面不吃光照、恒定
+        /// 色 = 背景色，不拉地平线色块）
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
         /// 只遍历 carPivot，天然不碰
-        func applyBackground(mode: StageTheme, bg: UIColor, view: SCNView) {
-            guard mode != appliedBgMode || appliedBgColor?.isEqual(bg) != true,
+        func applyBackground(bg: UIColor, view: SCNView) {
+            guard appliedBgColor?.isEqual(bg) != true,
                   let scene = view.scene else { return }
-            appliedBgMode = mode
             appliedBgColor = bg
             let root = scene.rootNode
             let floorNode = root.childNode(withName: "reflectFloor", recursively: false)
             let floor = floorNode?.geometry as? SCNFloor
             let floorMat = floorNode?.geometry?.firstMaterial
-            var shadowNode = root.childNode(withName: "contactShadow", recursively: false)
-            if shadowNode == nil {
-                let n = makeContactShadow()
-                root.addChildNode(n)
-                shadowNode = n
-            }
-            switch mode {
-            case .flat:
-                scene.background.contents = bg
-                floorNode?.isHidden = false
-                shadowNode?.isHidden = true
-                floorMat?.lightingModel = .constant
-                floorMat?.diffuse.contents = bg
-                floorMat?.transparency = 1
-                floor?.reflectivity = 0.45
-            case .image:
-                scene.background.contents = nil
-                floorNode?.isHidden = true
-                shadowNode?.isHidden = false
-                // 地板已隐藏、下列材质值不参与渲染，仅保持 v86 口径
-                // （.constant 纯黑 + transparency 0.3 + reflectivity 0.3），
-                // 日后若恢复地板显示即是 v86 基线
-                floorMat?.lightingModel = .constant
-                floorMat?.diffuse.contents = UIColor.black
-                floorMat?.transparency = 0.3
-                floor?.reflectivity = 0.3
-            }
+            scene.background.contents = bg
+            floorMat?.lightingModel = .constant
+            floorMat?.diffuse.contents = bg
+            floorMat?.transparency = 1
+            floor?.reflectivity = 0.45
         }
 
         /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建

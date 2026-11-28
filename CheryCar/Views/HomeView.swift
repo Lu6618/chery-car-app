@@ -15,10 +15,6 @@ struct HomeView: View {
     // 停在旧主题色上——白底时车控面板白字白图标几乎看不见（Lu 实测）
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
-    // 同 v53 口径补订背景模式（v84）：切到自定义图片时前景 token 的明暗判定
-    // 改走图片采样（BgPalette.isDarkCurrent），本视图不订阅的话整棵首页会
-    // 停在旧判定上；此属性只作重绘触发，不直接读值
-    @AppStorage("app.stageTheme") private var stageThemeToken = StageTheme.flat.rawValue
     // 只读订阅氛围灯设置色：进演示模式时据此初始化演示氛围灯开关（设置 != 关 = 开）
     @AppStorage("app.ambientColor") private var ambientColorSetting = AmbientColor.off.rawValue
 
