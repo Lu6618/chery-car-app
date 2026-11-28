@@ -428,7 +428,11 @@ private struct SceneCarView: UIViewRepresentable {
             guard let cam = cameraNode else { return }
             switch g.state {
             case .changed:
-                let f = Float(min(max(g.scale, 0.6), 2.0))
+                // 放大上限按当前视角的静止距离算：相机离车不小于 3.0，否则贴太近会穿进车身（穿模）
+                let dx = restPos.x - restTarget.x, dy = restPos.y - restTarget.y, dz = restPos.z - restTarget.z
+                let restDist = sqrt(dx * dx + dy * dy + dz * dz)
+                let fMax = max(Float(1.0), restDist / 3.0)
+                let f = min(max(Float(g.scale), 0.6), fMax)
                 let p = SCNVector3(restTarget.x + (restPos.x - restTarget.x) / f,
                                    restTarget.y + (restPos.y - restTarget.y) / f,
                                    restTarget.z + (restPos.z - restTarget.z) / f)

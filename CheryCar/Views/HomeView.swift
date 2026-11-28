@@ -3,13 +3,12 @@ import CoreLocation
 
 /// 首页（对齐参考视频）：纵向布局、大量留白、无卡片盒子。
 /// 顶栏（车名→详情 / 刷新 / 菜单→我的）→ 油量+续航 → 车辆展示区（3D）
-/// → 分页核心图标行 → 执行反馈 → 主控制区（左启动 / 中大圆解锁 / 右闪灯鸣笛）。
+/// → 执行反馈 → 主控制区（左启动 / 中大圆解锁 / 右闪灯鸣笛）。
 /// 所有数据来自真实状态接口；控制走 A 线（doorState + PIN 流程）。
 struct HomeView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
 
-    @State private var iconPage = 0
     @State private var topMode = false
 
     var body: some View {
@@ -32,12 +31,10 @@ struct HomeView: View {
                     .transition(.opacity)
             } else {
                 VStack(spacing: 0) {
-                    iconPages
-                        .padding(.top, 6)
                     feedback
                         .padding(.top, 10)
                     heroControls
-                        .padding(.top, 26)
+                        .padding(.top, 30)
                 }
                 .transition(.opacity)
             }
@@ -155,70 +152,6 @@ struct HomeView: View {
         case "-": return "车辆在线"
         default: return "发动机运行中"
         }
-    }
-
-    // MARK: 分页图标行（第一页：解锁/上锁/空调/寻车；第二页：后备箱/车窗通风/车况/位置）
-
-    private var iconPages: some View {
-        VStack(spacing: 2) {
-            TabView(selection: $iconPage) {
-                HStack(alignment: .top, spacing: 0) {
-                    iconAction(icon: "lock.open.fill", label: "解锁",
-                               indicator: doorLockText(store) == "未锁") {
-                        store.requestDoor(lock: false)
-                    }
-                    iconAction(icon: "lock.fill", label: "上锁",
-                               indicator: doorLockText(store) == "已锁") {
-                        store.requestDoor(lock: true)
-                    }
-                    iconAction(icon: "fan.fill", label: "空调") { go(.ac) }
-                    iconAction(icon: "square.grid.2x2.fill", label: "车控") { go(.control) }
-                }
-                .tag(0)
-                HStack(alignment: .top, spacing: 0) {
-                    iconAction(icon: "car.rear.fill", label: "后备箱", disabled: true) {}
-                    iconAction(icon: "wind", label: "车窗通风", disabled: true) {}
-                    iconAction(icon: "car.fill", label: "车况") { go(.detail) }
-                    iconAction(icon: "location.fill", label: "位置") { go(.location) }
-                }
-                .tag(1)
-            }
-            .tabViewStyle(.page(indexDisplayMode: .never))
-            .frame(height: 84)
-
-            HStack(spacing: 5) {
-                ForEach(0..<2, id: \.self) { i in
-                    Capsule()
-                        .fill(iconPage == i ? Color.softWhite : Color.black.opacity(0.18))
-                        .frame(width: iconPage == i ? 14 : 5, height: 3)
-                        .animation(.easeInOut(duration: 0.25), value: iconPage)
-                }
-            }
-        }
-    }
-
-    private func iconAction(icon: String, label: String, indicator: Bool = false,
-                            disabled: Bool = false,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 7) {
-                Image(systemName: icon)
-                    .font(.system(size: 23, weight: .light))
-                    .foregroundStyle(Color.softWhite)
-                    .frame(height: 28)
-                Text(label)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.titanium)
-                RoundedRectangle(cornerRadius: 1)
-                    .fill(indicator ? Color.softWhite : Color.clear)
-                    .frame(width: 18, height: 2)
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.top, 6)
-        }
-        .buttonStyle(PressableButtonStyle())
-        .disabled(disabled)
-        .opacity(disabled ? 0.35 : 1)
     }
 
     // MARK: 执行反馈（A 线 doorPhase）
