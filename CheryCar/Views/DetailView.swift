@@ -8,6 +8,9 @@ import SwiftUI
 /// 车锁 / 车灯，四门四窗的细项并进车门 / 车窗模块的副文案；引擎盖 /
 /// 发动机 / 空调不在六项内，保留为网格下的补充行）；行程记录 / 车辆
 /// 位置入口与位置坐标按 Lu 要求移除（首页已有入口），页脚只留数据时间。
+/// v90：九格同宽同高定格（以带副文案的最高格为基准，内容少的留白、
+/// 顶对齐不漂移）；引擎盖 / 发动机 / 空调并入同一网格凑第三行，
+/// 不再用整宽补充行。
 /// 字段全部来自 A 线 getVehicleConditionData；缺失字段不展示（不虚构）。
 struct DetailView: View {
     @EnvironmentObject private var store: AppStore
@@ -26,7 +29,7 @@ struct DetailView: View {
                     .entrance(3)
                 footerInfo
                     .entrance(4)
-                if metrics.isEmpty && stateModules().isEmpty && otherStateRows().isEmpty {
+                if metrics.isEmpty && stateModules().isEmpty && extraModules().isEmpty {
                     Text("暂无状态数据，下拉刷新试试")
                         .font(.system(size: 14))
                         .foregroundStyle(Color.dimText)
@@ -194,14 +197,12 @@ struct DetailView: View {
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
     }
 
-    // MARK: 车身状态（v89：六模块网格，一行三个；引擎盖/发动机/空调为补充行）
+    // MARK: 车身状态（v89：六模块网格一行三个；v90：九格等高 + 第三行并入）
 
-    private struct Row: Identifiable {
-        let id = UUID()
-        let label: String
-        let value: String
-        var color: Color = .titanium
-    }
+    /// 模块格定高（v90 Lu 定：九格同宽同高）：按最高格的内容预算——
+    /// 上下 padding 20 + 标签 1 行 14 + 主值至多 2 行 35 + 副文案至多
+    /// 3 行 34 + 两处行距 8 ≈ 111，取 112；内容少的格留白、顶对齐
+    private static let stateModuleHeight: CGFloat = 112
 
     /// 六模块之一：主值 + 可选副文案（细项归组）+ 是否需要醒目色
     private struct Module: Identifiable {
@@ -220,27 +221,26 @@ struct DetailView: View {
     private func stateModules() -> [Module] {
         var out: [Module] = []
         let posNames = ["左前", "右前", "左后", "右后"]
-        // 车门：四门汇总
+        // 车门：四门汇总（v90 主值口径：全关 =「全部关闭」；有没关的直接
+        // 点名「<方位>未关闭」，多个并列如「左前、右后未关闭」）
         let doors = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"].map { store.condStr($0) }
         if doors.contains(where: { $0 != "-" }) {
             let openIdx = doors.indices.filter { doors[$0] == "1" }
             let sub = zip(posNames, doors).map { "\($0) \(store.doorText($1))" }.joined(separator: " · ")
             out.append(Module(id: "doors", label: "车门",
-                              value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] }.joined(separator: "、") + "开",
+                              value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] }.joined(separator: "、") + "未关闭",
                               sub: sub, alert: !openIdx.isEmpty))
         }
-        // 车窗：四窗汇总
+        // 车窗：四窗汇总（v90 主值口径同车门：非「关闭」态——打开 / 通风 /
+        // 动作中——都算没关好，点名「<方位>窗未关闭」；无数据的窗不点名）
         let wins = ["frontLeftWindowState", "frontRightWindowState", "backLeftWindowState", "backRightWindowState"].map { store.condStr($0) }
         if wins.contains(where: { $0 != "-" }) {
             let texts = wins.map { windowStateText($0) }
-            let value: String
-            var alert = false
-            if texts.contains("打开") { value = "有车窗打开"; alert = true }
-            else if texts.contains("打开中") || texts.contains("关闭中") { value = "正在动作" }
-            else if texts.contains("通风") { value = "通风" }
-            else { value = "全部关闭" }
+            let openIdx = texts.indices.filter { texts[$0] != "关闭" && texts[$0] != "-" }
             let sub = zip(posNames, texts).map { "\($0) \($1)" }.joined(separator: " · ")
-            out.append(Module(id: "windows", label: "车窗", value: value, sub: sub, alert: alert))
+            out.append(Module(id: "windows", label: "车窗",
+                              value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] }.joined(separator: "、") + "窗未关闭",
+                              sub: sub, alert: !openIdx.isEmpty))
         }
         // 天窗
         let roof = sunroofText(store)
@@ -266,70 +266,59 @@ struct DetailView: View {
         return out
     }
 
-    /// 六项之外的既有状态（引擎盖 / 发动机 / 空调）：不丢数据，网格下保留补充行
-    private func otherStateRows() -> [Row] {
-        var out: [Row] = []
-        func add(_ label: String, _ value: String, _ color: Color = .titanium) {
-            if value != "-" { out.append(Row(label: label, value: value, color: color)) }
+    /// 网格第三行（v90 并入，与六模块同格同式）：引擎盖 / 发动机 / 空调，
+    /// 文案沿用既有口径（关闭 / 熄火 / 已关闭），非静止态走醒目色同六模块规矩
+    private func extraModules() -> [Module] {
+        var out: [Module] = []
+        let hood = store.doorText(store.condStr("hood"))
+        if hood != "-" {
+            out.append(Module(id: "hood", label: "引擎盖", value: hood, alert: hood != "关闭"))
         }
-        add("引擎盖", store.doorText(store.condStr("hood")))
         let eng = store.condStr("engineState")
         if eng != "-" {
-            add("发动机", eng == "0" ? "熄火" : "运行中", eng == "0" ? .titanium : .mint)
+            out.append(Module(id: "engine", label: "发动机",
+                              value: eng == "0" ? "熄火" : "运行中", alert: eng != "0"))
         }
         let air = airConditionText(store)
         if air != "-" {
-            add("空调", air)
+            out.append(Module(id: "air", label: "空调", value: air, alert: air != "已关闭"))
         }
         return out
     }
 
     @ViewBuilder
     private var stateCard: some View {
-        let modules = stateModules()
-        let others = otherStateRows()
-        if !modules.isEmpty || !others.isEmpty {
+        // v90：六模块 + 第三行三格（引擎盖 / 发动机 / 空调）同一个网格，
+        // 每格定高 stateModuleHeight 等高、顶对齐，内容少的格留白不漂移
+        let modules = stateModules() + extraModules()
+        if !modules.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text("车身状态")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.dimText)
                     .tracking(1.2)
-                if !modules.isEmpty {
-                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
-                        ForEach(modules) { m in
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(m.label)
-                                    .font(.system(size: 11))
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                    ForEach(modules) { m in
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(m.label)
+                                .font(.system(size: 11))
+                                .foregroundStyle(Color.dimText)
+                            Text(m.value)
+                                .font(.system(size: 14, weight: .semibold))
+                                .foregroundStyle(m.alert ? Color.amberSoft : Color.softWhite)
+                                .lineLimit(2)
+                            if let sub = m.sub {
+                                Text(sub)
+                                    .font(.system(size: 9))
                                     .foregroundStyle(Color.dimText)
-                                Text(m.value)
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundStyle(m.alert ? Color.amberSoft : Color.softWhite)
-                                    .lineLimit(2)
-                                if let sub = m.sub {
-                                    Text(sub)
-                                        .font(.system(size: 9))
-                                        .foregroundStyle(Color.dimText)
-                                        .lineLimit(3)
-                                }
-                            }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 10)
-                            .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
-                        }
-                    }
-                }
-                if !others.isEmpty {
-                    VStack(spacing: 0) {
-                        ForEach(Array(others.enumerated()), id: \.element.id) { idx, row in
-                            StatusRow(label: row.label, value: row.value, valueColor: row.color)
-                            if idx < others.count - 1 {
-                                Divider().overlay(Color.hairline)
+                                    .lineLimit(3)
                             }
                         }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 10)
+                        .frame(maxWidth: .infinity, height: Self.stateModuleHeight, alignment: .topLeading)
+                        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
                     }
-                    .padding(.horizontal, 14)
-                    .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
                 }
             }
             .padding(.bottom, 16)
