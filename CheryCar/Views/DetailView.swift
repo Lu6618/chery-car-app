@@ -13,6 +13,8 @@ import SwiftUI
 /// 不再用整宽补充行；车门 / 车窗主值改点名口径（「<方位>未关闭」）。
 /// 页底新增「今日油价」：汽油价格网手机版省份页（拼音 slug 拼 URL），
 /// 默认江苏、选省持久化，拉不到用同省缓存并标日期。
+/// v91：九格压小（定高 112 → 84）——车门 / 车窗逐项副文案去掉，
+/// 内容统一为「标签 + 主值」两层（主值点名口径不变）。
 /// 字段全部来自 A 线 getVehicleConditionData；缺失字段不展示（不虚构）。
 struct DetailView: View {
     @EnvironmentObject private var store: AppStore
@@ -203,22 +205,23 @@ struct DetailView: View {
 
     // MARK: 车身状态（v89：六模块网格一行三个；v90：九格等高 + 第三行并入）
 
-    /// 模块格定高（v90 Lu 定：九格同宽同高）：按最高格的内容预算——
-    /// 上下 padding 20 + 标签 1 行 14 + 主值至多 2 行 35 + 副文案至多
-    /// 3 行 34 + 两处行距 8 ≈ 111，取 112；内容少的格留白、顶对齐
-    private static let stateModuleHeight: CGFloat = 112
+    /// 模块格定高（v90 Lu 定：九格同宽同高；v91 Lu 嫌 112 太大再压）：
+    /// 内容统一为「标签 + 主值」两层（v91 起去掉逐项副文案），按最长
+    /// 主值核算——上下 padding 20 + 标签 1 行 13 + 行距 4 + 主值至多
+    /// 2 行 34 ≈ 71 内容高，取 84 留约 13 余量防截断、不再大片留白；
+    /// 内容少的格留白、顶对齐
+    private static let stateModuleHeight: CGFloat = 84
 
-    /// 六模块之一：主值 + 可选副文案（细项归组）+ 是否需要醒目色
+    /// 六模块之一：标签 + 主值（v91 起统一两层）+ 是否需要醒目色
     private struct Module: Identifiable {
         let id: String
         let label: String
         let value: String
-        var sub: String? = nil
         var alert: Bool = false
     }
 
     /// 六模块归组（Lu v89 定：车门 / 车窗 / 天窗 / 后备箱 / 车锁 / 车灯）：
-    /// 车门 = 四门汇总（细项进副文案）、车窗 = 四窗汇总（细项进副文案）、
+    /// 车门 = 四门汇总（主值点名未关闭的门）、车窗 = 四窗汇总（主值点名）、
     /// 天窗 = sunroofText、后备箱 = trunkDoor、车锁 = doorLock、
     /// 车灯 = 无独立上报字段，沿全 App 既有口径由 doorLock 推导
     ///（未锁 = 点亮，与首页模型车灯联动同源）。任一模块无数据则不展示。
@@ -230,10 +233,10 @@ struct DetailView: View {
         let doors = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"].map { store.condStr($0) }
         if doors.contains(where: { $0 != "-" }) {
             let openIdx = doors.indices.filter { doors[$0] == "1" }
-            let sub = zip(posNames, doors).map { "\($0) \(store.doorText($1))" }.joined(separator: " · ")
+            // v91：逐项副文案去掉——主值已点名未关闭的门，副文案冗余
             out.append(Module(id: "doors", label: "车门",
                               value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] }.joined(separator: "、") + "未关闭",
-                              sub: sub, alert: !openIdx.isEmpty))
+                              alert: !openIdx.isEmpty))
         }
         // 车窗：四窗汇总（v90 主值口径同车门：非「关闭」态——打开 / 通风 /
         // 动作中——都算没关好，点名「<方位>窗未关闭」；无数据的窗不点名）
@@ -241,10 +244,10 @@ struct DetailView: View {
         if wins.contains(where: { $0 != "-" }) {
             let texts = wins.map { windowStateText($0) }
             let openIdx = texts.indices.filter { texts[$0] != "关闭" && texts[$0] != "-" }
-            let sub = zip(posNames, texts).map { "\($0) \($1)" }.joined(separator: " · ")
+            // v91：逐项副文案去掉，同车门口径
             out.append(Module(id: "windows", label: "车窗",
                               value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] }.joined(separator: "、") + "窗未关闭",
-                              sub: sub, alert: !openIdx.isEmpty))
+                              alert: !openIdx.isEmpty))
         }
         // 天窗
         let roof = sunroofText(store)
@@ -311,12 +314,6 @@ struct DetailView: View {
                                 .font(.system(size: 14, weight: .semibold))
                                 .foregroundStyle(m.alert ? Color.amberSoft : Color.softWhite)
                                 .lineLimit(2)
-                            if let sub = m.sub {
-                                Text(sub)
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(Color.dimText)
-                                    .lineLimit(3)
-                            }
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 10)
