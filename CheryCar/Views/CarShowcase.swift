@@ -1276,7 +1276,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 一面后视镜的动画骨架：内侧下缘子 pivot + 折叠目标 yaw（符号见 makeMirrorRig）
         private struct MirrorRig {
             let pivot: SCNNode
-            let foldedAngle: Float        // 左 +100° / 右 −100°（v76 校准，见 makeMirrorRig）
+            let foldedAngle: Float        // 左 +130° / 右 −130°（v77 校准，见 makeMirrorRig）
         }
 
         private var doorRigs: [DoorRig?] = []   // 顺序：左前 / 右前 / 左后 / 右后
@@ -1400,15 +1400,18 @@ private struct SceneCarView: UIViewRepresentable {
                 sunroofSlide = (bb.max.z - bb.min.z) * 0.82
             }
 
-            // —— 5b. 后备箱 pivot（v72 修正组员与铰链）——
+            // —— 5b. 后备箱 pivot（v72 修正组员与铰链；v77 修正收集谓词）——
             // 只收 trunk_ 前缀的盖组（盖面 cheqi×2、内衬 neishi、后牌照板 map_c_chepai、
             // 标志 metal_logo、plastic、撑杆 shengjianggan、logo_red）。
-            // houbeixiang_* 两个节点（map_c 是箱体/围板网格：z 跨 −2.26..−1.05、y 到 1.20；
-            // plastic 是箱内小件）是固定箱体，绝不进旋转组——v71 把它混进来又按含它的
-            // 并集 bbox 求铰链（maxZ 被拉到 −1.05），铰链跑到盖子前方约 0.8 单位，
-            // 开盖时整组被甩上天（Lu 截图实证）。
+            // houbeixiang_* 是固定箱体（底座），绝不进旋转组。v77 真因（离线按
+            // topmostNodes 全深度游走模拟实锤）：旧谓词用 contains("trunk_")，
+            // 箱体网格的包装节点名 houbeixiang_map_c_trunk_map_0 因材质名 trunk_map
+            // 含 "trunk_" 被误收进 pivot——开盖时整个箱体被连底座一起带起来
+            //（Lu v75 截图：盖下挂着的大黑盘就是它）。v72 注释口径写的是「只收
+            // 前缀」但代码是 contains，口径与代码不符才漏了三版。改 hasPrefix
+            //（8 件盖组 Xform 均以 trunk_ 开头）+ houbeixiang 显式排除双保险。
             let trunkNodes = topmostNodes(carRoot) { name in
-                name.contains("trunk_")
+                name.hasPrefix("trunk_") && !name.contains("houbeixiang")
             }
             if !trunkNodes.isEmpty {
                 // 铰链只按盖面两件（trunk_cheqi*）的并集 bbox 求：实测盖面
@@ -1549,7 +1552,8 @@ private struct SceneCarView: UIViewRepresentable {
         ///（标准帧），镜 pivot 在门内相对关系不变、帧随之归正，符号恢复标准帧
         /// 验算：铰链在内侧、镜体在铰链外侧（左侧 +X 方向），左镜正角绕 Y 使
         /// 外侧点 z 变负 = 向车尾收拢贴门；右镜镜像负角。v75 实机方向已对但
-        /// 75° 收不完全，v76 角度加大到 100°（符号不变、只加量）。
+        /// 75° 收不完全，v76 加到 100°；Lu 的 v76 录屏逐帧实测 100° 仍差约 30°
+        /// 才贴平（俯视镜体轴线还外张约 30–35°），v77 加到 130°（符号、铰链不变）。
         private func makeMirrorRig(_ carRoot: SCNNode, prefix: String) -> MirrorRig? {
             let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c"]
             // 组合谓词一把收：topmost 语义保证收到的节点互不为祖先/后代
@@ -1568,7 +1572,7 @@ private struct SceneCarView: UIViewRepresentable {
                                    bb.max.z - 0.05)
             let pivot = makePivot(parent: parent, at: hinge, nodes: nodes)
             return MirrorRig(pivot: pivot,
-                             foldedAngle: (left ? Float(100) : Float(-100)) * .pi / 180)
+                             foldedAngle: (left ? Float(130) : Float(-130)) * .pi / 180)
         }
 
         /// 演示氛围灯覆盖（v72）：由 setDemoState 从演示快照的 ambientOn 同步；
@@ -1577,11 +1581,12 @@ private struct SceneCarView: UIViewRepresentable {
 
         /// 演示覆盖转发入口（照 setModelScale 的模式）：值变了才重算有效状态。
         /// 氛围灯不在 applyEffectiveState 的管辖内（不是车辆状态）：它的覆盖值单独
-        /// 同步到 demoAmbientOn，变化时用最近一次的 paint/appearance（appliedPaint /
-        /// appliedAppearance 即重刷缓存，makeUIView 与 reapplyAppearance 都会更新）
-        /// 触发一次外观重建（rebuild 收尾会刷光带），并直接再刷一次光带材质——
-        /// 重建被跳过（缓存未就绪）时光带也立刻跟上新判定（v73：发光落在光带上，
-        /// 不再写 Interior_Map_1）。
+        /// 同步到 demoAmbientOn。v77 隔离：氛围灯变化只刷光带（updateAmbientStrips），
+        /// 不许再触发外观重建——v72 遗留的「氛围灯变化 → rebuildAppearance 全量
+        /// 重建」在 v73 光带独立成专用材质后已无必要，却让每次切氛围灯都把全车
+        /// 材质整体替换一遍，车灯 emission 只靠重建收尾的 applyLampState 补写、
+        /// 任一时序脱节灯就被冲掉（Lu 实测「氛围灯和车灯好像有冲突」）。设置页改
+        /// 氛围灯颜色仍走 reapplyAppearance 重建（其收尾本就补刷光带与车灯），不变。
         func setDemoState(_ s: CarModelState?) {
             let newAmbient = s?.ambientOn
             let ambientChanged = newAmbient != demoAmbientOn
@@ -1591,10 +1596,6 @@ private struct SceneCarView: UIViewRepresentable {
                 applyEffectiveState()
             }
             if ambientChanged {
-                if let pivot = carPivot,
-                   let paint = appliedPaint, let appearance = appliedAppearance {
-                    paintMaterials = rebuildAppearance(pivot, paint: paint, appearance: appearance)
-                }
                 updateAmbientStrips()
             }
         }
