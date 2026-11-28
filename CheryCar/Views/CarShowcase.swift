@@ -731,12 +731,13 @@ private struct SceneCarView: UIViewRepresentable {
             let renderer = SCNRenderer(device: nil, options: nil)
             renderer.scene = scene
             renderer.pointOfView = cam
-            let img = renderer.snapshot(at: 0, with: CGSize(width: 960, height: 600),
+            let img = renderer.snapshot(atTime: 0, with: CGSize(width: 960, height: 600),
                                         antialiasingMode: .multisampling4X)
             guard let data = img.pngData(),
                   let dir = FileManager.default.containerURL(
                     forSecurityApplicationGroupIdentifier: WidgetBridge.groupID) else { return }
-            try? data.write(to: dir.appendingPathComponent("widget-car.png"), options: .atomic)
+            try? data.write(to: dir.appendingPathComponent("widget-car.png"),
+                            options: Data.WritingOptions.atomic)
             WidgetCenter.shared.reloadAllTimelines()
         }
 
