@@ -855,15 +855,17 @@ private struct SceneCarView: UIViewRepresentable {
         /// v72 起外观系统整体换成重建式：每次都从未被改过的原始副本出发，不留累积状态。
         private var pristineMats: [ObjectIdentifier: [SCNMaterial]] = [:]
 
-        /// 当前车灯 emission 强度（v75 起由 applyLampState 统一维护并同步：
-        /// 开 2.5 / 关 0）。rebuild 循环内先行写入新材质时取它，收尾的
-        /// applyLampState 再按 currentLightsOn 校准到权威值。
-        var currentLightIntensity: CGFloat = 0
-
-        /// 当前车灯开关（v75）：applyEffectiveState 的灯光分支按有效状态维护。
-        /// 车灯生效不再依赖 rebuild 时缓存的材质引用——applyLampState 每次都按
-        /// token 现场重新收集在场材质、按本开关写 emission 分色 + 强度。
+        /// 当前车灯开关（v78）：applyEffectiveState 的灯光分支按有效状态维护，
+        /// 是灯光的唯一权威状态。applyLampState 只把它写进自建灯材质（lampMats）
+        /// 的 emission，不再经任何 USD 派生材质或重建路径（见 setupLampMaterials）。
         var currentLightsOn: Bool = false
+
+        /// 自建灯材质（v78）：setupLampMaterials 为每个灯几何新建的代码材质
+        /// （与氛围灯光带的专用材质同构——光带在实机能亮，USD 派生材质副本上
+        /// 写 emission 三轮无效，故灯组整体换成这套）。isHead 决定 emission 分色
+        /// （大灯白 / 尾灯红，Lu 定）。rebuildAppearance 按 token 跳过灯几何、
+        /// 永不碰这批材质；状态写入只剩 applyLampState 一条路。
+        private var lampMats: [(mat: SCNMaterial, isHead: Bool)] = []
 
         /// 灯组节点名 token（usd-core 逐 prim 核过）：大灯两件 / 尾灯四件
         private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"]
@@ -899,17 +901,15 @@ private struct SceneCarView: UIViewRepresentable {
         /// 每个 geometry 以 pristine 副本为底逐个再 copy 出新材质、按 applyAppearance 的
         /// 同一套分支规则写外观参数，最后 geo.materials 整体替换成新数组。
         /// 遍历走 geometryNodes（递归整棵 pivot），门/天窗 pivot 内的节点天然覆盖。
-        /// 灯组在替换后按节点名 token 写入分色 emission（大灯纯白 / 尾灯红，Lu 定），
-        /// 强度先取 currentLightIntensity，收尾再由 applyLampState 按 currentLightsOn
-        /// 现场收集校准（v75 自洽结构：重建换掉材质后立刻按当前状态补写，杜绝冲灯与
-        /// 引用脱节）；headlightMats/taillightMats 随之指向新材质（仅作记录，生效不靠它）。
+        /// v78：灯几何（大灯/尾灯 token）与 chepai、光带同等对待——直接跳过，
+        /// 它们的材质是 setupLampMaterials 装的代码自建材质，重建永不碰；
+        /// 此前「替换后写分色 emission + 收尾 applyLampState 现场收集补写」的
+        /// v75 结构整段删除（实机三轮开灯无反应，不留两套）。
         /// 返回收集到的车漆材质（同步 paintMaterials）。
         @discardableResult
         func rebuildAppearance(_ root: SCNNode, paint: UIColor,
                                appearance: ModelAppearance) -> [SCNMaterial] {
             var paintMats: [SCNMaterial] = []
-            var heads: [SCNMaterial] = []
-            var tails: [SCNMaterial] = []
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
@@ -919,6 +919,11 @@ private struct SceneCarView: UIViewRepresentable {
                 //（光带建于 setupModelState，晚于 capturePristine，本就没有 pristine
                 // 副本会被上面的 guard 挡下；这里按名显式跳过做双保险）
                 if nodeName.hasPrefix("ambientstrip") { continue }
+                // 车灯（v78）：灯几何挂的是自建材质（setupLampMaterials），与光带
+                // 同等对待——按 token 跳过，重建永不碰（关灯外观由自建材质的
+                // pristine 搬运保证，发光只归 applyLampState）
+                if Self.headlightTokens.contains(where: { nodeName.contains($0) }) ||
+                    Self.taillightTokens.contains(where: { nodeName.contains($0) }) { continue }
                 let fresh = pristine.map { src -> SCNMaterial in
                     let m = src.copy() as! SCNMaterial
                     if SceneCarView.applyAppearance(to: m, nodeName: nodeName,
@@ -928,67 +933,77 @@ private struct SceneCarView: UIViewRepresentable {
                     return m
                 }
                 geo.materials = fresh
-                // 车灯分色（Lu 定：大灯白色、尾灯红色）：emission 写在新材质上，
-                // 强度 = 当前灯光状态，重建不冲灯
-                if Self.headlightTokens.contains(where: { nodeName.contains($0) }) {
-                    for m in fresh {
-                        m.emission.contents = UIColor.white
-                        m.emission.intensity = currentLightIntensity
-                    }
-                    heads.append(contentsOf: fresh)
-                } else if Self.taillightTokens.contains(where: { nodeName.contains($0) }) {
-                    for m in fresh {
-                        m.emission.contents = UIColor(red: 1.0, green: 0.06, blue: 0.04, alpha: 1)
-                        m.emission.intensity = currentLightIntensity
-                    }
-                    tails.append(contentsOf: fresh)
-                }
             }
-            headlightMats = heads
-            taillightMats = tails
-            // 车灯收尾（v75）：材质刚被整体替换，立刻按当前开关现场收集补写
-            applyLampState(from: root)
             // 氛围灯光带跟随最新外观/覆盖状态收尾（光带未建时内部 no-op）
             updateAmbientStrips()
             return paintMats
         }
 
-        /// 车灯生效（v75 自洽结构）：每次调用都从 root 子树按 token 现场重新收集
-        /// 大灯/尾灯材质，直接写 emission 分色（大灯纯白 / 尾灯红）+ 当前强度
-        ///（currentLightsOn ? 2.5 : 0；2.5 保证亮场景下也看得见，v74 的 1.6 偏弱）。
-        /// 为什么不用缓存：v74 及以前靠 rebuild 时收集的 headlightMats/taillightMats
-        /// 引用、由状态分支改 intensity——rebuild 整体替换材质对象，只要任一路径让
-        /// 引用与在场材质脱节，开关就写进已下场的旧材质（Lu 实测 v74 演示开灯无
-        /// 反应；全链静态审计未 convict 到单一断点，故改结构绕开：状态只存
-        /// currentLightsOn 一个权威值，生效永远现场收集）。headlightMats/
-        /// taillightMats 顺手同步为本次收集结果，仅作记录。
-        /// 调用点：applyEffectiveState 灯光分支（事务内，保留 0.4 秒淡变）、
-        /// rebuildAppearance 收尾（重建后立刻补写）。
-        func applyLampState(from root: SCNNode? = nil) {
-            guard let root = root ?? carPivot else { return }
-            let intensity: CGFloat = currentLightsOn ? 2.5 : 0
-            currentLightIntensity = intensity
-            var heads: [SCNMaterial] = []
-            var tails: [SCNMaterial] = []
+        /// 灯材质安装（v78）：setupModelState 开头调一次（capturePristine 之后）。
+        /// 为每个灯几何（token 沿用现表；含 v78 新拆的 trunk_weideng_* 中间段，
+        /// 名字带 weideng token 天然命中）新建一个代码 SCNMaterial——与氛围灯
+        /// 光带的专用材质同构（光带是代码新建材质 + 代码新建几何，实机能亮；
+        /// 灯组此前一直在 USD 派生材质的副本上写 emission，v72 重建写、v75
+        /// 现场收集、v77 隔离三轮实机都不亮，问题集中在那类材质的 emission
+        /// 通道/引用环节，本版整类绕开）。
+        /// 外观搬运：diffuse.contents 直接引用 pristine 材质的 diffuse.contents
+        ///（贴图或颜色照搬），diffuse 强度 / multiply / transparent /
+        /// transparency / transparencyMode / metalness / roughness / normal /
+        /// ambient / specular / shininess / fresnelExponent / 双面等外观参数
+        /// 照 pristine 抄——关灯时外观与此前一致；paint 等分支对灯几何的
+        /// 原有处理自此让位给本机制（rebuildAppearance 按 token 跳过灯几何）。
+        /// 装好后由 lampMats 持有引用，applyLampState 是唯一的 emission 写入方。
+        func setupLampMaterials(_ root: SCNNode) {
+            var lamps: [(mat: SCNMaterial, isHead: Bool)] = []
             for node in geometryNodes(root) {
-                guard let geo = node.geometry else { continue }
+                guard let geo = node.geometry,
+                      let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
                 let nodeName = (node.name ?? "").lowercased()
-                if Self.headlightTokens.contains(where: { nodeName.contains($0) }) {
-                    for m in geo.materials {
-                        m.emission.contents = UIColor.white
-                        m.emission.intensity = intensity
-                    }
-                    heads.append(contentsOf: geo.materials)
-                } else if Self.taillightTokens.contains(where: { nodeName.contains($0) }) {
-                    for m in geo.materials {
-                        m.emission.contents = UIColor(red: 1.0, green: 0.06, blue: 0.04, alpha: 1)
-                        m.emission.intensity = intensity
-                    }
-                    tails.append(contentsOf: geo.materials)
+                let isHead = Self.headlightTokens.contains(where: { nodeName.contains($0) })
+                let isTail = Self.taillightTokens.contains(where: { nodeName.contains($0) })
+                guard isHead || isTail else { continue }
+                var fresh: [SCNMaterial] = []
+                for src in pristine {
+                    let m = SCNMaterial()
+                    m.lightingModel = .physicallyBased
+                    m.diffuse.contents = src.diffuse.contents
+                    m.diffuse.intensity = src.diffuse.intensity
+                    m.multiply.contents = src.multiply.contents
+                    m.transparent.contents = src.transparent.contents
+                    m.transparency = src.transparency
+                    m.transparencyMode = src.transparencyMode
+                    m.metalness.contents = src.metalness.contents
+                    m.roughness.contents = src.roughness.contents
+                    m.normal.contents = src.normal.contents
+                    m.ambient.contents = src.ambient.contents
+                    m.specular.contents = src.specular.contents
+                    m.shininess = src.shininess
+                    m.fresnelExponent = src.fresnelExponent
+                    m.isDoubleSided = src.isDoubleSided
+                    fresh.append(m)
+                    lamps.append((mat: m, isHead: isHead))
                 }
+                geo.materials = fresh
             }
-            headlightMats = heads
-            taillightMats = tails
+            lampMats = lamps
+            applyLampState()
+        }
+
+        /// 车灯生效（v78）：只遍历 Coordinator 持有的自建材质（lampMats）写
+        /// emission 分色（大灯纯白 / 尾灯红，Lu 定）+ 强度
+        ///（currentLightsOn ? 2.5 : 0）。旧的「按 token 现场收集 USD 派生
+        /// 材质」实现已删除，不留两套。
+        /// 调用点：applyEffectiveState 灯光分支（事务内，保留 0.4 秒淡变）、
+        /// setDemoState 收尾（无条件重申一次，堵状态路径的漏）、
+        /// setupLampMaterials 装好后（初始化）。
+        func applyLampState() {
+            let intensity: CGFloat = currentLightsOn ? 2.5 : 0
+            for lamp in lampMats {
+                lamp.mat.emission.contents = lamp.isHead
+                    ? UIColor.white
+                    : UIColor(red: 1.0, green: 0.06, blue: 0.04, alpha: 1)
+                lamp.mat.emission.intensity = intensity
+            }
         }
 
         /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建
@@ -1276,7 +1291,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 一面后视镜的动画骨架：内侧下缘子 pivot + 折叠目标 yaw（符号见 makeMirrorRig）
         private struct MirrorRig {
             let pivot: SCNNode
-            let foldedAngle: Float        // 左 +75° / 右 −75°（Lu 定版角度，见 makeMirrorRig）
+            let foldedAngle: Float        // 左 +65° / 右 −65°（v78 校准，见 makeMirrorRig）
         }
 
         private var doorRigs: [DoorRig?] = []   // 顺序：左前 / 右前 / 左后 / 右后
@@ -1285,8 +1300,7 @@ private struct SceneCarView: UIViewRepresentable {
         private var sunroofHome = SCNVector3(0, 0, 0)
         private var sunroofSlide: Float = 0
         private var trunkPivot: SCNNode?
-        private var headlightMats: [SCNMaterial] = []
-        private var taillightMats: [SCNMaterial] = []
+        // 车灯自建材质 lampMats 声明在外观区（currentLightsOn 旁，v78）
         /// 氛围灯光带（v73）：五条光带共用的一个专用材质（发光只动它，
         /// 与外观重建完全隔离——重建按节点名 ambientStrip 前缀跳过光带节点）
         private var ambientStripMats: [SCNMaterial] = []
@@ -1363,10 +1377,10 @@ private struct SceneCarView: UIViewRepresentable {
             return pivot
         }
 
-        /// 模型状态动画地基（模型加载完成后调一次）：纯骨架——车门 / 后视镜 /
-        /// 天窗 / 后备箱 pivot 化。材质不在这里碰：玻璃与车灯已并入 v72 的外观重建
-        ///（rebuildAppearance 在 makeUIView 里先于本函数执行；旧版在这里 clone 玻璃/
-        /// 车灯材质与重建双路打架，已整段删除）。只动展示层。
+        /// 模型状态动画地基（模型加载完成后调一次）：车门 / 后视镜 / 天窗 /
+        /// 后备箱 pivot 化。v78 起灯材质也在这里装（setupLampMaterials：代码
+        /// 自建材质，与外观重建彻底分家——rebuildAppearance 按 token 跳过
+        /// 灯几何）；玻璃仍归 rebuildAppearance 的玻璃分支。
         /// v75 坐标系重建：车门 / 天窗 / 后备箱的 rig pivot 一律改挂 carRoot、铰链
         /// 一律在 carRoot 空间求。此前 pivot 建在各零件原来的 FBX Xform 父节点下，
         /// 那些父级帧相对车身是转过的，pivot 的本地 X/Y 轴在车空间里是斜的——
@@ -1375,6 +1389,10 @@ private struct SceneCarView: UIViewRepresentable {
         /// v75 起全部角度常量按标准帧验算取值。后视镜 rig 仍挂门 pivot 内随门联动
         ///（门 pivot 帧已正，关闭时与车空间一致，镜内相对关系不变）。
         func setupModelState(_ carRoot: SCNNode) {
+            // —— 2b. 车灯自建材质（v78：装在 rig 之前；材质挂在 geometry 上，
+            // 与 pivot 化互不影响）——
+            setupLampMaterials(carRoot)
+
             // —— 3. 四门 pivot（铰链按门组 bbox 运行时求）——
             doorRigs = ["lf_door_", "rf_door_", "lr_door_", "rr_door_"].map { prefix in
                 makeDoorRig(carRoot, prefix: prefix)
@@ -1410,6 +1428,16 @@ private struct SceneCarView: UIViewRepresentable {
             //（Lu v75 截图：盖下挂着的大黑盘就是它）。v72 注释口径写的是「只收
             // 前缀」但代码是 contains，口径与代码不符才漏了三版。改 hasPrefix
             //（8 件盖组 Xform 均以 trunk_ 开头）+ houbeixiang 显式排除双保险。
+            // v78：贯穿尾灯中间段随盖走（Lu 实测 v77 尾灯留在原地）——中间段在
+            // 模型里本就是独立 prim（weideng_glass_1 / red_plastic_1 / map_c_1 /
+            // black_plastic_1，|x| ≤ 0.60，与盖宽 ±0.61 严丝合缝；两角 prim
+            // 全部 |x| ≥ 0.59 且无中心几何，天然留在车身），已离线整件改名为
+            // trunk_weideng_glass / trunk_weideng_red_plastic /
+            // trunk_weideng_map_c / trunk_weideng_black_plastic，前缀谓词天然
+            // 收齐（成员 8 → 12）；名字仍含 weideng_* token，车灯自建材质
+            //（setupLampMaterials）继续命中中间段。铰链仍只按 trunk_cheqi
+            // 两件求（下方 lidGeos 过滤不变，新件名不含 trunk_cheqi，不入
+            // 铰链计算）。
             let trunkNodes = topmostNodes(carRoot) { name in
                 name.hasPrefix("trunk_") && !name.contains("houbeixiang")
             }
@@ -1551,6 +1579,12 @@ private struct SceneCarView: UIViewRepresentable {
         /// `*_door_daochejing_bezel`（Plastic），名字带 daochejing 故被本 rig 的
         /// token 谓词天然收齐（分类模拟与原网格同分支：housing 走 paint、bezel
         /// 走 plastic，外观不变）。rig 成员自 v77 起每侧五件。
+        /// v78 再补第六件（Lu 实测 v77：折叠后镜座下方留一条黑线）：镜体头顶的
+        /// 分层壳中有一层贴图层（83 面/侧，y[1.058,1.071] 的薄壳，bbox
+        /// x[0.927,1.050] z[0.609,0.810]）合并在 `*_door_map_c` 里，与 housing
+        /// 的 CarPaint 层在同一叠层里交错——v77 拆 bezel/housing 时漏了它。
+        /// 已离线按连通域整簇拆出、成独立 prim `*_door_daochejing_strip`
+        ///（door_Map，分类与原网格同走内饰分支），rig 成员自 v78 起每侧六件。
         /// 铰链点取三件并集 bbox 的内侧下缘前点：x = 靠车身中线的一侧（左镜 min.x /
         /// 右镜 max.x）、y = min.y、z = maxZ − 0.05（v76 校准：折叠轴在镜座前缘根部；
         /// 此前 z 取前后中点，镜体绕自身中段画弧，实机只收到一半、贴不平）。
@@ -1559,10 +1593,11 @@ private struct SceneCarView: UIViewRepresentable {
         /// FBX 父级帧下，本地 Y 轴在车空间里是斜的。v75 门 pivot 已改挂 carRoot
         ///（标准帧），镜 pivot 在门内相对关系不变、帧随之归正，符号恢复标准帧
         /// 验算：铰链在内侧、镜体在铰链外侧（左侧 +X 方向），左镜正角绕 Y 使
-        /// 外侧点 z 变负 = 向车尾收拢贴门；右镜镜像负角。角度定版 = 75°（Lu
-        /// 2026-11-28 纠正）：v75 方向对后曾误判「角度不足」，v76 加到 100° 仍
-        /// 显不贴——真因是外壳没跟折（见上段），不是角度；v77 补齐外壳后退回
-        /// 75°，符号与铰链（v76 镜座前缘）都不变。
+        /// 外侧点 z 变负 = 向车尾收拢贴门；右镜镜像负角。角度沿革：v75 方向对后
+        /// 曾误判「角度不足」，v76 加到 100° 仍显不贴——真因是外壳没跟折（见
+        /// 上段），不是角度；v77 补齐外壳后退回 75°，Lu 实测仍偏大（原话
+        /// 「折叠角度大了」），**v78 回调到 65°**；符号与铰链（v76 镜座前缘）
+        /// 都不变。
         private func makeMirrorRig(_ carRoot: SCNNode, prefix: String) -> MirrorRig? {
             let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c"]
             // 组合谓词一把收：topmost 语义保证收到的节点互不为祖先/后代
@@ -1581,7 +1616,7 @@ private struct SceneCarView: UIViewRepresentable {
                                    bb.max.z - 0.05)
             let pivot = makePivot(parent: parent, at: hinge, nodes: nodes)
             return MirrorRig(pivot: pivot,
-                             foldedAngle: (left ? Float(75) : Float(-75)) * .pi / 180)
+                             foldedAngle: (left ? Float(65) : Float(-65)) * .pi / 180)
         }
 
         /// 演示氛围灯覆盖（v72）：由 setDemoState 从演示快照的 ambientOn 同步；
@@ -1595,7 +1630,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 重建」在 v73 光带独立成专用材质后已无必要，却让每次切氛围灯都把全车
         /// 材质整体替换一遍，车灯 emission 只靠重建收尾的 applyLampState 补写、
         /// 任一时序脱节灯就被冲掉（Lu 实测「氛围灯和车灯好像有冲突」）。设置页改
-        /// 氛围灯颜色仍走 reapplyAppearance 重建（其收尾本就补刷光带与车灯），不变。
+        /// 氛围灯颜色仍走 reapplyAppearance 重建（收尾补刷光带），不变；车灯自
+        /// v78 起与重建完全无关（自建材质），不在此列。
         func setDemoState(_ s: CarModelState?) {
             let newAmbient = s?.ambientOn
             let ambientChanged = newAmbient != demoAmbientOn
@@ -1607,6 +1643,9 @@ private struct SceneCarView: UIViewRepresentable {
             if ambientChanged {
                 updateAmbientStrips()
             }
+            // v78：任何演示开关变化都在收尾无条件重申一次灯状态——自建材质
+            // 引用直写，便宜且堵死状态路径的漏（旧的「rebuild 收尾补写」已删）
+            applyLampState()
         }
 
         /// 状态同步入口：CarShowcase 在 condition 变化时经 updateUIView 转发调用。
@@ -1630,8 +1669,8 @@ private struct SceneCarView: UIViewRepresentable {
             lastEffectiveState = s
 
             // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变。v75：有效状态存进
-            // currentLightsOn 后在事务内调 applyLampState 现场收集生效（强度 2.5）；
-            // 不再往 rebuild 缓存的材质引用里写 intensity（脱节时灯不亮，见彼处注释）
+            // currentLightsOn 后在事务内调 applyLampState——只写自建灯材质
+            //（lampMats）的 emission，强度 2.5（见 setupLampMaterials）
             if first || prev?.lightsOn != s.lightsOn {
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = first ? 0 : 0.4
