@@ -46,7 +46,9 @@ struct Entry: TimelineEntry {
 }
 
 struct Provider: TimelineProvider {
-    static let groupID = "group.com.lu6618.cherycar"
+    // 与主 App WidgetBridge 保持一致：用签名描述文件里实际授予的 App Group，
+    // 自定组名不在签名权限里，容器读不到（见 WidgetBridge 注释）
+    static let groupID = "group.8c6ed0795f944b89.5"
     static let snapshotKey = "snapshot.v1"
 
     static func load() -> Snapshot? {

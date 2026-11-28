@@ -7,7 +7,11 @@ import WidgetKit
 /// 小组件读不到快照时显示「打开 App 同步数据」。
 /// 快照字段契约与 CheryCarWidgets 里的 Snapshot 结构一一对应。
 enum WidgetBridge {
-    static let groupID = "group.com.lu6618.cherycar"
+    // 必须用签名描述文件里实际有的 App Group：zsign 签名会把权限整体换成描述文件的，
+    // 自定的 group.com.lu6618.cherycar 不在其中，容器被系统拒绝、快照永远写不进去
+    // （Lu v40 实测小组件空白）。group.8c6ed0795f944b89.5 是当前描述文件的组之一，
+    // 主 App 与小组件两个二进制都被授予了它。
+    static let groupID = "group.8c6ed0795f944b89.5"
     static let snapshotKey = "snapshot.v1"
 
     @MainActor
