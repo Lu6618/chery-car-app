@@ -96,6 +96,12 @@ struct WidgetView: View {
     @Environment(\.widgetFamily) private var family
     let entry: Entry
 
+    // 组件配色（白底，与主 App 渲的车图白底一致）：墨色主字 / 灰次字 / 绿（正常）/ 琥珀（注意）
+    private let ink = Color(red: 0.09, green: 0.09, blue: 0.10)
+    private let sub = Color(white: 0.36)
+    private let mint = Color(red: 0.12, green: 0.62, blue: 0.35)
+    private let amber = Color(red: 0.69, green: 0.49, blue: 0.18)
+
     var body: some View {
         Group {
             if let snap = entry.snap {
@@ -125,44 +131,92 @@ struct WidgetView: View {
         }
     }
 
+    /// 锁车状态徽章（v47 美化）：已锁=绿、未锁=琥珀，胶囊底 + 锁图标
+    private func lockPill(_ s: Snapshot) -> some View {
+        let locked = s.doorLock == "0"
+        let known = s.doorLock == "0" || s.doorLock == "1"
+        let tint = !known ? sub : (locked ? mint : amber)
+        return HStack(spacing: 3) {
+            Image(systemName: locked ? "lock.fill" : "lock.open.fill")
+                .font(.system(size: 8.5, weight: .semibold))
+            Text(s.statusText)
+                .font(.system(size: 10.5, weight: .semibold))
+        }
+        .foregroundStyle(tint)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3.5)
+        .background(Capsule().fill(tint.opacity(0.13)))
+    }
+
+    /// 油量条（v47）：低于 20% 变琥珀色；调用方给高度与宽度
+    private func fuelBar(_ s: Snapshot) -> some View {
+        let pct = Double(s.oilSurplus) ?? 0
+        return GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.black.opacity(0.08))
+                Capsule()
+                    .fill(pct < 20 ? amber : mint)
+                    .frame(width: g.size.width * CGFloat(min(max(pct, 0), 100)) / 100)
+            }
+        }
+    }
+
+    private func updatedText(_ s: Snapshot) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return "更新于 \(f.string(from: s.updatedAt))"
+    }
+
     private var emptyView: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("奇瑞车控")
                 .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
+                .foregroundStyle(ink)
             Text("打开 App 同步数据")
                 .font(.system(size: 12))
-                .foregroundStyle(Color(white: 0.32))
+                .foregroundStyle(sub)
             Spacer()
             Image(systemName: "car.fill")
                 .font(.system(size: 20, weight: .light))
-                .foregroundStyle(Color(white: 0.32))
+                .foregroundStyle(sub)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .widgetURL(URL(string: "cherycar://status"))
     }
 
-    // 小号：车名 + 状态 + 油量% + 4 图标（小尺寸仅支持整件跳转，图标为视觉呈现）
+    // 小号（v47 美化）：车名 + 锁车徽章 / 油量大字 + 油量条 + 续航 与车图并排 / 图标排
     private func smallView(_ s: Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text(carName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
-                .lineLimit(1)
-            Text(s.statusText)
-                .font(.system(size: 11))
-                .foregroundStyle(Color(white: 0.36))
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(s.oilSurplus)
-                    .font(.system(size: 22, weight: .light))
-                    .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
-                Text("% 油量")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color(white: 0.36))
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(spacing: 6) {
+                Text(carName)
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+                Spacer()
+                lockPill(s)
             }
-            carPic
-                .frame(height: 38)
+            HStack(alignment: .center, spacing: 6) {
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        Text(s.oilSurplus)
+                            .font(.system(size: 26, weight: .light))
+                            .foregroundStyle(ink)
+                        Text("% 油量")
+                            .font(.system(size: 10))
+                            .foregroundStyle(sub)
+                    }
+                    fuelBar(s)
+                        .frame(width: 60, height: 4)
+                    Text("续航 \(s.mileageSurplus) km")
+                        .font(.system(size: 10))
+                        .foregroundStyle(sub)
+                }
+                Spacer()
+                carPic
+                    .frame(height: 42)
+            }
             Spacer()
+            Divider().background(Color.black.opacity(0.06))
             HStack(spacing: 0) {
                 miniIcon("lock.open.fill")
                 miniIcon("lock.fill")
@@ -176,34 +230,41 @@ struct WidgetView: View {
 
     private func miniIcon(_ name: String) -> some View {
         Image(systemName: name)
-            .font(.system(size: 14, weight: .light))
-            .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
+            .font(.system(size: 15, weight: .light))
+            .foregroundStyle(ink)
             .frame(maxWidth: .infinity)
     }
 
-    // 中号：左车图 + 右状态，下排 4 个 Link 按钮
+    // 中号（v47 美化）：左车图 + 车名，右四行（油量续航 / 油量条 / 油耗 / 总里程·状态），下排 4 个 Link 按钮
+    // 油耗与总里程拆行，治旧版「总里程 2201…」被截断
     private func mediumView(_ s: Snapshot) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 9) {
             HStack(spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     carPic
-                        .frame(height: 56)
+                        .frame(height: 58)
                     Text(carName)
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
+                        .foregroundStyle(ink)
                         .lineLimit(1)
                 }
-                .frame(width: 128, alignment: .leading)
+                .frame(width: 132, alignment: .leading)
                 VStack(alignment: .leading, spacing: 5) {
                     Text(s.fuelRangeText)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
-                    Text("油耗 \(s.fuelText) · 总里程 \(s.odometer) km")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.36))
-                    Text(s.statusText)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color(white: 0.36))
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(ink)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    fuelBar(s)
+                        .frame(width: 118, height: 4)
+                    Text("油耗 \(s.fuelText)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(sub)
+                        .lineLimit(1)
+                    Text("总里程 \(s.odometer) km · \(s.statusText)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(sub)
+                        .lineLimit(1)
                 }
                 Spacer()
             }
@@ -217,32 +278,51 @@ struct WidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    // 大号：车图 + 完整状态行 + 5 按钮
+    // 大号（v47 美化）：车图 + 车名/车牌/锁车徽章；油量块（量条）；状态行带分隔线；更新时间；5 按钮
     private func largeView(_ s: Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 14) {
                 carPic
-                    .frame(height: 74)
-                VStack(alignment: .leading, spacing: 4) {
+                    .frame(height: 84)
+                VStack(alignment: .leading, spacing: 5) {
                     Text(carName)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(ink)
                         .lineLimit(1)
                     Text(s.plate)
                         .font(.system(size: 12))
-                        .foregroundStyle(Color(white: 0.36))
-                    Text(s.statusText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color(white: 0.36))
+                        .foregroundStyle(sub)
+                    lockPill(s)
                 }
                 Spacer()
             }
-            VStack(spacing: 7) {
-                row("油量 / 续航", s.fuelRangeText)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text("油量")
+                        .font(.system(size: 12))
+                        .foregroundStyle(sub)
+                    Spacer()
+                    Text("\(s.oilSurplus)% · 续航 \(s.mileageSurplus) km")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(ink)
+                }
+                fuelBar(s)
+                    .frame(height: 6)
+            }
+            VStack(spacing: 0) {
                 row("油耗", s.fuelText)
+                Divider().opacity(0.55)
                 row("总里程", "\(s.odometer) km")
+                Divider().opacity(0.55)
                 row("车门", s.doorText)
+                Divider().opacity(0.55)
                 row("车窗", s.windowText)
+            }
+            HStack {
+                Spacer()
+                Text(updatedText(s))
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color(white: 0.55))
             }
             Spacer()
             buttonRow([
@@ -259,13 +339,14 @@ struct WidgetView: View {
     private func row(_ label: String, _ value: String) -> some View {
         HStack {
             Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(Color(white: 0.36))
+                .font(.system(size: 12.5))
+                .foregroundStyle(sub)
             Spacer()
             Text(value)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(ink)
         }
+        .padding(.vertical, 7.5)
     }
 
     private func buttonRow(_ items: [(String, String, String)]) -> some View {
@@ -274,14 +355,14 @@ struct WidgetView: View {
                 Link(destination: URL(string: item.2)!) {
                     VStack(spacing: 3) {
                         Image(systemName: item.0)
-                            .font(.system(size: 15, weight: .light))
+                            .font(.system(size: 16, weight: .light))
                         Text(item.1)
                             .font(.system(size: 10))
                     }
-                    .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
+                    .foregroundStyle(ink)
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 7)
-                    .background(Color.black.opacity(0.08), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .padding(.vertical, 8)
+                    .background(Color.black.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                 }
             }
         }
