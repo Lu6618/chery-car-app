@@ -406,8 +406,9 @@ private struct SceneCarView: UIViewRepresentable {
         context.coordinator.baseEnvIntensity = Self.envIntensity(bg)
         // v84：场景背景与反射地面归 Coordinator.applyBackground 按背景
         // 模式统一管理（内部按 (mode, bg) 去重）——flat = 纯色背景 + 纯色
-        // 地面（v81 口径）；image = 场景转透明、地板暗色半透压在照片上，
-        // SwiftUI 侧的 AppBackground 全屏照片直接当展台
+        // 地面（v81 口径）；image = 场景转透明、地板整块隐藏（v87），
+        // SwiftUI 侧的 AppBackground 全屏照片直接当展台，落地靠车底
+        // contactShadow 柔影
         context.coordinator.applyBackground(mode: stageTheme, bg: bg, view: uiView)
         // 视角按板块宽高比校正：3/4 视图锁定水平视角 55°（全屏竖板块下车不被左右裁切、
         // 默认大小由相机距离决定），俯视保持 60°（大小与之前带状布局一致）
@@ -1088,16 +1089,62 @@ private struct SceneCarView: UIViewRepresentable {
         private var appliedBgMode: StageTheme?
         private var appliedBgColor: UIColor?
 
+        /// 车底接触阴影贴图：椭圆径向渐变（中心黑 alpha 0.35 → 边缘 0）。
+        /// 画布比例与阴影平面一致（2.1 : 4.7），上下文纵向拉伸后画圆渐变
+        /// 即得椭圆渐变（v86 删掉的 radialGlowImage 的暗色版，只服务于
+        /// contactShadow，不是已删除的 groundPool 光池）
+        private static func contactShadowImage() -> UIImage {
+            let size = CGSize(width: 256, height: 574)
+            return UIGraphicsImageRenderer(size: size).image { ctx in
+                let c = ctx.cgContext
+                c.translateBy(x: size.width / 2, y: size.height / 2)
+                c.scaleBy(x: 1, y: size.height / size.width)
+                let colors = [UIColor.black.withAlphaComponent(0.35).cgColor,
+                              UIColor.black.withAlphaComponent(0).cgColor] as CFArray
+                let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                      colors: colors, locations: [0, 1])!
+                c.drawRadialGradient(grad, startCenter: .zero, startRadius: 0,
+                                     endCenter: .zero, endRadius: size.width / 2,
+                                     options: [])
+            }
+        }
+
+        /// 车底接触阴影：车身足迹大小的柔和暗椭圆（长 4.7 × 宽 2.1，模型
+        /// 归一化长 4.4 的占地略放），贴地 y 0.005。.constant 材质 + 正常
+        /// alpha 混合（非加色）、不写深度。挂 scene.rootNode 不随车转
+        /// （椭圆近似，转不转看不出差别）；只在 image 模式显示——flat 模式
+        /// 藏起它、照旧用 SCNFloor 地板
+        private func makeContactShadow() -> SCNNode {
+            let m = SCNMaterial()
+            m.lightingModel = .constant
+            m.diffuse.contents = UIColor.black
+            m.transparent.contents = Self.contactShadowImage()
+            m.blendMode = .alpha
+            m.writesToDepthBuffer = false
+            m.isDoubleSided = true
+            let n = SCNNode(geometry: SCNPlane(width: 2.1, height: 4.7))
+            n.geometry?.materials = [m]
+            n.name = "contactShadow"
+            n.position = SCNVector3(0, 0.005, 0)
+            n.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+            n.renderingOrder = 9
+            return n
+        }
+
         /// 背景模式应用：按模式 + 当前纯色值切换场景背景与地面形态。
         /// - flat：v81 口径——scene.background = 所选背景色，SCNFloor 纯色
         ///   diffuse + reflectivity 0.45、不透明；lightingModel 恒
         ///   .constant（地板创建时即此值，v35 定版：地面不吃光照、恒定
         ///   色 = 背景色，不拉地平线色块）
-        /// - image：scene.background = nil（SCNView 本身 clear，SwiftUI 侧
-        ///   AppBackground 的全屏照片透过来直接当展台）；地板材质换
-        ///   .constant 无光泽口径（v86，见 switch 内注）。俯视同理
+        /// - image（v87 改）：scene.background = nil（SCNView 本身 clear，
+        ///   SwiftUI 侧 AppBackground 的全屏照片透过来直接当展台）；
+        ///   **SCNFloor 整块隐藏**——v86 的半透黑地板（transparency 0.3）
+        ///   无限延伸，从相机地平线往下把照片均匀压暗：画面约 27% 高度
+        ///   处一条横贯分界线、转动/俯视时阴影扩张满屏，它的平面反射
+        ///   还是车底那条斜向镜像亮带（Lu 圈图实证，同源一块地板）。
+        ///   地板退场后落地感改由 contactShadow 承担（见上）
         /// v86：车底白色光池已整组删除（Lu 截图：平色地板上糊成奶白椭圆
-        /// 垫）——两模式都不再有任何光池，地板只剩 SCNFloor 本体反射。
+        /// 垫）——两模式都不再有任何光池。
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
         /// 只遍历 carPivot，天然不碰
         func applyBackground(mode: StageTheme, bg: UIColor, view: SCNView) {
@@ -1109,28 +1156,32 @@ private struct SceneCarView: UIViewRepresentable {
             let floorNode = root.childNode(withName: "reflectFloor", recursively: false)
             let floor = floorNode?.geometry as? SCNFloor
             let floorMat = floorNode?.geometry?.firstMaterial
+            var shadowNode = root.childNode(withName: "contactShadow", recursively: false)
+            if shadowNode == nil {
+                let n = makeContactShadow()
+                root.addChildNode(n)
+                shadowNode = n
+            }
             switch mode {
             case .flat:
                 scene.background.contents = bg
+                floorNode?.isHidden = false
+                shadowNode?.isHidden = true
                 floorMat?.lightingModel = .constant
                 floorMat?.diffuse.contents = bg
                 floorMat?.transparency = 1
                 floor?.reflectivity = 0.45
             case .image:
                 scene.background.contents = nil
-                // v86 去灰雾：地板 lightingModel 换 .constant——不受场景
-                // 光、无镜面光泽。旧口径 physicallyBased 的近黑 diffuse 在
-                // 掠射角会被环境/主光打亮泛灰，照片像蒙了层雾（Lu 截图，
-                // 下半部湖面发灰发糊）。constant 纯黑 + transparency 0.3
-                // 只是一层均匀的轻压暗
-                // v87：reflectivity 归 0——半透地板的平面反射会把镜像车
-                // 拉成明亮斜带浮在照片上（与照片自身透视/倒影对不上），
-                // 相机一动就扫过屏幕、俯视时充满全屏（Lu 实测）。图片
-                // 模式彻底关反射，车靠这层静态压暗落地
+                floorNode?.isHidden = true
+                shadowNode?.isHidden = false
+                // 地板已隐藏、下列材质值不参与渲染，仅保持 v86 口径
+                // （.constant 纯黑 + transparency 0.3 + reflectivity 0.3），
+                // 日后若恢复地板显示即是 v86 基线
                 floorMat?.lightingModel = .constant
                 floorMat?.diffuse.contents = UIColor.black
                 floorMat?.transparency = 0.3
-                floor?.reflectivity = 0
+                floor?.reflectivity = 0.3
             }
         }
 
