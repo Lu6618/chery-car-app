@@ -15,5 +15,7 @@
 	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用于计算您与车辆之间的距离</string>
+	<key>NSBluetoothAlwaysUsageDescription</key>
+	<string>用于扫描并连接车辆的蓝牙钥匙模块</string>
 </dict>
 </plist>

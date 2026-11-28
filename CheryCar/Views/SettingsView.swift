@@ -28,8 +28,10 @@ struct SettingsView: View {
                     .entrance(2)
                 group("App 背景色") { bgCard }
                     .entrance(3)
-                group("账号") { profileCard }
+                group("蓝牙钥匙") { bleCard }
                     .entrance(4)
+                group("账号") { profileCard }
+                    .entrance(5)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
@@ -224,6 +226,35 @@ struct SettingsView: View {
         .onAppear {
             customColor = Color(uiColor: UIColor(hexString: bgCustomHex) ?? .white)
         }
+    }
+
+    // MARK: 蓝牙钥匙（探针入口：扫描车辆 BLE 模块，为蓝牙钥匙功能取证）
+
+    private var bleCard: some View {
+        Button { go(.ble) } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.softWhite.opacity(0.10))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "key.fill")
+                        .font(.system(size: 15, weight: .light))
+                        .foregroundStyle(Color.titanium)
+                }
+                Text("蓝牙钥匙探针")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Text("扫描车辆蓝牙")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.dimText)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
     }
 
     // MARK: 账号（「我的」入口：账号信息与退出登录在那页）
