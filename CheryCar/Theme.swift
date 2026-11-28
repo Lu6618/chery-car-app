@@ -270,9 +270,11 @@ struct Entrance: ViewModifier {
     func body(content: Content) -> some View {
         content
             .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 14)
+            .offset(y: shown ? 0 : 10)
             .onAppear {
-                withAnimation(.easeOut(duration: 0.5).delay(Double(index) * 0.06)) {
+                // v48 提速：入场动画从 0.5s/每级 0.06 延迟收紧到 0.32s/0.035——
+                // 旧参数下按钮在位移动画中跟手偏移，点不准也显得反应慢
+                withAnimation(.easeOut(duration: 0.32).delay(Double(index) * 0.035)) {
                     shown = true
                 }
             }
@@ -356,7 +358,29 @@ struct RollingNumber: View {
     }
 }
 
-/// 子页页眉：左返回 chevron + 居中标题（仿视频子页感）
+/// 液态玻璃圆形图标按钮（Lu v48）：iOS 26 原生 glassEffect 玻璃圆盘 + 44pt 命中区。
+/// 治图标键老点不准：旧齿轮只有 38pt、返回 chevron 贴在 40pt 框左缘，点空还会穿透到
+/// 下面的 3D 视图（误触俯视切换）；玻璃盘本身是明确的视觉靶心，外圈 44pt 全可点。
+struct GlassIconButton: View {
+    let systemName: String
+    var iconSize: CGFloat = 16
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: iconSize, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+                .frame(width: 40, height: 40)
+                .glassEffect(.regular.interactive(), in: .circle)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+}
+
+/// 子页页眉：左返回（液态玻璃圆钮，v48）+ 居中标题（仿视频子页感）
 struct SubPageHeader: View {
     let title: String
     let onBack: () -> Void
@@ -367,13 +391,7 @@ struct SubPageHeader: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
             HStack {
-                Button(action: onBack) {
-                    Image(systemName: "chevron.left")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Color.softWhite)
-                        .frame(width: 40, height: 40, alignment: .leading)
-                }
-                .buttonStyle(PressableButtonStyle())
+                GlassIconButton(systemName: "chevron.left", action: onBack)
                 Spacer()
             }
         }

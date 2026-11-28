@@ -79,13 +79,8 @@ struct HomeView: View {
             }
             .buttonStyle(PressableButtonStyle())
             Spacer()
-            Button { go(.settings) } label: {
-                Image(systemName: "gearshape")
-                    .font(.system(size: 16, weight: .medium))
-                    .foregroundStyle(Color.titanium)
-                    .frame(width: 38, height: 38)
-            }
-            .buttonStyle(PressableButtonStyle())
+            // 设置键：液态玻璃圆钮 + 44pt 命中区（v48，治点不准/点空穿透到 3D 视图）
+            GlassIconButton(systemName: "gearshape") { go(.settings) }
         }
     }
 

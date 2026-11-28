@@ -168,6 +168,8 @@ private struct SceneCarView: UIViewRepresentable {
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         view.rendersContinuously = true
+        // ProMotion 120Hz（v48 流畅度）：默认上限 60，旋转/拖动在 15 Pro Max 上发涩
+        view.preferredFramesPerSecond = 120
 
         let scene = SCNScene()
         // 场景背景跟随用户自选的 app 背景色，展示区与页面无缝一体

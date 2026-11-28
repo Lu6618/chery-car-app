@@ -38,7 +38,7 @@ struct MainShellView: View {
                 subpage("设置") { SettingsView(go: navigate) }
             }
         }
-        .animation(.easeInOut(duration: 0.25), value: page)
+        .animation(.easeInOut(duration: 0.2), value: page)
         .simultaneousGesture(backSwipe)
         .sheet(isPresented: $store.pinSheetPresented, onDismiss: { store.cancelPin() }) {
             PinSheet()
@@ -56,7 +56,7 @@ struct MainShellView: View {
     }
 
     private func navigate(_ p: ShellPage) {
-        withAnimation(.easeInOut(duration: 0.25)) { page = p }
+        withAnimation(.easeInOut(duration: 0.2)) { page = p }
     }
 
     /// 苹果原生式右滑返回（Lu v45 要求）：在任意子页从屏幕左缘起手、向右滑过一段就回首页。
