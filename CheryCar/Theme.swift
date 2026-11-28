@@ -568,10 +568,26 @@ struct AppBackground: View {
         // 边缘露馅，一体化优先
         if StageTheme(rawValue: stageTheme) == .image,
            let img = CustomBackground.currentImage() {
-            Image(uiImage: img)
-                .resizable()
-                .scaledToFill()
-                .ignoresSafeArea()
+            // v86 结构性修复（Lu 实测：图片模式接缝 + 标题顶进状态栏，
+            // 纯色模式正常）：旧写法 Image.resizable().scaledToFill() 不带
+            // frame——scaledToFill 的布局尺寸是把原图等比放大到「填满」
+            // 提议 rect 的尺寸，预设原图 1008×2240（UIImage scale 1，
+            // 点数 = 像素数）提议约 430×932 时布局尺寸约 430×955，比
+            // 屏幕还高。RootView 的 ZStack 按最大子视图定尺寸，整棵首页
+            // 被撑进过高 frame 里布局：标题被顶进状态栏与时间重叠、图片
+            // 的居中裁切基准也偏离屏幕（比例乱/接缝）。改 GeometryReader
+            // 按 proxy 尺寸（= 屏幕）给图片定死 frame + clipped：
+            // GeometryReader 只接受提议尺寸、从不反向撑大父级，图片恰好
+            // 画一次、frame 严格等于屏幕，与纯色分支的 Color 行为一致，
+            // 两模式下标题/状态卡/坞的位置逐像素相同
+            GeometryReader { proxy in
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: proxy.size.width, height: proxy.size.height)
+                    .clipped()
+            }
+            .ignoresSafeArea()
         } else {
             BgPalette.color(choice: bgChoice, customHex: bgCustomHex)
                 .ignoresSafeArea()

@@ -1087,57 +1087,19 @@ private struct SceneCarView: UIViewRepresentable {
         /// 已应用的背景模式与纯色值（updateUIView 高频调用，按值去重，变了才应用）
         private var appliedBgMode: StageTheme?
         private var appliedBgColor: UIColor?
-        /// 车底光池（两模式共用、只建一次）：径向渐变垫在车底保证落地感。
-        /// 与已删除的 v81 车灯地面光斑是两回事（那个只在开灯时亮、位置在
-        /// 车头前方），本池与背景模式无关、常驻
-        private var groundPoolNode: SCNNode?
-
-        /// 径向渐变贴图：中心 alpha = peak → 边缘 0（车底光池用）
-        private static func radialGlowImage(peak: CGFloat) -> UIImage {
-            let size = CGSize(width: 256, height: 256)
-            return UIGraphicsImageRenderer(size: size).image { ctx in
-                let colors = [UIColor(white: 1, alpha: peak).cgColor,
-                              UIColor(white: 1, alpha: 0).cgColor] as CFArray
-                let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
-                                      colors: colors, locations: [0, 1])!
-                let c = CGPoint(x: size.width / 2, y: size.height / 2)
-                ctx.cgContext.drawRadialGradient(grad, startCenter: c, startRadius: 0,
-                                                 endCenter: c, endRadius: size.width / 2,
-                                                 options: [])
-            }
-        }
-
-        /// 车底光池：椭圆径向渐变（中心 alpha 0.25 向外消），加色混合垫在
-        /// 车底——射灯打在车上的光感。挂 scene.rootNode（车在台上自转，
-        /// 台不跟着转），两模式共用
-        private func makeGroundPool() -> SCNNode {
-            let m = SCNMaterial()
-            m.lightingModel = .physicallyBased
-            m.diffuse.contents = UIColor.black
-            m.emission.contents = UIColor(red: 1, green: 0.98, blue: 0.94, alpha: 1)
-            m.emission.intensity = 1.0
-            m.transparent.contents = Self.radialGlowImage(peak: 0.25)
-            m.blendMode = .add
-            m.writesToDepthBuffer = false
-            m.isDoubleSided = true
-            let n = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.6))
-            n.geometry?.materials = [m]
-            n.name = "groundPool"
-            n.position = SCNVector3(0, 0.006, 0)
-            n.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-            n.renderingOrder = 9
-            return n
-        }
 
         /// 背景模式应用：按模式 + 当前纯色值切换场景背景与地面形态。
         /// - flat：v81 口径——scene.background = 所选背景色，SCNFloor 纯色
-        ///   diffuse + reflectivity 0.45、不透明
+        ///   diffuse + reflectivity 0.45、不透明；lightingModel 恒
+        ///   .constant（地板创建时即此值，v35 定版：地面不吃光照、恒定
+        ///   色 = 背景色，不拉地平线色块）
         /// - image：scene.background = nil（SCNView 本身 clear，SwiftUI 侧
-        ///   AppBackground 的全屏照片透过来直接当展台）；地板换暗色半透
-        ///   （近黑 diffuse、transparency 0.45、reflectivity 0.3）压在图上，
-        ///   托住车又不抢图。俯视同理（地板半透 + 光池不变）
-        /// 车底光池两模式共用、只建一次。舞台节点挂 scene.rootNode，
-        /// rebuildAppearance / capturePristine 只遍历 carPivot，天然不碰
+        ///   AppBackground 的全屏照片透过来直接当展台）；地板材质换
+        ///   .constant 无光泽口径（v86，见 switch 内注）。俯视同理
+        /// v86：车底白色光池已整组删除（Lu 截图：平色地板上糊成奶白椭圆
+        /// 垫）——两模式都不再有任何光池，地板只剩 SCNFloor 本体反射。
+        /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
+        /// 只遍历 carPivot，天然不碰
         func applyBackground(mode: StageTheme, bg: UIColor, view: SCNView) {
             guard mode != appliedBgMode || appliedBgColor?.isEqual(bg) != true,
                   let scene = view.scene else { return }
@@ -1147,21 +1109,24 @@ private struct SceneCarView: UIViewRepresentable {
             let floorNode = root.childNode(withName: "reflectFloor", recursively: false)
             let floor = floorNode?.geometry as? SCNFloor
             let floorMat = floorNode?.geometry?.firstMaterial
-            if groundPoolNode == nil {
-                let pool = makeGroundPool()
-                root.addChildNode(pool)
-                groundPoolNode = pool
-            }
             switch mode {
             case .flat:
                 scene.background.contents = bg
+                floorMat?.lightingModel = .constant
                 floorMat?.diffuse.contents = bg
                 floorMat?.transparency = 1
                 floor?.reflectivity = 0.45
             case .image:
                 scene.background.contents = nil
-                floorMat?.diffuse.contents = UIColor(white: 0.04, alpha: 1)
-                floorMat?.transparency = 0.45
+                // v86 去灰雾：地板 lightingModel 换 .constant——不受场景
+                // 光、无镜面光泽。旧口径 physicallyBased 的近黑 diffuse 在
+                // 掠射角会被环境/主光打亮泛灰，照片像蒙了层雾（Lu 截图，
+                // 下半部湖面发灰发糊）。constant 纯黑 + transparency 0.3
+                // 只是一层均匀的轻压暗；reflectivity 0.3 保留车身倒影
+                //（SCNFloor 的反射由几何层合成，与 lightingModel 无关）
+                floorMat?.lightingModel = .constant
+                floorMat?.diffuse.contents = UIColor.black
+                floorMat?.transparency = 0.3
                 floor?.reflectivity = 0.3
             }
         }
@@ -1718,61 +1683,70 @@ private struct SceneCarView: UIViewRepresentable {
             }
         }
 
-        /// 发动机舱盖板（v85，替代 v82 的 14 件自建内件——Lu 截图否了内件
-        /// 方案「不要做这种了」）：模型的机舱是空腔（离线高度图实测：z 1.26–
-        /// 2.04 中央 83% 采样点在机盖下方无任何表面，开盖直透地面是黑洞），
-        /// 改用一整块平面盖板铺满舱口（x ±0.79、z 1.25–2.24，后缘避前围
-        /// 结构、前缘避格栅/锁扣结构），顶面 y 0.62——盖住空洞，又低于机盖
-        /// 下表面最低点 0.82，盖合不打架。深炭灰哑光；顶面贴代码生成的
-        /// 贴图（同色底 + 中央一行白色粗体 CHERY 字，像真车发动机罩盖的
-        /// 品牌字）。贴图方向：SCNBox 顶面 UV 的画布顶边落在 −Z（挡风
-        /// 玻璃）侧，文字在画布里正着画，字母顶部即朝挡风玻璃——俯视
-        /// 视角车头朝下时正读。节点名 enginebay 前缀，静态挂 carRoot
-        /// 不进任何 rig，rebuildAppearance 按名跳过（建于
-        /// capturePristine 之后、无副本）。
+        /// 发动机舱盖板（v85 立项，v86 改真·平面填充）：模型的机舱是空腔
+        /// （离线高度图实测：z 1.26–2.04 中央 83% 采样点在机盖下方无任何
+        /// 表面，开盖直透地面是黑洞）。v85 用 0.05 厚 SCNBox 铺舱口，Lu
+        /// 实测说「不是平面填充」——侧面与边缘缝让它看着是块凸起的板。
+        /// v86 改零厚度 SCNPlane 水平铺在 y 0.60（低于机盖下表面最低点
+        /// 0.82，盖合不打架），材质就一张 engineCoverTexture（深炭灰底 +
+        /// 中央白色 CHERY 字）；平面下方 y 0.45 再补一块同尺寸纯深灰哑光
+        /// 平板兜底，边缘露缝时看到的是深灰而不是黑洞。贴图方向与 v85
+        /// 同口径：画布顶边落在 −Z（挡风玻璃）侧，文字在画布里正着画，
+        /// 字母顶部朝挡风玻璃——俯视视角车头朝下时正读。节点名
+        /// enginebay 前缀，静态挂 carRoot 不进任何 rig，
+        /// rebuildAppearance 按名跳过（建于 capturePristine 之后、无副本）。
         private func setupEngineBay(_ carRoot: SCNNode) {
             let charcoal = UIColor(red: 0.115, green: 0.12, blue: 0.13, alpha: 1)
-            let sideMat = SCNMaterial()
-            sideMat.lightingModel = .physicallyBased
-            sideMat.diffuse.contents = charcoal
-            sideMat.roughness.contents = 0.6
-            sideMat.metalness.contents = 0.1
+            // 兜底平板（y 0.45）：纯深灰哑光、无字无件，只挡边缘露缝的黑洞
+            let backMat = SCNMaterial()
+            backMat.lightingModel = .physicallyBased
+            backMat.diffuse.contents = charcoal
+            backMat.roughness.contents = 0.7
+            backMat.metalness.contents = 0.05
+            backMat.isDoubleSided = true
+            let back = SCNNode(geometry: SCNPlane(width: 1.58, height: 0.99))
+            back.geometry?.materials = [backMat]
+            back.name = "enginebayBackPlate"
+            // 舱口 x ±0.79、z 1.25–2.24 → 中心 z = (1.25 + 2.24) / 2
+            back.position = SCNVector3(0, 0.45, 1.745)
+            back.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+            carRoot.addChildNode(back)
+            // 主盖板（y 0.60）：零厚度平面，一张品牌字贴图铺满、单面朝上
+            //（isDoubleSided 保底，斜角下也不会消失）
             let topMat = SCNMaterial()
             topMat.lightingModel = .physicallyBased
             topMat.diffuse.contents = Self.engineCoverTexture(base: charcoal)
             topMat.roughness.contents = 0.55
             topMat.metalness.contents = 0.1
-            // SCNBox 六面材质序：+Z / +X / −Z / −X / +Y（顶）/ −Y（底），
-            // 只有顶面带品牌字贴图，其余五面纯色炭灰
-            let plate = SCNBox(width: 1.58, height: 0.05, length: 0.99,
-                               chamferRadius: 0.01)
-            plate.materials = [sideMat, sideMat, sideMat, sideMat, topMat, sideMat]
-            let n = SCNNode(geometry: plate)
-            n.name = "enginebayCoverPlate"
-            // 顶面 0.62 → 中心 y = 0.62 − 0.025；z 中心 = (1.25 + 2.24) / 2
-            n.position = SCNVector3(0, 0.595, 1.745)
-            carRoot.addChildNode(n)
+            topMat.isDoubleSided = true
+            let cover = SCNNode(geometry: SCNPlane(width: 1.58, height: 0.99))
+            cover.geometry?.materials = [topMat]
+            cover.name = "enginebayCoverPlate"
+            cover.position = SCNVector3(0, 0.60, 1.745)
+            cover.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+            carRoot.addChildNode(cover)
         }
 
-        /// 机舱盖板顶面贴图：底色与盖板同色，中央一行白色粗体 CHERY
-        /// （字距拉开，照真车发动机罩盖品牌字的排法）。画布长宽比贴合
-        /// 盖板顶面（1.58 × 0.99）；文字在画布里正着画——SCNBox 顶面 UV
-        /// 把画布顶边落在 −Z 侧，字母顶部因此朝挡风玻璃、俯视正读
+        /// 机舱盖板贴图：底色与盖板同色，中央一行白色粗体 CHERY（字距
+        /// 拉开，照真车发动机罩盖品牌字的排法；v86 应 Lu 要求字号减半，
+        /// 205 → 100）。画布长宽比贴合盖板（1.58 × 0.99）；文字在画布
+        /// 里正着画——平面 euler −π/2 铺平后画布顶边落在 −Z 侧，字母
+        /// 顶部因此朝挡风玻璃、俯视正读（与 v85 的 Box 顶面同口径）
         private static func engineCoverTexture(base: UIColor) -> UIImage {
             let size = CGSize(width: 1024, height: 642)
             return UIGraphicsImageRenderer(size: size).image { _ in
                 base.setFill()
                 UIRectFill(CGRect(origin: .zero, size: size))
-                let font = UIFont.systemFont(ofSize: 205, weight: .heavy)
+                let font = UIFont.systemFont(ofSize: 100, weight: .heavy)
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: font,
                     .foregroundColor: UIColor(white: 0.93, alpha: 1),
-                    .kern: 30,
+                    .kern: 15,
                 ]
                 let text = NSAttributedString(string: "CHERY", attributes: attrs)
                 let ts = text.size()
                 // kern 给末字也加一份字距，居中时回补半份免得视觉偏左
-                text.draw(at: CGPoint(x: (size.width - ts.width) / 2 + 15,
+                text.draw(at: CGPoint(x: (size.width - ts.width) / 2 + 7.5,
                                       y: (size.height - ts.height) / 2))
             }
         }

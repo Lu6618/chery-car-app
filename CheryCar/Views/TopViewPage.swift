@@ -61,6 +61,14 @@ struct ControlPanelView: View {
         }
     }
 
+    /// 瓷砖样式（v86 与首页统一，Lu 定）：旧版只有一条 hairline 描边、无
+    /// 填充，与首页按钮（渐变填充圆/坞）不是一个语言。改按首页口径：
+    /// softWhite 同色系深浅渐变填充（topLeading → bottomTrailing，与首页
+    /// 大圆钮 0.20→0.05 / 侧圆钮 0.14→0.04 同族）、圆角 18、hairline
+    /// 极淡描边、柔和投影；图标 .light + 标签 12pt .medium 与首页侧钮
+    /// 逐项看齐。双态（indicator = 当前状态命中，如已解锁/已锁）只靠
+    /// 填充加深区分（0.24→0.09 vs 常规 0.10→0.03），不引入新颜色；
+    /// 原状态小横条保留。只改样式：网格布局、动作与状态逻辑一律不动。
     private func tile(icon: String, label: String, indicator: Bool = false,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -70,7 +78,7 @@ struct ControlPanelView: View {
                     .foregroundStyle(Color.softWhite)
                     .frame(height: 28)
                 Text(label)
-                    .font(.system(size: 12))
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.titanium)
                 RoundedRectangle(cornerRadius: 1)
                     .fill(indicator ? Color.softWhite : Color.clear)
@@ -79,10 +87,19 @@ struct ControlPanelView: View {
             .frame(maxWidth: .infinity)
             .padding(.vertical, 12)
             .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: indicator
+                            ? [Color.softWhite.opacity(0.24), Color.softWhite.opacity(0.09)]
+                            : [Color.softWhite.opacity(0.10), Color.softWhite.opacity(0.03)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(Color.hairline, lineWidth: 1)
             )
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())
     }

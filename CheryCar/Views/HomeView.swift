@@ -350,12 +350,12 @@ struct HomeView: View {
         .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
     }
 
-    // MARK: 演示按钮组（v71：Lu 定版式——两行三枚 + 氛围灯/动态跟随 + 退出；收进与浮岛坞同风格的容器）
-    // v80 追加第三行：引擎盖（纯演示）+ 两格留空占位，保持三等分网格
-    // v81 排版修复：v80 的占位格用 Color.clear——Color 双轴灵活，会让整块面板
-    // 变成高度灵活视图，被外层 VStack 给的大高度拉成近全屏（行被撑开、车被
-    // 挤没，Lu 截图实锤）。改用与按钮同尺寸的不可见文本格占位（demoBlankCell），
-    // 并给面板加纵向 fixedSize 定高：面板高度只随内容、行以固定行距连续堆叠。
+    // MARK: 演示按钮组（v71：Lu 定版式；收进与浮岛坞同风格的容器）
+    // v86 行排版（Lu 定）：六个状态键两行（3+3）→ 氛围灯｜引擎盖 →
+    // 动态跟随｜退出演示模式（退出从整行胶囊改半宽格，与动态跟随同尺寸）。
+    // v80 的第三行（引擎盖 + 两格占位）与占位格 demoBlankCell 随之取消。
+    // v81 定高纪律保留：面板加纵向 fixedSize，高度只随内容、行以固定
+    // 行距连续堆叠（v80 用 Color.clear 占位曾把面板撑成近全屏）。
 
     private var demoPanel: some View {
         VStack(spacing: 12) {
@@ -375,42 +375,36 @@ struct HomeView: View {
                 demoButton(name: "车灯", word: demoLightsOn ? "开" : "关",
                            active: demoLightsOn, dimmed: demoFollowReal) { demoLightsOn.toggle() }
             }
-            // 第三行（v80 追加）：引擎盖 + 两格留空占位（三等分对齐，不拉宽按钮）。
-            // 引擎盖纯演示（真车无远程开机盖），dimmed 规则与其它部件键一致。
-            // 占位格必须用 demoBlankCell（同尺寸不可见文本格）——Color.clear
-            // 双轴灵活会把面板高度撑爆（v81 修复，见 demoPanel 头注）
-            HStack(spacing: 10) {
-                demoButton(name: "引擎盖", word: demoHoodOpen ? "开" : "关",
-                           active: demoHoodOpen, dimmed: demoFollowReal) { demoHoodOpen.toggle() }
-                demoBlankCell
-                demoBlankCell
-            }
-            // 第四行（v72 追加）：氛围灯开关 + 动态跟随并排等宽。
-            // 氛围灯的 dimmed 规则与六枚部件按钮一致（动态跟随开时变暗不可点）；
-            // 动态跟随：开 = 模型实时跟随车辆真实状态
+            // 第三行（v86）：氛围灯｜引擎盖并排等宽。引擎盖从 v80 的第三行
+            // 挪上来与氛围灯同行；两键的 dimmed 规则与六枚部件键一致
+            //（动态跟随开时变暗不可点；引擎盖纯演示，真车无远程开机盖）
             HStack(spacing: 10) {
                 demoButton(name: "氛围灯", word: demoAmbientOn ? "开" : "关",
                            active: demoAmbientOn, dimmed: demoFollowReal) { demoAmbientOn.toggle() }
+                demoButton(name: "引擎盖", word: demoHoodOpen ? "开" : "关",
+                           active: demoHoodOpen, dimmed: demoFollowReal) { demoHoodOpen.toggle() }
+            }
+            // 第四行（v86）：动态跟随｜退出演示模式并排等宽。退出从 v72 的
+            // 整行居中胶囊改成与动态跟随同尺寸的半宽格（同款圆角框 + 浅底
+            // + 发丝描边、同内边距），文案仍「退出演示模式」
+            HStack(spacing: 10) {
                 demoButton(name: "动态跟随", word: demoFollowReal ? "开" : "关",
                            active: demoFollowReal) { demoFollowReal.toggle() }
+                Button {
+                    withAnimation(.easeInOut(duration: 0.35)) { demoMode = false }
+                } label: {
+                    Text("退出演示模式")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.titanium)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 12)
+                        .background(RoundedRectangle(cornerRadius: 18).fill(Color.softWhite.opacity(0.07)))
+                        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline, lineWidth: 1))
+                        .contentShape(RoundedRectangle(cornerRadius: 18))
+                }
+                .buttonStyle(PressableButtonStyle())
             }
-            // 退出演示模式：与「动态跟随」同款胶囊（圆角框 + 浅底 + 发丝描边，居中限宽 170；
-            // v72 修正——此前是裸文字没框，Lu 指）
-            Button {
-                withAnimation(.easeInOut(duration: 0.35)) { demoMode = false }
-            } label: {
-                Text("退出演示模式")
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.titanium)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 18).fill(Color.softWhite.opacity(0.07)))
-                    .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline, lineWidth: 1))
-                    .contentShape(RoundedRectangle(cornerRadius: 18))
-            }
-            .buttonStyle(PressableButtonStyle())
-            .frame(maxWidth: 170)
-            .frame(maxWidth: .infinity, alignment: .center)
         }
         // 纵向定高（v81）：面板只按内容高度，不接受祖先给的拉伸高度
         .fixedSize(horizontal: false, vertical: true)
@@ -420,25 +414,6 @@ struct HomeView: View {
         .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
         .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
-    }
-
-    /// 演示面板占位格（v81）：与 demoButton 标签同字体、同内边距的不可见格，
-    /// 尺寸与真按钮一致且高度不灵活。v80 用 Color.clear 占位翻车：Color 在
-    /// 双轴上都接受任意提议尺寸，会让所在行乃至整块面板变成高度灵活视图，
-    /// 被外层 VStack 的剩余高度拉伸（面板近全屏、行被撑开）。hidden 的文本
-    /// 格保留布局尺寸、不显示、不响应点按。
-    private var demoBlankCell: some View {
-        HStack(spacing: 5) {
-            Text("引擎盖")
-                .font(.system(size: 13, weight: .medium))
-            Text("关")
-                .font(.system(size: 13, weight: .semibold))
-        }
-        .lineLimit(1)
-        .fixedSize(horizontal: true, vertical: false)
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 12)
-        .hidden()
     }
 
     /// 演示按钮：名称 + 当前状态词（状态词在「开启态」用 mint 标亮）；
