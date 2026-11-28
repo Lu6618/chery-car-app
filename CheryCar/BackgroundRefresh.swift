@@ -4,7 +4,7 @@ import BackgroundTasks
 /// 后台刷新（v83，Lu 要求：不开 App 也让小组件数据保持新鲜）。
 ///
 /// 机制：BGAppRefreshTask。App 每次进后台时向系统提交下一次请求
-/// （最早 45 分钟后、需要网络、不要求外接电源）；系统在它判定的时机
+/// （最早 45 分钟后执行）；系统在它判定的时机
 /// 把 App 唤醒到后台，给约 30 秒：先排下一次（防链断），再用 Keychain
 /// 里持久化的会话走前台同一条拉取链刷新车况，成功后经 WidgetBridge
 /// 写小组件快照。
@@ -34,11 +34,13 @@ enum BackgroundRefresh {
 
     /// 提交下一次请求：App 进后台时、以及每次任务开始时各调一次。
     /// 已有待处理请求时重复提交会抛错，静默忽略即可（链还在）。
+    /// 注：BGAppRefreshTaskRequest 只有 earliestBeginDate 可设；
+    /// requiresNetworkConnectivity / requiresExternalPower 是
+    /// BGProcessingTaskRequest 才有的属性，刷新任务用不上——真到
+    /// 执行时没网，getCondition 失败安静收尾、链已先行排好下一次。
     static func schedule() {
         let request = BGAppRefreshTaskRequest(identifier: taskID)
         request.earliestBeginDate = Date(timeIntervalSinceNow: interval)
-        request.requiresNetworkConnectivity = true
-        request.requiresExternalPower = false
         try? BGTaskScheduler.shared.submit(request)
     }
 
