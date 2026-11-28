@@ -573,7 +573,7 @@ private struct SceneCarView: UIViewRepresentable {
             view.addGestureRecognizer(pinch)
         }
 
-        /// 双指捏合缩放：相机沿视线推近/拉远（倍率钳制 0.6–2.0），松手平滑弹回默认距离
+        /// 双指捏合缩放：相机沿视线推近/拉远（倍率钳制 0.6–1.7，Lu v39 定上限再收一点），松手平滑弹回默认距离
         @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
             guard let cam = cameraNode else { return }
             switch g.state {
@@ -589,7 +589,7 @@ private struct SceneCarView: UIViewRepresentable {
                     minDist = 2.2 * abs(cos(rel)) + 0.92 * abs(sin(rel)) + 1.0
                 }
                 let fMax = max(Float(1.0), restDist / minDist)
-                let f = min(max(Float(g.scale), 0.6), min(fMax, 2.0))
+                let f = min(max(Float(g.scale), 0.6), min(fMax, 1.7))
                 let p = SCNVector3(restTarget.x + (restPos.x - restTarget.x) / f,
                                    restTarget.y + (restPos.y - restTarget.y) / f,
                                    restTarget.z + (restPos.z - restTarget.z) / f)
