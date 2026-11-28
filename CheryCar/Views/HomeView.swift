@@ -93,7 +93,7 @@ struct HomeView: View {
     // MARK: 油量 + 续航状态卡（Lu v44 美化：整块圆角卡——油量带量条 / 续航 / 驻车状态）
 
     private var statusStrip: some View {
-        HStack(spacing: 22) {
+        HStack(spacing: 18) {
             HStack(spacing: 9) {
                 Image(systemName: "fuelpump.fill")
                     .font(.system(size: 15))
@@ -117,7 +117,7 @@ struct HomeView: View {
                             }
                         }
                     }
-                    .frame(width: 88, height: 3.5)
+                    .frame(width: 80, height: 3.5)
                 }
             }
             Divider().overlay(Color.hairline).frame(height: 30)
@@ -131,6 +131,21 @@ struct HomeView: View {
                         .foregroundStyle(Color.dimText)
                 }
                 Text("续航里程")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+            }
+            Divider().overlay(Color.hairline).frame(height: 30)
+            // 平均油耗（Lu v49：加在续航里程后面，与续航同款排版，分隔线隔开）
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    RollingNumber(text: store.condStr("averageFuel"))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Color.softWhite)
+                    Text("L/100km")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                }
+                Text("平均油耗")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
             }
