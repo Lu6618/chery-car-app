@@ -16,15 +16,24 @@ struct CarShowcase: View {
     var onTopModeChange: ((Bool) -> Void)? = nil
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
+    @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
+    @AppStorage("app.plateNumber") private var plateSetting = ""
 
     @EnvironmentObject private var store: AppStore
     @State private var topView = false
     @State private var showTires = false
 
+    /// 模型车牌：用户在「我的」自设优先，留空用账号车牌
+    private var effectivePlate: String {
+        plateSetting.isEmpty ? (store.session?.plate ?? "苏U·5WX81") : plateSetting
+    }
+
     var body: some View {
         ZStack {
             if let url = Self.modelURL {
-                SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex)) { top in
+                SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
+                             paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
+                             plate: effectivePlate) { top in
                     topView = top
                     showTires = top
                     onTopModeChange?(top)
@@ -140,6 +149,8 @@ struct CarShowcase: View {
 private struct SceneCarView: UIViewRepresentable {
     let modelURL: URL
     let bg: UIColor
+    let paint: UIColor
+    let plate: String
     let onTopViewChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -213,9 +224,10 @@ private struct SceneCarView: UIViewRepresentable {
                 pivot.addChildNode(child)
             }
             Self.normalize(pivot)
-            Self.applyMaterials(pivot)
+            context.coordinator.paintMaterials = Self.applyMaterials(pivot, paint: paint)
             scene.rootNode.addChildNode(pivot)
             context.coordinator.setCarPivot(pivot)
+            Self.addPlates(to: pivot, text: plate, coordinator: context.coordinator)
             context.coordinator.startAutoRotate(pivot)
         }
         return view
@@ -228,6 +240,17 @@ private struct SceneCarView: UIViewRepresentable {
         uiView.scene?.background.contents = bg
         uiView.scene?.lightingEnvironment.intensity =
             Self.envIntensity(bg) * (context.coordinator.isTopView ? 0.35 : 1.0)
+        // 车身颜色被改动时，车漆材质同步换色
+        for mat in context.coordinator.paintMaterials {
+            if Self.hasTexture(mat) { mat.multiply.contents = paint }
+            else { mat.diffuse.contents = paint }
+        }
+        // 车牌号被改动时，前后牌照贴图同步重绘
+        if context.coordinator.currentPlate != plate {
+            let img = Self.plateImage(plate)
+            for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
+            context.coordinator.currentPlate = plate
+        }
     }
 
     /// 深色背景下提一点环境光强，保证银车在黑底上不发暗
@@ -258,8 +281,9 @@ private struct SceneCarView: UIViewRepresentable {
 
     /// 按件赋材质：分类键 = 节点名 + 材质名（USDZ 的部件名在材质上，如 CarPaint / D_glass / tire / Rim）。
     /// 带贴图的材质不覆盖 diffuse（贴图里有灯组、徽标、轮胎纹理），车漆改用 multiply 染色保留细节。
-    private static func applyMaterials(_ root: SCNNode) {
-        let silver = UIColor(red: 0.70, green: 0.73, blue: 0.77, alpha: 1)
+    /// 返回收集到的车漆材质，供车身颜色变更时同步换色。
+    private static func applyMaterials(_ root: SCNNode, paint: UIColor) -> [SCNMaterial] {
+        var paintMats: [SCNMaterial] = []
         root.enumerateChildNodes { node, _ in
             guard let geo = node.geometry else { return }
             let nodeName = (node.name ?? "").lowercased()
@@ -304,19 +328,79 @@ private struct SceneCarView: UIViewRepresentable {
                     mat.roughness.contents = 0.4
                     mat.transparency = 1.0
                 } else if key.contains("paint") || key.contains("body") || key.contains("door") || key.contains("car") || key.contains("texture") {
-                    // 车漆（钻石银）：有贴图用 multiply 染色保细节，无贴图直接给银色
+                    // 车漆：有贴图用 multiply 染色保细节，无贴图直接给漆色（paint 由用户所选官方色决定）
                     if hasTexture(mat) {
-                        mat.multiply.contents = silver
+                        mat.multiply.contents = paint
                     } else {
-                        mat.diffuse.contents = silver
+                        mat.diffuse.contents = paint
                     }
                     mat.metalness.contents = 0.85
                     mat.roughness.contents = 0.36
                     mat.transparency = 1.0
+                    paintMats.append(mat)
                 }
                 // 未知材质：保留 USD 原样（diffuse/金属度/粗糙度都不动）
             }
         }
+        return paintMats
+    }
+
+    // MARK: 车牌（模型贴图里没有现成牌照，车头/车尾各贴一块按用户所设号牌绘制的面片）
+
+    /// 车牌贴图：蓝牌白字，按真实牌照比例（440×220mm）绘制，文字自动缩放到不溢出
+    private static func plateImage(_ text: String) -> UIImage {
+        let size = CGSize(width: 1024, height: 470)
+        let display = text.isEmpty ? "苏U·5WX81" : text
+        return UIGraphicsImageRenderer(size: size).image { _ in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: 40)
+            UIColor(red: 0.02, green: 0.24, blue: 0.60, alpha: 1).setFill()
+            path.fill()
+            UIColor.white.setStroke()
+            path.lineWidth = 12
+            path.stroke()
+            var fontSize: CGFloat = 330
+            var attrs: [NSAttributedString.Key: Any] = [:]
+            var textSize = CGSize.zero
+            while fontSize > 40 {
+                attrs = [.font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
+                         .foregroundColor: UIColor.white]
+                textSize = NSAttributedString(string: display, attributes: attrs).size()
+                if textSize.width <= size.width - 110 { break }
+                fontSize -= 20
+            }
+            NSAttributedString(string: display, attributes: attrs)
+                .draw(at: CGPoint(x: (size.width - textSize.width) / 2,
+                                  y: (size.height - textSize.height) / 2))
+        }
+    }
+
+    /// 前后牌照面片：挂在 pivot 下随车旋转；尺寸/位置先换算到归一化空间再除以 pivot 缩放
+    private static func addPlates(to pivot: SCNNode, text: String, coordinator: Coordinator) {
+        let s = CGFloat(pivot.scale.x)
+        guard s > 0 else { return }
+        let img = plateImage(text)
+        func makeNode(rear: Bool) -> SCNNode {
+            let geo = SCNPlane(width: 0.42 / s, height: 0.193 / s)
+            let mat = SCNMaterial()
+            mat.diffuse.contents = img
+            mat.lightingModel = .physicallyBased
+            mat.roughness.contents = 0.5
+            mat.metalness.contents = 0.0
+            geo.materials = [mat]
+            let node = SCNNode(geometry: geo)
+            if rear {
+                node.position = SCNVector3(0, Float(0.55 / s), Float(-2.212 / s))
+                node.eulerAngles = SCNVector3(0, .pi, 0)
+            } else {
+                node.position = SCNVector3(0, Float(0.45 / s), Float(2.212 / s))
+            }
+            coordinator.plateMaterials.append(mat)
+            return node
+        }
+        pivot.addChildNode(makeNode(rear: false))
+        pivot.addChildNode(makeNode(rear: true))
+        coordinator.currentPlate = text
     }
 
     // MARK: 程序生成贴图（环境 / 地面 / 接触阴影）
@@ -382,6 +466,10 @@ private struct SceneCarView: UIViewRepresentable {
         private weak var carPivot: SCNNode?
         weak var scnView: SCNView?
         weak var spotNode: SCNNode?
+        /// 车漆材质（车身颜色变更时同步换色）与前后牌照材质（车牌号变更时同步重绘）
+        var paintMaterials: [SCNMaterial] = []
+        var plateMaterials: [SCNMaterial] = []
+        var currentPlate: String = ""
         /// 当前背景色对应的环境光基准强度（俯视时在此基础上压低，减弱车顶反光）
         var baseEnvIntensity: CGFloat = 0.38
         var isTopView: Bool { isTop }

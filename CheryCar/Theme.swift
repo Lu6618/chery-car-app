@@ -165,6 +165,41 @@ enum BgPalette {
     }
 }
 
+/// 车身颜色（官方艾瑞泽8高能版车漆，共 6 色：钻石银 / 珍珠白 / 石墨黑 / 晶钻灰 / 翡翠绿 / 玛瑙红）。
+/// 模型的车漆为 multiply 染色，取值 ≈ 目标漆色。用户在「我的 → 外观」选择，存 app.paintChoice，默认钻石银。
+enum PaintChoice: String, CaseIterable {
+    case silver, pearlWhite, graphiteBlack, crystalGrey, emerald, agateRed
+
+    var label: String {
+        switch self {
+        case .silver: return "钻石银"
+        case .pearlWhite: return "珍珠白"
+        case .graphiteBlack: return "石墨黑"
+        case .crystalGrey: return "晶钻灰"
+        case .emerald: return "翡翠绿"
+        case .agateRed: return "玛瑙红"
+        }
+    }
+
+    var hex: UInt32 {
+        switch self {
+        case .silver: return 0xB3BAC4
+        case .pearlWhite: return 0xEDEDEB
+        case .graphiteBlack: return 0x0F0F12
+        case .crystalGrey: return 0x6B7078
+        case .emerald: return 0x214C3D
+        case .agateRed: return 0x730712
+        }
+    }
+
+    var uiColor: UIColor { UIColor(hex: hex) }
+    var color: Color { Color(uiColor: uiColor) }
+
+    static var current: PaintChoice {
+        PaintChoice(rawValue: UserDefaults.standard.string(forKey: "app.paintChoice") ?? "") ?? .silver
+    }
+}
+
 struct AppBackground: View {
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
