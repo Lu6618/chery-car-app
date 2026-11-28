@@ -1,0 +1,82 @@
+import Foundation
+import BackgroundTasks
+
+/// 后台刷新（v83，Lu 要求：不开 App 也让小组件数据保持新鲜）。
+///
+/// 机制：BGAppRefreshTask。App 每次进后台时向系统提交下一次请求
+/// （最早 45 分钟后、需要网络、不要求外接电源）；系统在它判定的时机
+/// 把 App 唤醒到后台，给约 30 秒：先排下一次（防链断），再用 Keychain
+/// 里持久化的会话走前台同一条拉取链刷新车况，成功后经 WidgetBridge
+/// 写小组件快照。
+///
+/// 会话复用路径（与前台完全一致，不新造登录逻辑）：会话整体存 Keychain
+/// （CheryAPI.loadSession，account chery.session.v1），可访问级别是
+/// AfterFirstUnlock，锁屏时也能读；AppStore 前台启动也是 loadSession
+/// 后直接 CheryAPI.getCondition(sess) 用存量 sdk_token 拉状态——后台
+/// 照抄这两步。sdk_token 失效等任何失败一律安静收尾：不弹窗、不清
+/// 会话，等用户下次打开 App 时前台链路自然处理。
+/// 总开关就是系统设置里的「后台 App 刷新」，App 内不另设开关。
+enum BackgroundRefresh {
+    static let taskID = "com.lu6618.cherycar.refresh"
+    /// 两次后台刷新的最短间隔（系统只保证不早于此，实际执行更晚很常见）
+    private static let interval: TimeInterval = 45 * 60
+
+    /// 注册处理器：必须在 App 启动完成前调用（CheryCarApp.init 里调）。
+    static func register() {
+        BGTaskScheduler.shared.register(forTaskWithIdentifier: taskID, using: nil) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false)
+                return
+            }
+            handle(refreshTask)
+        }
+    }
+
+    /// 提交下一次请求：App 进后台时、以及每次任务开始时各调一次。
+    /// 已有待处理请求时重复提交会抛错，静默忽略即可（链还在）。
+    static func schedule() {
+        let request = BGAppRefreshTaskRequest(identifier: taskID)
+        request.earliestBeginDate = Date(timeIntervalSinceNow: interval)
+        request.requiresNetworkConnectivity = true
+        request.requiresExternalPower = false
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    private static func handle(_ task: BGAppRefreshTask) {
+        // 先排下一次：哪怕这次失败或被系统提前终止，链条也不断
+        schedule()
+
+        let work = Task { @MainActor in
+            let ok = await perform()
+            task.setTaskCompleted(success: ok)
+        }
+        task.expirationHandler = {
+            // 系统给的时间到：取消在途请求，perform 会走失败分支
+            // 并由 work 统一上报 setTaskCompleted(success: false)
+            work.cancel()
+        }
+    }
+
+    /// 实际刷新：读持久化会话 → 前台同链拉车况 → 写小组件快照。
+    /// 全程无 UI、无弹窗；任何失败（含任务被取消）返回 false 安静结束。
+    @MainActor
+    private static func perform() async -> Bool {
+        guard let sess = CheryAPI.loadSession() else { return false }
+        do {
+            let cond = try await CheryAPI.getCondition(sess)
+            if Task.isCancelled { return false }
+            // WidgetBridge.write 只吃 AppStore：临时拼一个仅承载
+            // session/condition 的实例，复用它的快照拼装与 v82 防空写
+            // 逻辑（condition 为空不落盘，后台失败不会污染好快照）。
+            // 注意 AppStore.init 会顺手起一个前台同款 refresh Task——它
+            // 只写这个临时实例自身的 condition，不碰 UI 与快照，无害。
+            let store = AppStore()
+            store.session = sess
+            store.condition = cond
+            WidgetBridge.write(app: store)
+            return true
+        } catch {
+            return false
+        }
+    }
+}

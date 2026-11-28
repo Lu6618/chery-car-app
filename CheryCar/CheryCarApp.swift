@@ -3,12 +3,23 @@ import SwiftUI
 @main
 struct CheryCarApp: App {
     @StateObject private var store = AppStore()
+    @Environment(\.scenePhase) private var scenePhase
+
+    init() {
+        // 后台刷新（v83）：BGTaskScheduler 处理器必须在启动完成前注册
+        BackgroundRefresh.register()
+    }
 
     var body: some Scene {
         WindowGroup {
             RootView()
                 .environmentObject(store)
                 .preferredColorScheme(.dark)
+                .onChange(of: scenePhase) { _, phase in
+                    // 每次进后台排下一次后台刷新（v83；任务被唤醒时也会
+                    // 在处理开头先排下一次，链条双保险）
+                    if phase == .background { BackgroundRefresh.schedule() }
+                }
         }
     }
 }
