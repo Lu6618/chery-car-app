@@ -700,8 +700,11 @@ private struct SceneCarView: UIViewRepresentable {
             applyModelScale()
         }
 
-        /// 模型大小：normalize 归一化系数（baseScale）× 用户系数（userScale，
-        /// 设置页 app.modelScale，0.85–1.25）。只改 pivot.scale，与驶入动画动的
+        /// 模型大小：normalize 归一化系数（baseScale）× 有效系数。用户系数
+        /// （userScale，设置页 app.modelScale，0.85–1.25）只作用于首页；
+        /// 俯视（车控页）时有效系数恒为 1.0，模型恢复基准大小（Lu v69 要求）。
+        /// 有效 scale 统一在 applyModelScale() 里按 isTop 计算，setCarPivot /
+        /// setModelScale / setTop 三处都走它。只改 pivot.scale，与驶入动画动的
         /// position/eulerAngles、俯视与自转的旋转都互不冲突。
         private var baseScale: Float = 1
         private var userScale: Float = 1
@@ -715,7 +718,7 @@ private struct SceneCarView: UIViewRepresentable {
 
         private func applyModelScale() {
             guard let pivot = carPivot else { return }
-            let v = baseScale * userScale
+            let v = baseScale * (isTop ? 1 : userScale)
             pivot.scale = SCNVector3(v, v, v)
         }
 
@@ -944,6 +947,9 @@ private struct SceneCarView: UIViewRepresentable {
             cancelIntro(pivot)
             yaw = pivot.eulerAngles.y
             SCNTransaction.begin()
+            // 模型大小只跟首页：进俯视恢复基准、回首页恢复用户系数，
+            // 放在事务里与视角切换一起 0.5 秒过渡
+            applyModelScale()
             SCNTransaction.animationDuration = 0.5
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             // 俯视时压低环境反射与顶部 spot：车顶正对环境亮条和头顶光源会拉出强反光，俯视下尤其明显
