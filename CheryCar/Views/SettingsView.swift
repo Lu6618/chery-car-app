@@ -1,6 +1,8 @@
 import SwiftUI
 
-/// 设置页（Lu v43：首页右上角按钮改成设置入口）：车身颜色 / 车牌号码 / 车控密码 / App 背景色。
+/// 设置页（Lu v43 建页 / v44 加车控密码预存 / v45 美化）。
+/// v45 美化：每组收进圆角卡片（与详情页瓷砖、首页状态卡同一套语言），
+/// 选中的色圈加高亮环 + 按底色明暗取色的对勾；密码已保存状态做成徽章。
 /// 与「我的」页共用同一套 AppStorage，两边改动实时同步；账号与退出登录仍在「我的」，
 /// 本页底部留入口。
 struct SettingsView: View {
@@ -17,89 +19,126 @@ struct SettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                section("车身颜色") { paintSwatches }
+            VStack(alignment: .leading, spacing: 22) {
+                group("车身颜色") { paintCard }
                     .entrance(0)
-                section("车牌号码") { plateEditor }
+                group("车牌号码") { plateCard }
                     .entrance(1)
-                section("车控密码") { pinSection }
+                group("车控密码") { pinCard }
                     .entrance(2)
-                section("App 背景色") { bgSwatches }
+                group("App 背景色") { bgCard }
                     .entrance(3)
-                section("账号") { profileLink }
+                group("账号") { profileCard }
                     .entrance(4)
             }
             .padding(.horizontal, Space.pagePad)
-            .padding(.top, 8)
+            .padding(.top, 14)
             .padding(.bottom, 34)
         }
     }
 
-    /// 车身颜色（官方 6 色）：改模型的车漆染色，选完回首页即变，小组件车图跟着重渲
-    private var paintSwatches: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 6), spacing: 10) {
-            ForEach(PaintChoice.allCases, id: \.rawValue) { choice in
-                Button {
-                    paintChoice = choice.rawValue
-                } label: {
-                    VStack(spacing: 5) {
-                        Circle()
-                            .fill(choice.color)
-                            .frame(width: 38, height: 38)
-                            .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
-                            .overlay {
-                                if paintChoice == choice.rawValue {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(Color.titanium)
-                                }
-                            }
-                        Text(choice.label)
-                            .font(.system(size: 10))
-                            .foregroundStyle(Color.dimText)
-                    }
-                }
-                .buttonStyle(PressableButtonStyle())
-            }
+    // MARK: 分组卡片骨架（小标题 + 圆角卡）
+
+    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.dimText)
+                .tracking(1.2)
+                .padding(.leading, 4)
+            content()
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
         }
-        .padding(.vertical, 8)
     }
 
-    /// 车牌号码（用户自设，只存本机）：首页模型与小组件车图的牌照显示它；留空 = 用账号车牌
-    private var plateEditor: some View {
-        VStack(alignment: .leading, spacing: 4) {
+    /// 色圈（车漆与背景色共用）：选中时外加高亮环，对勾按色圈明暗取深/浅色保证看得清
+    private func swatch(ui: UIColor, label: String, size: CGFloat, selected: Bool,
+                        action: @escaping () -> Void) -> some View {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        ui.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let lum = 0.299 * r + 0.587 * g + 0.114 * b
+        return Button(action: action) {
+            VStack(spacing: 6) {
+                ZStack {
+                    Circle()
+                        .fill(Color(uiColor: ui))
+                        .frame(width: size, height: size)
+                        .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
+                    if selected {
+                        Circle()
+                            .strokeBorder(Color.softWhite, lineWidth: 2)
+                            .frame(width: size + 8, height: size + 8)
+                        Image(systemName: "checkmark")
+                            .font(.system(size: size * 0.32, weight: .bold))
+                            .foregroundStyle(lum > 0.6 ? Color(hex: 0x17181A) : .white)
+                    }
+                }
+                .frame(width: size + 10, height: size + 10)
+                Text(label)
+                    .font(.system(size: 10))
+                    .foregroundStyle(selected ? Color.softWhite : Color.dimText)
+            }
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    // MARK: 车身颜色（官方 6 色）
+
+    private var paintCard: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 8) {
+            ForEach(PaintChoice.allCases, id: \.rawValue) { choice in
+                swatch(ui: choice.uiColor, label: choice.label, size: 36,
+                       selected: paintChoice == choice.rawValue) {
+                    paintChoice = choice.rawValue
+                }
+            }
+        }
+    }
+
+    // MARK: 车牌号码（只存本机；留空 = 用账号车牌）
+
+    private var plateCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("模型车牌")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Color.titanium)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
                 Spacer()
                 TextField(store.session?.plate ?? "苏U·5WX81", text: $plateNumber)
-                    .font(.system(size: 14, weight: .medium))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
                     .multilineTextAlignment(.trailing)
                     .autocorrectionDisabled()
                     .frame(maxWidth: 170)
             }
-            .padding(.vertical, 11)
             Text("显示在首页模型与小组件车图的牌照上；留空 = 用账号车牌")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
-                .padding(.bottom, 8)
         }
     }
 
-    /// 车控密码预存（Lu v44）：预填后执行车控自动验证、免每次输入；只存本机钥匙串
-    private var pinSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(pinSaved ? "已保存车控密码" : "预填车控密码")
-                    .font(.system(size: 14))
+    // MARK: 车控密码预存（只存本机钥匙串；执行时自动验证免输）
+
+    private var pinCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 10) {
+                Image(systemName: pinSaved ? "lock.shield.fill" : "lock.shield")
+                    .font(.system(size: 17, weight: .light))
                     .foregroundStyle(Color.titanium)
+                Text(pinSaved ? "已保存车控密码" : "预填车控密码")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
                 Spacer()
                 if pinSaved {
                     Text("执行时免输")
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color.mint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(Capsule().fill(Color.mint.opacity(0.14)))
                     Button("清除") {
                         PinVault.delete()
                         pinSaved = false
@@ -115,18 +154,19 @@ struct SettingsView: View {
                         .foregroundStyle(Color.softWhite)
                         .multilineTextAlignment(.trailing)
                         .keyboardType(.numberPad)
-                        .frame(maxWidth: 130)
+                        .frame(maxWidth: 110)
                     Button("保存") { savePin() }
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(Color.softWhite)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 6)
+                        .background(Capsule().fill(Color.softWhite.opacity(0.12)))
                         .buttonStyle(PressableButtonStyle())
                 }
             }
-            .padding(.vertical, 11)
             Text(pinNote ?? "只存这台手机的钥匙串里，不上传、不出设备；密码若改过，验证失败会自动清除预存并让你重新输入")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
-                .padding(.bottom, 8)
         }
         .onAppear { pinSaved = PinVault.load() != nil }
     }
@@ -142,34 +182,19 @@ struct SettingsView: View {
         pinNote = "已保存。下次上锁/解锁会自动验证，不再弹输入框"
     }
 
-    /// 背景颜色选择：16 档预置 + 任意自定义色，页面与 3D 场景同步变色
-    private var bgSwatches: some View {
+    // MARK: App 背景色（16 档预置 + 任意自定义色）
+
+    private var bgCard: some View {
         VStack(alignment: .leading, spacing: 14) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 14) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 5), spacing: 12) {
                 ForEach(BgChoice.presets, id: \.rawValue) { choice in
-                    Button {
+                    swatch(ui: choice.uiColor, label: choice.label, size: 42,
+                           selected: bgChoice == choice.rawValue) {
                         bgChoice = choice.rawValue
-                    } label: {
-                        VStack(spacing: 5) {
-                            Circle()
-                                .fill(choice.color)
-                                .frame(width: 38, height: 38)
-                                .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
-                                .overlay {
-                                    if bgChoice == choice.rawValue {
-                                        Image(systemName: "checkmark")
-                                            .font(.system(size: 12, weight: .semibold))
-                                            .foregroundStyle(Color.titanium)
-                                    }
-                                }
-                            Text(choice.label)
-                                .font(.system(size: 10))
-                                .foregroundStyle(Color.dimText)
-                        }
                     }
-                    .buttonStyle(PressableButtonStyle())
                 }
             }
+            Divider().overlay(Color.hairline)
             HStack(spacing: 10) {
                 ColorPicker("", selection: $customColor, supportsOpacity: false)
                     .labelsHidden()
@@ -196,19 +221,24 @@ struct SettingsView: View {
                 Spacer()
             }
         }
-        .padding(.vertical, 8)
         .onAppear {
             customColor = Color(uiColor: UIColor(hexString: bgCustomHex) ?? .white)
         }
     }
 
-    /// 「我的」入口：账号信息与退出登录还在那页
-    private var profileLink: some View {
+    // MARK: 账号（「我的」入口：账号信息与退出登录在那页）
+
+    private var profileCard: some View {
         Button { go(.profile) } label: {
             HStack(spacing: 12) {
-                Image(systemName: "person.circle")
-                    .font(.system(size: 17, weight: .light))
-                    .foregroundStyle(Color.titanium)
+                ZStack {
+                    Circle()
+                        .fill(Color.softWhite.opacity(0.10))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "person.fill")
+                        .font(.system(size: 15, weight: .light))
+                        .foregroundStyle(Color.titanium)
+                }
                 Text("我的")
                     .font(.system(size: 15))
                     .foregroundStyle(Color.softWhite)
@@ -220,21 +250,8 @@ struct SettingsView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color.dimText)
             }
-            .padding(.vertical, 13)
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
-    }
-
-    private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.dimText)
-                .tracking(1.2)
-                .padding(.top, 18)
-                .padding(.bottom, 2)
-            content()
-        }
     }
 }
