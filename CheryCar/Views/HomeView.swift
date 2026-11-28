@@ -21,19 +21,21 @@ struct HomeView: View {
     @State private var topMode = false
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
-    // 内存态不持久化：冷启动恒 false；六项手动值进模式时按当前真实状态初始化，模型不跳变。
+    // 内存态不持久化：冷启动恒 false；手动值进模式时按当前真实状态初始化，模型不跳变
+    //（v80 引擎盖无真实状态，恒从关初始化）。
     @State private var demoMode = false
     @State private var demoWindowsOpen = false
     @State private var demoDoorsOpen = false
     @State private var demoMirrorsFolded = false
     @State private var demoSunroofOpen = false
     @State private var demoTrunkOpen = false
+    @State private var demoHoodOpen = false
     @State private var demoLightsOn = false
     @State private var demoAmbientOn = false
     @State private var demoFollowReal = false
 
     /// 下发给模型的演示覆盖：未进演示 / 动态跟随开 = nil（零覆盖，真实状态实时跟随）；
-    /// 手动时六项打包成全量快照（车门四门同动、车窗全开 = 下滑 0.78、天窗打开 = 后滑 2）。
+    /// 手动时七项打包成全量快照（车门四门同动、车窗全开 = 下滑 0.78、天窗打开 = 后滑 2）。
     /// 氛围灯（v72 追加）走快照里的 ambientOn 字段：仅手动模式下发 true/false，
     /// 其余情形整个快照为 nil、ambientOn 也为 nil = 不覆盖（模型按设置色发光）
     private var demoOverride: CarModelState? {
@@ -43,6 +45,7 @@ struct HomeView: View {
             windows: [Float](repeating: demoWindowsOpen ? 0.78 : 0, count: 4),
             sunroof: demoSunroofOpen ? 2 : 0,
             trunkOpen: demoTrunkOpen,
+            hoodOpen: demoHoodOpen,
             lightsOn: demoLightsOn,
             mirrorsFolded: demoMirrorsFolded,
             ambientOn: demoAmbientOn)
@@ -61,6 +64,8 @@ struct HomeView: View {
         let sr = store.condStr("sunroofOperateState")
         demoSunroofOpen = sr == "1" || sr == "8" || sr == "6"
         demoTrunkOpen = store.condStr("trunkDoor") == "1"
+        // 引擎盖（v80）无真实状态可读（真车无此功能/上报），恒从关开始
+        demoHoodOpen = false
         demoLightsOn = store.condStr("doorLock") == "1"
         // 氛围灯按当前有效状态初始化：设置里氛围灯颜色 != 关 = 当前亮着 = 开
         demoAmbientOn = (AmbientColor(rawValue: ambientColorSetting) ?? .off) != .off
@@ -341,7 +346,8 @@ struct HomeView: View {
         .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
     }
 
-    // MARK: 演示按钮组（v71：Lu 定版式——两行三枚 + 第三行氛围灯/动态跟随 + 退出；收进与浮岛坞同风格的容器）
+    // MARK: 演示按钮组（v71：Lu 定版式——两行三枚 + 氛围灯/动态跟随 + 退出；收进与浮岛坞同风格的容器）
+    // v80 追加第三行：引擎盖（纯演示）+ 两格留空占位，保持三等分网格
 
     private var demoPanel: some View {
         VStack(spacing: 10) {
@@ -361,7 +367,15 @@ struct HomeView: View {
                 demoButton(name: "车灯", word: demoLightsOn ? "开" : "关",
                            active: demoLightsOn, dimmed: demoFollowReal) { demoLightsOn.toggle() }
             }
-            // 第三行（v72 追加）：氛围灯开关 + 动态跟随并排等宽。
+            // 第三行（v80 追加）：引擎盖 + 两格留空占位（三等分对齐，不拉宽按钮）。
+            // 引擎盖纯演示（真车无远程开机盖），dimmed 规则与其它部件键一致
+            HStack(spacing: 10) {
+                demoButton(name: "引擎盖", word: demoHoodOpen ? "开" : "关",
+                           active: demoHoodOpen, dimmed: demoFollowReal) { demoHoodOpen.toggle() }
+                Color.clear.frame(maxWidth: .infinity)
+                Color.clear.frame(maxWidth: .infinity)
+            }
+            // 第四行（v72 追加）：氛围灯开关 + 动态跟随并排等宽。
             // 氛围灯的 dimmed 规则与六枚部件按钮一致（动态跟随开时变暗不可点）；
             // 动态跟随：开 = 模型实时跟随车辆真实状态
             HStack(spacing: 10) {

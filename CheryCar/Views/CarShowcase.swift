@@ -88,6 +88,7 @@ struct CarShowcase: View {
                       win("backLeftWindowState"), win("backRightWindowState")],
             sunroof: sr,
             trunkOpen: store.condStr("trunkDoor") == "1",
+            hoodOpen: false,   // 引擎盖无状态上报（v80），真实快照恒关
             lightsOn: store.condStr("doorLock") == "1",
             // 后视镜「跟随车锁」：上锁（doorLock=0）折叠、解锁展开（真车锁车自动折叠）
             mirrorsFolded: store.condStr("doorLock") == "0")
@@ -232,6 +233,9 @@ struct CarModelState: Equatable {
     var windows: [Float]    // 玻璃下滑比例（0 = 升满，相对玻璃自身高度）
     var sunroof: Int        // 0 = 关，1 = 翘起，2 = 打开（后滑）
     var trunkOpen: Bool
+    /// 引擎盖（v80）：纯演示字段——真车无远程开机盖功能、也无开关状态上报，
+    /// 真实快照恒 false，只有演示手动快照能置 true
+    var hoodOpen: Bool = false
     var lightsOn: Bool      // 未锁 = 点亮
     var mirrorsFolded: Bool // 跟随车锁：已锁 = 折叠、未锁 = 展开
     /// 演示氛围灯覆盖（v72 追加）：nil = 不覆盖（真实快照恒 nil，模型按设置色发光）；
@@ -1362,6 +1366,7 @@ private struct SceneCarView: UIViewRepresentable {
         private var sunroofHome = SCNVector3(0, 0, 0)
         private var sunroofSlide: Float = 0
         private var trunkPivot: SCNNode?
+        private var hoodPivot: SCNNode?
         // 车灯自建材质 lampMats 声明在外观区（currentLightsOn 旁，v78）
         /// 氛围灯光带（v73）：五条光带共用的一个专用材质（发光只动它，
         /// 与外观重建完全隔离——重建按节点名 ambientStrip 前缀跳过光带节点）
@@ -1440,7 +1445,7 @@ private struct SceneCarView: UIViewRepresentable {
         }
 
         /// 模型状态动画地基（模型加载完成后调一次）：车门 / 后视镜 / 天窗 /
-        /// 后备箱 pivot 化。v78 起灯材质也在这里装（setupLampMaterials：代码
+        /// 后备箱 / 引擎盖 pivot 化。v78 起灯材质也在这里装（setupLampMaterials：代码
         /// 自建材质，与外观重建彻底分家——rebuildAppearance 按 token 跳过
         /// 灯几何）；玻璃仍归 rebuildAppearance 的玻璃分支。
         /// v75 坐标系重建：车门 / 天窗 / 后备箱的 rig pivot 一律改挂 carRoot、铰链
@@ -1514,6 +1519,30 @@ private struct SceneCarView: UIViewRepresentable {
                                    in: carRoot)
                 let hinge = SCNVector3(0, bb.max.y - 0.03, bb.max.z - 0.02)
                 trunkPivot = makePivot(parent: carRoot, at: hinge, nodes: trunkNodes)
+            }
+
+            // —— 5c. 引擎盖 pivot（v80：纯演示，真车无远程开机盖、不接任何真车
+            // 命令，真实快照 hoodOpen 恒 false，只有演示手动快照能打开）——
+            // 机盖外板原本不是独立 prim：它合并在 car_body_CarPaint_0 里，已离线
+            // 按连通域整簇拆出（单连通簇 2,966 面，world bbox x ±0.806、
+            // y 0.820–0.997、z +1.187–+2.237，完整覆盖发动机舱上方；左右翼子板
+            // 是相邻的独立连通簇、保险杠/格栅同理，都留在车身；舱内无第二层
+            // 内衬簇），成独立 prim yinqinggai_panel（CarPaint；分类模拟：
+            // 键 yinqinggai_panel_carpaint_0|carpaint 与原网格同走 paint 分支）。
+            // 铰链在机盖后缘（挡风玻璃根部）：carRoot 标准帧 +Z 是车头，机盖簇
+            // 的后缘是其 bbox 的 minZ 端——与后备箱相反（箱盖占负 z 区、其玻璃
+            // 侧缘是 maxZ；机盖占正 z 区、玻璃侧缘是 minZ），故铰链取
+            // (0, maxY−0.02, minZ+0.03)。开角 −52° 标准帧验算：铰链在后缘、
+            // 盖前缘相对 z 为正，绕 X 负角时前缘 y' = −z·sinθ > 0 升起 ✓
+            //（正角会把前缘压进发动机舱）。pivot 挂 carRoot、铰链在 carRoot
+            // 空间求（v75 帧口径，与车门/后备箱一致）。
+            let hoodNodes = topmostNodes(carRoot) { name in
+                name == "yinqinggai_panel"
+            }
+            if !hoodNodes.isEmpty {
+                let bb = unionBBox(hoodNodes.flatMap { geometryNodes($0) }, in: carRoot)
+                let hinge = SCNVector3(0, bb.max.y - 0.02, bb.min.z + 0.03)
+                hoodPivot = makePivot(parent: carRoot, at: hinge, nodes: hoodNodes)
             }
 
             // —— 6. 氛围灯光带（v73：环绕式光带，替代 v72 的整面内饰发光）——
@@ -1789,6 +1818,17 @@ private struct SceneCarView: UIViewRepresentable {
                 SCNTransaction.animationDuration = first ? 0 : 0.7
                 SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 pivot.eulerAngles = SCNVector3(s.trunkOpen ? Float(48) * .pi / 180 : 0, 0, 0)
+                SCNTransaction.commit()
+            }
+
+            // 引擎盖（v80，纯演示）：后缘 pivot 绕 X −52°、前缘升起（验算见
+            // setupModelState 5c：铰链在机盖后缘 = 簇 bbox 的 minZ 端）。
+            // 真实快照恒 false，此分支实际只被演示手动快照触发；0.7 秒与后备箱同档。
+            if let pivot = hoodPivot, first || prev?.hoodOpen != s.hoodOpen {
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = first ? 0 : 0.7
+                SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pivot.eulerAngles = SCNVector3(s.hoodOpen ? Float(-52) * .pi / 180 : 0, 0, 0)
                 SCNTransaction.commit()
             }
 
