@@ -214,7 +214,16 @@ private struct SceneCarView: UIViewRepresentable {
         scene.rootNode.addChildNode(spot)
         context.coordinator.spotNode = spot
 
-        // 无地面、无车底阴影：地面/阴影都会在背景上留下色块，纯色一体化优先（Lu 要求移除阴影）
+        // 镜面反射地面（Lu v33 要求，展厅倒影效果）：SCNFloor 实时反射车身，反射随距离衰减；
+        // 地面色跟随用户自选背景色，与页面无缝一体。从车底下方看时地板单面剔除，不挡底盘视角。
+        let floorGeo = SCNFloor()
+        floorGeo.reflectivity = 0.45
+        floorGeo.reflectionFalloffStart = 1.5
+        floorGeo.reflectionFalloffEnd = 8
+        floorGeo.firstMaterial?.diffuse.contents = bg
+        let floorNode = SCNNode(geometry: floorGeo)
+        floorNode.name = "reflectFloor"
+        scene.rootNode.addChildNode(floorNode)
 
         // 模型：加载 → 归一化尺寸/中心 → 按件赋材质 → 交给手动拖动旋转
         if let carScene = try? SCNScene(url: modelURL, options: nil) {
@@ -239,6 +248,10 @@ private struct SceneCarView: UIViewRepresentable {
         // 俯视中保持压低的环境反射（车顶强反光抑制，见 Coordinator.setTop）
         context.coordinator.baseEnvIntensity = Self.envIntensity(bg)
         uiView.scene?.background.contents = bg
+        // 反射地面与背景同色同步（换背景色时地板不留色差）
+        if let floor = uiView.scene?.rootNode.childNode(withName: "reflectFloor", recursively: false) {
+            floor.geometry?.firstMaterial?.diffuse.contents = bg
+        }
         uiView.scene?.lightingEnvironment.intensity =
             Self.envIntensity(bg) * (context.coordinator.isTopView ? 0.35 : 1.0)
         // 车身颜色被改动时，车漆材质同步换色

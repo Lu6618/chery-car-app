@@ -45,120 +45,90 @@ struct RootView: View {
     }
 }
 
-/// 启动动画（v31，Lu 要求：高级感 + 特效）：奇瑞标志以金属描边「画」出来 → 一道流光
-/// 扫过标志 → 标志虚化消散 → 英文 ARRIZO 8 逐字浮现、字距收拢 → 流光再扫过字面。
+/// 启动动画（v33）：用 Lu 提供的官方标志素材（黑稿转 alpha 的 PNG，模板渲染套金属渐变）。
+/// 奇瑞标志渐入 + 流光扫过 → 虚化消散 → ARRIZO 8 官方字标浮现 + 流光扫字。
 /// 全程约 2.7 秒后淡出进主界面（点按可跳过，RootView 处理）。
 struct SplashView: View {
-    @State private var trim: CGFloat = 0
     @State private var logoIn = false
-    @State private var logoSheenX: CGFloat = -180
+    @State private var logoSheenX: CGFloat = -230
     @State private var logoGone = false
-    @State private var lettersIn = false
-    @State private var spacing: CGFloat = 22
-    @State private var textSheenX: CGFloat = -200
+    @State private var wordIn = false
+    @State private var wordSheenX: CGFloat = -280
 
-    private let letters = Array("ARRIZO 8")
-    private let metallic = LinearGradient(
-        colors: [Color(white: 0.85), Color(white: 0.48), Color(white: 0.92), Color(white: 0.55)],
-        startPoint: .topLeading, endPoint: .bottomTrailing)
+    private let emblem = SplashView.asset("CheryEmblem")
+    private let wordmark = SplashView.asset("Arrizo8Wordmark")
+
+    /// 包内官方标志素材（与 TextureMapAtlas 同样从 bundle 根目录按文件名加载）
+    private static func asset(_ name: String) -> UIImage? {
+        guard let url = Bundle.main.url(forResource: name, withExtension: "png") else { return nil }
+        return UIImage(contentsOfFile: url.path)
+    }
+
+    /// 金属渐变：随背景明暗自适应（深底呈银、浅底呈深灰），两个主题下都是金属字面
+    private var metal: LinearGradient {
+        LinearGradient(colors: [Color.softWhite, Color.titanium, Color.softWhite, Color.dimText],
+                       startPoint: .topLeading, endPoint: .bottomTrailing)
+    }
 
     var body: some View {
         ZStack {
             AppBackground()
 
-            // 阶段一：奇瑞标志（金属描边绘出 + 流光）
-            CheryEmblemShape()
-                .trim(from: 0, to: trim)
-                .stroke(metallic, style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
-                .frame(width: 150, height: 102)
-                .overlay {
-                    Rectangle()
-                        .fill(LinearGradient(colors: [.clear, .white.opacity(0.9), .clear],
-                                             startPoint: .leading, endPoint: .trailing))
-                        .frame(width: 70)
-                        .blur(radius: 5)
-                        .offset(x: logoSheenX)
-                        .mask(
-                            CheryEmblemShape()
-                                .stroke(Color.white, style: StrokeStyle(lineWidth: 6, lineCap: .round, lineJoin: .round))
-                                .frame(width: 150, height: 102)
-                        )
-                }
-                .opacity(logoIn ? (logoGone ? 0 : 1) : 0)
-                .scaleEffect(logoGone ? 0.82 : (logoIn ? 1 : 0.92))
-                .blur(radius: logoGone ? 10 : 0)
-
-            // 阶段二：ARRIZO 8（逐字浮现 + 字距收拢 + 流光扫字）
-            VStack(spacing: 14) {
-                word
-                    .overlay {
-                        Rectangle()
-                            .fill(LinearGradient(colors: [.clear, .white.opacity(0.85), .clear],
-                                                 startPoint: .leading, endPoint: .trailing))
-                            .frame(width: 90)
-                            .blur(radius: 6)
-                            .offset(x: textSheenX)
-                            .mask(word)
-                    }
-                Capsule()
-                    .fill(Color.titanium)
-                    .frame(width: lettersIn ? 120 : 0, height: 2)
-                    .opacity(lettersIn ? 1 : 0)
+            // 阶段一：奇瑞标志（官方图：徽标 + CHERY 字标）
+            if let emblem {
+                brandImage(emblem, width: 248)
+                    .foregroundStyle(metal)
+                    .overlay { sheen(img: emblem, width: 248, x: logoSheenX) }
+                    .opacity(logoIn ? (logoGone ? 0 : 1) : 0)
+                    .scaleEffect(logoGone ? 0.86 : (logoIn ? 1 : 0.94))
+                    .blur(radius: logoGone ? 10 : 0)
             }
-            .opacity(logoGone ? 1 : 0)
+
+            // 阶段二：ARRIZO 8 官方字标（自带倒影）
+            if let wordmark {
+                brandImage(wordmark, width: 302)
+                    .foregroundStyle(metal)
+                    .overlay { sheen(img: wordmark, width: 302, x: wordSheenX) }
+                    .opacity(wordIn ? 1 : 0)
+                    .scaleEffect(wordIn ? 1 : 1.04)
+                    .offset(y: wordIn ? 0 : 8)
+            }
         }
         .onAppear(perform: run)
     }
 
-    private var word: some View {
-        HStack(spacing: spacing) {
-            ForEach(Array(letters.enumerated()), id: \.offset) { i, ch in
-                Text(String(ch))
-                    .font(.system(size: 34, weight: .semibold))
-                    .foregroundStyle(Color.softWhite)
-                    .opacity(lettersIn ? 1 : 0)
-                    .offset(y: lettersIn ? 0 : 10)
-                    .animation(.easeOut(duration: 0.35).delay(Double(i) * 0.045), value: lettersIn)
-            }
-        }
+    private func brandImage(_ img: UIImage, width: CGFloat) -> some View {
+        Image(uiImage: img)
+            .renderingMode(.template)
+            .resizable()
+            .aspectRatio(contentMode: .fit)
+            .frame(width: width)
+    }
+
+    /// 一道柔光横扫过标志本体（以标志自身 alpha 为 mask，光只落在笔画上）
+    private func sheen(img: UIImage, width: CGFloat, x: CGFloat) -> some View {
+        Rectangle()
+            .fill(LinearGradient(colors: [.clear, .white.opacity(0.85), .clear],
+                                 startPoint: .leading, endPoint: .trailing))
+            .frame(width: 80)
+            .blur(radius: 6)
+            .offset(x: x)
+            .mask(brandImage(img, width: width))
     }
 
     private func run() {
-        withAnimation(.easeInOut(duration: 0.85)) {
-            trim = 1
-            logoIn = true
+        withAnimation(.easeOut(duration: 0.7)) { logoIn = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.75) {
+            withAnimation(.easeInOut(duration: 0.55)) { logoSheenX = 230 }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-            withAnimation(.easeInOut(duration: 0.5)) { logoSheenX = 180 }
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.35) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
             withAnimation(.easeInOut(duration: 0.5)) { logoGone = true }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            lettersIn = true
-            withAnimation(.easeOut(duration: 0.7)) { spacing = 7 }
+            withAnimation(.easeOut(duration: 0.6)) { wordIn = true }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.05) {
-            withAnimation(.easeInOut(duration: 0.55)) { textSheenX = 200 }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+            withAnimation(.easeInOut(duration: 0.55)) { wordSheenX = 280 }
         }
-    }
-}
-
-/// 奇瑞标志轮廓：椭圆 + 内嵌「A」形（Λ + 横杠），单条路径以便 trim 描边动画依次画出。
-struct CheryEmblemShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        var p = Path()
-        let w = rect.width, h = rect.height
-        // 椭圆外圈
-        p.addEllipse(in: CGRect(x: rect.minX + w * 0.03, y: rect.minY + h * 0.06,
-                                width: w * 0.94, height: h * 0.88))
-        // 内嵌 A：两腿从顶部中央向两侧下方展开
-        p.move(to: CGPoint(x: rect.minX + w * 0.20, y: rect.minY + h * 0.76))
-        p.addLine(to: CGPoint(x: rect.minX + w * 0.50, y: rect.minY + h * 0.20))
-        p.addLine(to: CGPoint(x: rect.minX + w * 0.80, y: rect.minY + h * 0.76))
-        // A 的横杠
-        p.move(to: CGPoint(x: rect.minX + w * 0.345, y: rect.minY + h * 0.565))
-        p.addLine(to: CGPoint(x: rect.minX + w * 0.655, y: rect.minY + h * 0.565))
-        return p
     }
 }
