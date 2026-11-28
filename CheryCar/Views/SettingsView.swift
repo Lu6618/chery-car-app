@@ -269,7 +269,7 @@ struct SettingsView: View {
                     .font(.system(size: 15))
                     .foregroundStyle(Color.softWhite)
                 Spacer()
-                TextField("留空 = 用内置 Key", text: $amapKey)
+                TextField("粘贴你的高德 Key", text: $amapKey)
                     .font(.system(size: 13, design: .monospaced))
                     .foregroundStyle(Color.softWhite)
                     .multilineTextAlignment(.trailing)
@@ -277,7 +277,7 @@ struct SettingsView: View {
                     .textInputAutocapitalization(.never)
                     .frame(maxWidth: 200)
             }
-            Text("把行程起终点、车辆位置的坐标解析成地名用；只存这台手机，不上传。内置已带你给的 Key，这里填了就以这里为准")
+            Text("把行程起终点、车辆位置的坐标解析成地名用；只存这台手机，不上传。不填则不解析地名（地图和轨迹不受影响）")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
         }

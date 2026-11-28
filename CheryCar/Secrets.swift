@@ -4,5 +4,4 @@
 let THIRD_KEY = "INJECTED_AT_BUILD"
 // CHERY_ASC_KEY —— B 线 lioncloud 全局密钥（HMAC-SHA256，见 AscAPI）
 let ASC_KEY = "INJECTED_ASC_AT_BUILD"
-// AMAP_API_KEY —— 高德 Web 服务 key（逆地理编码：坐标 → 地名），构建注入同上
-let AMAP_KEY = "INJECTED_AMAP_AT_BUILD"
+// 注：高德 Key 不内置（Lu 2026-11-28 定）：只在设置页手填、存本机（app.amapKey）。
