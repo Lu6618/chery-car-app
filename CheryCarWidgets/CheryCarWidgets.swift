@@ -16,14 +16,23 @@ struct Snapshot: Codable {
     var mileageSurplus: String
     var odometer: String
     var airState: String
+    /// 平均油耗（L/100km，真实字段 averageFuel）；可选是为兼容旧版 App 写的快照（无此键也能解码）
+    var averageFuel: String?
     var doorLock: String
     var windowsClosed: Bool
     var online: Bool
     var updatedAt: Double
 
+    /// 状态行（Lu v43：改显锁车状态，原为在线/离线）
     var statusText: String {
-        if !online { return "离线" }
-        return doorLock == "0" ? "已驻车 · 已锁" : "已驻车"
+        if doorLock == "0" { return "已锁车" }
+        if doorLock == "1" { return "未锁车" }
+        return "—"
+    }
+    /// 油耗显示（组件上替代原空调状态，Lu v43）
+    var fuelText: String {
+        let v = averageFuel ?? ""
+        return (v.isEmpty || v == "-") ? "—" : "\(v) L/100km"
     }
     var airText: String {
         // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
@@ -189,7 +198,7 @@ struct WidgetView: View {
                     Text(s.fuelRangeText)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Color(red: 0.09, green: 0.09, blue: 0.10))
-                    Text("空调 \(s.airText) · 总里程 \(s.odometer) km")
+                    Text("油耗 \(s.fuelText) · 总里程 \(s.odometer) km")
                         .font(.system(size: 11))
                         .foregroundStyle(Color(white: 0.36))
                     Text(s.statusText)
@@ -230,7 +239,7 @@ struct WidgetView: View {
             }
             VStack(spacing: 7) {
                 row("油量 / 续航", s.fuelRangeText)
-                row("空调", s.airText)
+                row("油耗", s.fuelText)
                 row("总里程", "\(s.odometer) km")
                 row("车门", s.doorText)
                 row("车窗", s.windowText)

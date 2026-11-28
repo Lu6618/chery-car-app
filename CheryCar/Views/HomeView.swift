@@ -2,7 +2,7 @@ import SwiftUI
 import CoreLocation
 
 /// 首页（对齐参考视频）：纵向布局、大量留白、无卡片盒子。
-/// 顶栏（车名→详情 / 刷新 / 菜单→我的）→ 油量+续航 → 车辆展示区（3D）
+/// 顶栏（车名→详情 / 刷新 / 设置）→ 油量+续航 → 车辆展示区（3D）
 /// → 执行反馈 → 主控制区（左启动 / 中大圆解锁 / 右闪灯鸣笛）。
 /// 所有数据来自真实状态接口；控制走 A 线（doorState + PIN 流程）。
 struct HomeView: View {
@@ -19,7 +19,7 @@ struct HomeView: View {
                 .ignoresSafeArea()
                 .entrance(1)
             VStack(spacing: 0) {
-                // 俯视页不显示顶栏（车辆名称 + 右上角刷新/菜单按钮都隐藏，Lu v37 定）
+                // 俯视页不显示顶栏（车辆名称 + 右上角刷新/设置按钮都隐藏，Lu v37 定）
                 if !topMode {
                     header
                         .entrance(0)
@@ -88,8 +88,8 @@ struct HomeView: View {
                     .frame(width: 38, height: 38)
             }
             .buttonStyle(PressableButtonStyle())
-            Button { go(.profile) } label: {
-                Image(systemName: "line.3.horizontal")
+            Button { go(.settings) } label: {
+                Image(systemName: "gearshape")
                     .font(.system(size: 16, weight: .medium))
                     .foregroundStyle(Color.titanium)
                     .frame(width: 38, height: 38)

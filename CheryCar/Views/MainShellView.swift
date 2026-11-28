@@ -5,7 +5,7 @@ import SwiftUI
 /// PIN sheet 在壳层全局呈现（首页与各子页触发 A 线回退时都能弹出）。
 /// 深链接 cherycar://unlock|lock|status|location|refresh（桌面小组件按钮）在此路由。
 enum ShellPage {
-    case home, detail, control, ac, location, security, profile
+    case home, detail, control, ac, location, security, profile, settings
 }
 
 struct MainShellView: View {
@@ -33,6 +33,8 @@ struct MainShellView: View {
                 subpage("安全性") { SecurityView() }
             case .profile:
                 subpage("我的") { ProfileView() }
+            case .settings:
+                subpage("设置") { SettingsView(go: navigate) }
             }
         }
         .animation(.easeInOut(duration: 0.25), value: page)

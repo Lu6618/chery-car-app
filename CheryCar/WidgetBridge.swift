@@ -25,6 +25,7 @@ enum WidgetBridge {
             "carName": app.session?.carName ?? "",
             "plate": app.session?.plate ?? "",
             "oilSurplus": s("oilSurplus"),
+            "averageFuel": s("averageFuel"),
             "mileageSurplus": s("mileageSurplus"),
             "odometer": s("odometer"),
             "airState": s("airState"),
