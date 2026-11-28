@@ -47,12 +47,12 @@ enum WidgetBridge {
         // 也不 reload，预算只花在数值真的变了的时候。
         if let oldData = defaults.data(forKey: snapshotKey),
            let old = (try? JSONSerialization.jsonObject(with: oldData)) as? [String: Any] {
-            func contentOnly(_ d: [String: Any]) -> NSDictionary {
+            func contentOnly(_ d: [String: Any]) -> [String: Any] {
                 var c = d
                 c.removeValue(forKey: "updatedAt")
-                return NSDictionary(dictionary: c)
+                return c
             }
-            if contentOnly(old).isEqual(to: contentOnly(snap)) { return }
+            if NSDictionary(dictionary: contentOnly(old)).isEqual(to: contentOnly(snap)) { return }
         }
         defaults.set(data, forKey: snapshotKey)
         WidgetCenter.shared.reloadAllTimelines()
