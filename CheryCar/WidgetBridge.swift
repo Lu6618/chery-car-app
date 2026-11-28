@@ -16,6 +16,11 @@ enum WidgetBridge {
 
     @MainActor
     static func write(app: AppStore) {
+        // 空快照不落盘（v82 修复）：condition 还没回来时 condStr 全返 "-"，
+        // 启动瞬间 .task 抢先写的那份空快照会把小组件钉在全 "-" 上（Lu 实测
+        // 组件架子/车图/车名都正常、数值全是 "-"）。没数据就直接不写——
+        // 旧的好快照留着，组件继续显示上次的值。
+        guard app.condition != nil else { return }
         guard let defaults = UserDefaults(suiteName: groupID) else { return }
         func s(_ key: String) -> String { app.condStr(key) }
         let windowKeys = ["frontLeftWindowState", "frontRightWindowState",
@@ -35,6 +40,20 @@ enum WidgetBridge {
             "updatedAt": Date().timeIntervalSince1970,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: snap) else { return }
+        // 内容没变不刷新（v82 修复）：condition 周期刷新每次都调本函数，
+        // 若无条件 reloadAllTimelines，小组件的时间线刷新预算很快被烧光，
+        // 之后卡在旧条目上不再更新。与已存快照比对（updatedAt 每写必变，
+        // 比对时剔除它，其余字段逐项相同才算没变）——相同就既不落盘
+        // 也不 reload，预算只花在数值真的变了的时候。
+        if let oldData = defaults.data(forKey: snapshotKey),
+           let old = (try? JSONSerialization.jsonObject(with: oldData)) as? [String: Any] {
+            func contentOnly(_ d: [String: Any]) -> NSDictionary {
+                var c = d
+                c.removeValue(forKey: "updatedAt")
+                return NSDictionary(dictionary: c)
+            }
+            if contentOnly(old).isEqual(to: contentOnly(snap)) { return }
+        }
         defaults.set(data, forKey: snapshotKey)
         WidgetCenter.shared.reloadAllTimelines()
     }
