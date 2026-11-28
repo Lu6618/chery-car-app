@@ -94,7 +94,8 @@ struct CarShowcase: View {
     private var lr: (pressure: String, temp: String?) { tireParts(kpa: "leftRearTyrekPa", tempKey: "lRearTyreTemp") }
     private var rr: (pressure: String, temp: String?) { tireParts(kpa: "rightRearTyrekPa", tempKey: "rRearTyreTemp") }
 
-    /// 四角胎压（仿参考图：位置小字 + 气压大字 + 温度小字，无底衬）
+    /// 四角胎压（位置小字 + 气压大字 + 温度小字；v54 起加圆角框：tile 底 + 发丝描边，
+    /// 与状态卡/车控瓷砖同语言——Lu 要求。此前是仿参考图的无底衬裸排）
     private func tireLabel(_ title: String, _ part: (pressure: String, temp: String?),
                            alignment: HorizontalAlignment = .leading) -> some View {
         VStack(alignment: alignment, spacing: 1) {
@@ -110,6 +111,11 @@ struct CarShowcase: View {
                     .foregroundStyle(Color.dimText)
             }
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous)
+            .strokeBorder(Color.hairline, lineWidth: 1))
     }
 
     /// 俯视图四角标签（车头朝上：左前 / 右前 / 左后 / 右后）
