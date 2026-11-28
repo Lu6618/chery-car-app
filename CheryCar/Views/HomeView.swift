@@ -100,86 +100,89 @@ struct HomeView: View {
 
     // MARK: 油量 + 续航状态卡（Lu v44 美化：整块圆角卡——油量带量条 / 续航 / 驻车状态）
 
+    // v60：三组等宽平分整卡、各自居中（Lu 定：此前油量组带长量条占近半宽，
+    // 平均油耗被挤到右边贴边）。原右侧「已驻车」状态段随之移除（锁/在线状态
+    // 在下方坞按钮与小组件上都有），卡里只留三组数据。
     private var statusStrip: some View {
-        HStack(spacing: 16) {
-            HStack(spacing: 9) {
-                Image(systemName: "fuelpump.fill")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Color.titanium)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        RollingNumber(text: store.condStr("oilSurplus"))
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Color.softWhite)
-                        Text("% 油量")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Color.dimText)
-                    }
-                    .lineLimit(1)
-                    .fixedSize(horizontal: true, vertical: false)
-                    GeometryReader { g in
-                        ZStack(alignment: .leading) {
-                            Capsule().fill(Color.hairline).frame(height: 3.5)
-                            if let pct = Double(store.condStr("oilSurplus")) {
-                                Capsule()
-                                    .fill(pct < 20 ? Color.amberSoft : Color.mint)
-                                    .frame(width: g.size.width * CGFloat(min(max(pct, 0), 100)) / 100, height: 3.5)
-                            }
-                        }
-                    }
-                    .frame(width: 76, height: 3.5)
-                }
-            }
-            .layoutPriority(1)
+        HStack(spacing: 0) {
+            fuelGroup
+                .frame(maxWidth: .infinity)
             Divider().overlay(Color.hairline).frame(height: 30)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    RollingNumber(text: store.condStr("mileageSurplus"))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.softWhite)
-                    Text("km")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Color.dimText)
-                }
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                Text("续航里程")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.dimText)
-            }
-            .layoutPriority(1)
+            rangeGroup
+                .frame(maxWidth: .infinity)
             Divider().overlay(Color.hairline).frame(height: 30)
-            // 平均油耗（Lu v49：加在续航里程后面，与续航同款排版，分隔线隔开）
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    RollingNumber(text: store.condStr("averageFuel"))
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Color.softWhite)
-                    Text("L/100km")
-                        .font(.system(size: 10))
-                        .foregroundStyle(Color.dimText)
-                }
-                .lineLimit(1)
-                .fixedSize(horizontal: true, vertical: false)
-                Text("平均油耗")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.dimText)
-            }
-            .layoutPriority(1)
-            Spacer()
-            if store.condition == nil || store.isOnline {
-                HStack(spacing: 6) {
-                    BreathingDot(active: store.isOnline)
-                    Text(statusText)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.dimText)
-                }
-            }
+            ecoGroup
+                .frame(maxWidth: .infinity)
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 8)
         .padding(.vertical, 10)
         .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+    }
+
+    private var fuelGroup: some View {
+        VStack(alignment: .center, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Image(systemName: "fuelpump.fill")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.titanium)
+                RollingNumber(text: store.condStr("oilSurplus"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                Text("% 油量")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            GeometryReader { g in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.hairline).frame(height: 3.5)
+                    if let pct = Double(store.condStr("oilSurplus")) {
+                        Capsule()
+                            .fill(pct < 20 ? Color.amberSoft : Color.mint)
+                            .frame(width: g.size.width * CGFloat(min(max(pct, 0), 100)) / 100, height: 3.5)
+                    }
+                }
+            }
+            .frame(width: 76, height: 3.5)
+        }
+    }
+
+    private var rangeGroup: some View {
+        VStack(alignment: .center, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                RollingNumber(text: store.condStr("mileageSurplus"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                Text("km")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            Text("续航里程")
+                .font(.system(size: 10))
+                .foregroundStyle(Color.dimText)
+        }
+    }
+
+    private var ecoGroup: some View {
+        VStack(alignment: .center, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                RollingNumber(text: store.condStr("averageFuel"))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                Text("L/100km")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            Text("平均油耗")
+                .font(.system(size: 10))
+                .foregroundStyle(Color.dimText)
+        }
     }
 
     private var statusText: String {
