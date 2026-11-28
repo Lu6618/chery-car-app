@@ -500,7 +500,8 @@ private struct SceneCarView: UIViewRepresentable {
         var isTopView: Bool { isTop }
         private var yaw: Float = 0
         private var lastPanEnd: Date = .distantPast
-        private var resumeWork: DispatchWorkItem?
+        /// 纵向拖动控制的相机俯仰角（绕车 orbit）：基准 0.196 rad 与默认相机位 (2.85,1.18,2.85) 对应
+        private var orbitElevation: Float = 0.196
 
         /// 俯视时车头朝上的目标 yaw（模型原始朝向车头 +Z，俯视相机屏幕上 = -Z，故转 π）
         static let topViewYawBase: Float = .pi
@@ -586,38 +587,42 @@ private struct SceneCarView: UIViewRepresentable {
             carPivot = pivot
         }
 
-        /// 横向 360° 自动旋转（慢速，40 秒一圈，只转 yaw，永远看不到车底）
+        /// 横向 360° 自动旋转（32 秒一圈，只转 yaw，永远看不到车底）
         func startAutoRotate(_ pivot: SCNNode) {
-            let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 40)
+            let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 32)
             pivot.runAction(SCNAction.repeatForever(spin), forKey: "spin")
         }
 
-        /// 拖动旋转：只允许与自转同轴的横向旋转（yaw），约 0.32°/pt，从构造上杜绝翻出车底。
-        /// 拖动时暂停自转，松手 3 秒后恢复。
+        /// 拖动旋转（Lu v29 要求全角度）：横向转 yaw（车身自转轴），纵向绕车 orbit 相机做俯仰
+        /// （0.02–1.25 rad，从近地面仰看一路到近俯视，永远不钻到车底下）。
+        /// 拖动时暂停自转，松手立即恢复自转（不再等 3 秒）。
         @objc private func handlePan(_ g: UIPanGestureRecognizer) {
             guard !isTop, let pivot = carPivot, let view = g.view else { return }
             switch g.state {
             case .began:
-                resumeWork?.cancel()
                 pivot.removeAction(forKey: "spin")
                 yaw = pivot.eulerAngles.y
             case .ended, .cancelled, .failed:
                 lastPanEnd = Date()
-                resumeWork?.cancel()
-                let work = DispatchWorkItem { [weak self] in
-                    guard let self, let pivot = self.carPivot else { return }
-                    self.startAutoRotate(pivot)
-                }
-                resumeWork = work
-                DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: work)
+                startAutoRotate(pivot)
             default:
                 break
             }
-            guard g.state == .changed else { return }
+            guard g.state == .changed, let cam = cameraNode else { return }
             let t = g.translation(in: view)
             g.setTranslation(.zero, in: view)
             yaw += Float(t.x) * 0.0075
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
+            if t.y != 0 {
+                orbitElevation = min(1.25, max(0.02, orbitElevation - Float(t.y) * 0.005))
+                let d: Float = 4.109 // 3/4 视角的相机静止距离（与默认相机位一致）
+                let az: Float = .pi / 4
+                let ce = cos(orbitElevation)
+                restPos = SCNVector3(restTarget.x + d * ce * sin(az),
+                                     restTarget.y + d * sin(orbitElevation),
+                                     restTarget.z + d * ce * cos(az))
+                Self.setCamera(cam, position: restPos, target: restTarget, up: restUp)
+            }
         }
 
         /// 单击车辆：在俯视 / 3/4 视角间原地切换（首页下方内容随之换成车控面板 / 常规内容）。
@@ -632,7 +637,6 @@ private struct SceneCarView: UIViewRepresentable {
         func setTop(_ top: Bool) {
             guard let cam = cameraNode, let pivot = carPivot else { return }
             isTop = top
-            resumeWork?.cancel()
             pivot.removeAction(forKey: "spin")
             yaw = pivot.eulerAngles.y
             SCNTransaction.begin()
@@ -657,6 +661,7 @@ private struct SceneCarView: UIViewRepresentable {
                 restPos = SCNVector3(2.85, 1.18, 2.85)
                 restTarget = SCNVector3(0, 0.38, 0)
                 restUp = SCNVector3(0, 1, 0)
+                orbitElevation = 0.196
                 Self.setCamera(cam, position: restPos,
                                target: restTarget, up: restUp)
             }
