@@ -855,9 +855,15 @@ private struct SceneCarView: UIViewRepresentable {
         /// v72 起外观系统整体换成重建式：每次都从未被改过的原始副本出发，不留累积状态。
         private var pristineMats: [ObjectIdentifier: [SCNMaterial]] = [:]
 
-        /// 当前车灯 emission 强度（applyEffectiveState 的灯光分支维护：开 1.6 / 关 0）。
-        /// rebuild 时写回新材质，保证换外观参数不会把正在亮的灯冲灭。
+        /// 当前车灯 emission 强度（v75 起由 applyLampState 统一维护并同步：
+        /// 开 2.5 / 关 0）。rebuild 循环内先行写入新材质时取它，收尾的
+        /// applyLampState 再按 currentLightsOn 校准到权威值。
         var currentLightIntensity: CGFloat = 0
+
+        /// 当前车灯开关（v75）：applyEffectiveState 的灯光分支按有效状态维护。
+        /// 车灯生效不再依赖 rebuild 时缓存的材质引用——applyLampState 每次都按
+        /// token 现场重新收集在场材质、按本开关写 emission 分色 + 强度。
+        var currentLightsOn: Bool = false
 
         /// 灯组节点名 token（usd-core 逐 prim 核过）：大灯两件 / 尾灯四件
         private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"]
@@ -894,7 +900,9 @@ private struct SceneCarView: UIViewRepresentable {
         /// 同一套分支规则写外观参数，最后 geo.materials 整体替换成新数组。
         /// 遍历走 geometryNodes（递归整棵 pivot），门/天窗 pivot 内的节点天然覆盖。
         /// 灯组在替换后按节点名 token 写入分色 emission（大灯纯白 / 尾灯红，Lu 定），
-        /// 强度取 currentLightIntensity；headlightMats/taillightMats 随之指向新材质。
+        /// 强度先取 currentLightIntensity，收尾再由 applyLampState 按 currentLightsOn
+        /// 现场收集校准（v75 自洽结构：重建换掉材质后立刻按当前状态补写，杜绝冲灯与
+        /// 引用脱节）；headlightMats/taillightMats 随之指向新材质（仅作记录，生效不靠它）。
         /// 返回收集到的车漆材质（同步 paintMaterials）。
         @discardableResult
         func rebuildAppearance(_ root: SCNNode, paint: UIColor,
@@ -938,9 +946,49 @@ private struct SceneCarView: UIViewRepresentable {
             }
             headlightMats = heads
             taillightMats = tails
+            // 车灯收尾（v75）：材质刚被整体替换，立刻按当前开关现场收集补写
+            applyLampState(from: root)
             // 氛围灯光带跟随最新外观/覆盖状态收尾（光带未建时内部 no-op）
             updateAmbientStrips()
             return paintMats
+        }
+
+        /// 车灯生效（v75 自洽结构）：每次调用都从 root 子树按 token 现场重新收集
+        /// 大灯/尾灯材质，直接写 emission 分色（大灯纯白 / 尾灯红）+ 当前强度
+        ///（currentLightsOn ? 2.5 : 0；2.5 保证亮场景下也看得见，v74 的 1.6 偏弱）。
+        /// 为什么不用缓存：v74 及以前靠 rebuild 时收集的 headlightMats/taillightMats
+        /// 引用、由状态分支改 intensity——rebuild 整体替换材质对象，只要任一路径让
+        /// 引用与在场材质脱节，开关就写进已下场的旧材质（Lu 实测 v74 演示开灯无
+        /// 反应；全链静态审计未 convict 到单一断点，故改结构绕开：状态只存
+        /// currentLightsOn 一个权威值，生效永远现场收集）。headlightMats/
+        /// taillightMats 顺手同步为本次收集结果，仅作记录。
+        /// 调用点：applyEffectiveState 灯光分支（事务内，保留 0.4 秒淡变）、
+        /// rebuildAppearance 收尾（重建后立刻补写）。
+        func applyLampState(from root: SCNNode? = nil) {
+            guard let root = root ?? carPivot else { return }
+            let intensity: CGFloat = currentLightsOn ? 2.5 : 0
+            currentLightIntensity = intensity
+            var heads: [SCNMaterial] = []
+            var tails: [SCNMaterial] = []
+            for node in geometryNodes(root) {
+                guard let geo = node.geometry else { continue }
+                let nodeName = (node.name ?? "").lowercased()
+                if Self.headlightTokens.contains(where: { nodeName.contains($0) }) {
+                    for m in geo.materials {
+                        m.emission.contents = UIColor.white
+                        m.emission.intensity = intensity
+                    }
+                    heads.append(contentsOf: geo.materials)
+                } else if Self.taillightTokens.contains(where: { nodeName.contains($0) }) {
+                    for m in geo.materials {
+                        m.emission.contents = UIColor(red: 1.0, green: 0.06, blue: 0.04, alpha: 1)
+                        m.emission.intensity = intensity
+                    }
+                    tails.append(contentsOf: geo.materials)
+                }
+            }
+            headlightMats = heads
+            taillightMats = tails
         }
 
         /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建
@@ -1228,7 +1276,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 一面后视镜的动画骨架：内侧下缘子 pivot + 折叠目标 yaw（符号见 makeMirrorRig）
         private struct MirrorRig {
             let pivot: SCNNode
-            let foldedAngle: Float        // 左 −75° / 右 +75°（v73 实机修正）
+            let foldedAngle: Float        // 左 +75° / 右 −75°（v75 标准帧，见 makeMirrorRig）
         }
 
         private var doorRigs: [DoorRig?] = []   // 顺序：左前 / 右前 / 左后 / 右后
@@ -1295,15 +1343,22 @@ private struct SceneCarView: UIViewRepresentable {
             return (mn, mx)
         }
 
-        /// 建 pivot 并把 nodes 保世界变换地挂到它下面（铰链旋转的地基）
+        /// 建 pivot 并把 nodes 保世界变换地挂到它下面（铰链旋转的地基）。
+        /// v75 协议（顺序写错就全车散架）：pivot 先加进 parent 并设好 position
+        ///（= parent 空间的铰链点）；再逐个节点在它还挂在原父级时求
+        /// pivot.convertTransform(node.transform, from: node.parent)，然后才摘下、
+        /// 挂入、回填该 transform。调用方须保证 hinge 与 nodes 的包围盒都在
+        /// parent 的空间里求（rig 的 parent 自 v75 起一律是 carRoot，见 setupModelState）。
         private func makePivot(parent: SCNNode, at hinge: SCNVector3, nodes: [SCNNode]) -> SCNNode {
             let pivot = SCNNode()
-            pivot.position = hinge
             parent.addChildNode(pivot)
+            pivot.position = hinge
             for node in nodes {
-                let world = node.worldTransform
+                guard let oldParent = node.parent else { continue }
+                let t = pivot.convertTransform(node.transform, from: oldParent)
+                node.removeFromParentNode()
                 pivot.addChildNode(node)
-                node.transform = pivot.convertTransform(world, from: nil)
+                node.transform = t
             }
             return pivot
         }
@@ -1312,6 +1367,13 @@ private struct SceneCarView: UIViewRepresentable {
         /// 天窗 / 后备箱 pivot 化。材质不在这里碰：玻璃与车灯已并入 v72 的外观重建
         ///（rebuildAppearance 在 makeUIView 里先于本函数执行；旧版在这里 clone 玻璃/
         /// 车灯材质与重建双路打架，已整段删除）。只动展示层。
+        /// v75 坐标系重建：车门 / 天窗 / 后备箱的 rig pivot 一律改挂 carRoot、铰链
+        /// 一律在 carRoot 空间求。此前 pivot 建在各零件原来的 FBX Xform 父节点下，
+        /// 那些父级帧相对车身是转过的，pivot 的本地 X/Y 轴在车空间里是斜的——
+        /// 绕 X 转出后备箱斜掀、绕 Y 转出后视镜往外翻（v72/v73 两版翻符号都治不好，
+        /// 正是轴歪的指纹）。carRoot 是标准右手帧（X 车宽、Y 上、Z 车长、+Z 车头），
+        /// v75 起全部角度常量按标准帧验算取值。后视镜 rig 仍挂门 pivot 内随门联动
+        ///（门 pivot 帧已正，关闭时与车空间一致，镜内相对关系不变）。
         func setupModelState(_ carRoot: SCNNode) {
             // —— 3. 四门 pivot（铰链按门组 bbox 运行时求）——
             doorRigs = ["lf_door_", "rf_door_", "lr_door_", "rr_door_"].map { prefix in
@@ -1328,10 +1390,11 @@ private struct SceneCarView: UIViewRepresentable {
             let panelNodes = topmostNodes(carRoot) { name in
                 name.contains("car_body_top_glass") && !name.contains("car_body_top_glass_1")
             }
-            if let first = panelNodes.first, let parent = first.parent {
-                let bb = unionBBox(panelNodes.flatMap { geometryNodes($0) }, in: parent)
+            if !panelNodes.isEmpty {
+                // v75：铰链在 carRoot 空间求、pivot 挂 carRoot（不再用零件原 FBX 父级）
+                let bb = unionBBox(panelNodes.flatMap { geometryNodes($0) }, in: carRoot)
                 let hinge = SCNVector3((bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, bb.max.z - 0.02)
-                let pivot = makePivot(parent: parent, at: hinge, nodes: panelNodes)
+                let pivot = makePivot(parent: carRoot, at: hinge, nodes: panelNodes)
                 sunroofPivot = pivot
                 sunroofHome = pivot.position
                 sunroofSlide = (bb.max.z - bb.min.z) * 0.82
@@ -1347,16 +1410,17 @@ private struct SceneCarView: UIViewRepresentable {
             let trunkNodes = topmostNodes(carRoot) { name in
                 name.contains("trunk_")
             }
-            if let first = trunkNodes.first, let parent = first.parent {
+            if !trunkNodes.isEmpty {
                 // 铰链只按盖面两件（trunk_cheqi*）的并集 bbox 求：实测盖面
-                // y 最高 1.17、z 最前 −1.85，铰链落在盖子前上缘
+                // y 最高 1.17、z 最前 −1.85，铰链落在盖子前上缘。
+                // v75：bbox 改在 carRoot 空间求、pivot 挂 carRoot（标准帧，见 setupModelState 头注）
                 let lidGeos = trunkNodes.flatMap { geometryNodes($0) }.filter {
                     ($0.name ?? "").lowercased().contains("trunk_cheqi")
                 }
                 let bb = unionBBox(lidGeos.isEmpty ? trunkNodes.flatMap { geometryNodes($0) } : lidGeos,
-                                   in: parent)
+                                   in: carRoot)
                 let hinge = SCNVector3(0, bb.max.y - 0.03, bb.max.z - 0.02)
-                trunkPivot = makePivot(parent: parent, at: hinge, nodes: trunkNodes)
+                trunkPivot = makePivot(parent: carRoot, at: hinge, nodes: trunkNodes)
             }
 
             // —— 6. 氛围灯光带（v73：环绕式光带，替代 v72 的整面内饰发光）——
@@ -1437,7 +1501,10 @@ private struct SceneCarView: UIViewRepresentable {
         /// 玻璃顶层节点单独留引用供升降（在 pivot 内，下滑改 local y，与开门互不冲突）
         private func makeDoorRig(_ carRoot: SCNNode, prefix: String) -> DoorRig? {
             let tops = topmostNodes(carRoot) { $0.contains(prefix) }
-            guard let first = tops.first, let parent = first.parent else { return nil }
+            guard !tops.isEmpty else { return nil }
+            // v75：pivot 挂 carRoot、铰链在 carRoot 空间求（不再用零件原 FBX 父级——
+            // 父级帧是歪的，pivot 本地轴跟着歪，开门/折镜的旋转轴都不在车空间里）
+            let parent = carRoot
             // 铰链按门板件（漆面/骨架/塑料/金属）并集 bbox 求：玻璃、饰条、后视镜不参与
             // （后视镜外伸会把铰链 x 拉偏），但 reparent 时整门都跟走
             let allGeos = tops.flatMap { geometryNodes($0) }
@@ -1475,10 +1542,12 @@ private struct SceneCarView: UIViewRepresentable {
         /// 哪件缺失就少收哪件（镜片必在，缺了整面镜 rig 不建）。
         /// 铰链点取三件并集 bbox 的内侧下缘：x = 靠车身中线的一侧（左镜 min.x / 右镜 max.x）、
         /// y = min.y、z = 前后中点——贴着镜座根部转，收拢轨迹最像真车电动折叠。
-        /// 折叠符号（v73 实机修正）：v72 按标准右手系验算取左 +75° / 右 −75°，
-        /// 实机整组朝车头方向翻（俯视截图实证）——本模型父级坐标系的旋转方向与
-        /// 验算假设相反（与后备箱 X 轴同病）。v73 左右互换：左 −75° / 右 +75°，
-        /// 镜体向车尾收拢贴门。
+        /// 折叠符号（v75 标准帧）：v72 取左 +75° / 右 −75° 实机朝车头翻、v73 互换
+        /// 后又往外翻且不完整——两版符号都错，根因不在符号而在轴：镜 pivot 当时挂在
+        /// FBX 父级帧下，本地 Y 轴在车空间里是斜的。v75 门 pivot 已改挂 carRoot
+        ///（标准帧），镜 pivot 在门内相对关系不变、帧随之归正，符号恢复标准帧
+        /// 验算：铰链在内侧、镜体在铰链外侧（左侧 +X 方向），左镜 +75° 绕 Y 使
+        /// 外侧点 z 变负 = 向车尾收拢贴门；右镜镜像 −75°。
         private func makeMirrorRig(_ carRoot: SCNNode, prefix: String) -> MirrorRig? {
             let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c"]
             // 组合谓词一把收：topmost 语义保证收到的节点互不为祖先/后代
@@ -1497,7 +1566,7 @@ private struct SceneCarView: UIViewRepresentable {
                                    (bb.min.z + bb.max.z) / 2)
             let pivot = makePivot(parent: parent, at: hinge, nodes: nodes)
             return MirrorRig(pivot: pivot,
-                             foldedAngle: (left ? Float(-75) : Float(75)) * .pi / 180)
+                             foldedAngle: (left ? Float(75) : Float(-75)) * .pi / 180)
         }
 
         /// 演示氛围灯覆盖（v72）：由 setDemoState 从演示快照的 ambientOn 同步；
@@ -1548,16 +1617,15 @@ private struct SceneCarView: UIViewRepresentable {
             let prev = lastEffectiveState
             lastEffectiveState = s
 
-            // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变（v72：亮度 1.0 → 1.6，
-            // 且同步维护 currentLightIntensity，外观重建时写回新材质不冲灯）
+            // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变。v75：有效状态存进
+            // currentLightsOn 后在事务内调 applyLampState 现场收集生效（强度 2.5）；
+            // 不再往 rebuild 缓存的材质引用里写 intensity（脱节时灯不亮，见彼处注释）
             if first || prev?.lightsOn != s.lightsOn {
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = first ? 0 : 0.4
                 SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                let v: CGFloat = s.lightsOn ? 1.6 : 0
-                currentLightIntensity = v
-                for m in headlightMats { m.emission.intensity = v }
-                for m in taillightMats { m.emission.intensity = v }
+                currentLightsOn = s.lightsOn
+                applyLampState()
                 SCNTransaction.commit()
             }
 
@@ -1599,13 +1667,15 @@ private struct SceneCarView: UIViewRepresentable {
                 SCNTransaction.commit()
             }
 
-            // 后备箱：前上缘 pivot 绕 X −48° 掀盖（实机方向以 v73 为准：
-            // 本模型父级坐标系 X 旋转方向与标准帧相反，v72 的 +48° 把盖子转进了箱体内）
+            // 后备箱：前上缘 pivot 绕 X +48° 掀盖（v75 标准帧验算：pivot 已挂
+            // carRoot，铰链在盖前上缘、盖后缘 z 为负，+X 旋转后缘升起）。
+            // 历史：v72 在 FBX 父级歪轴下 +48° 把盖转进箱体、v73 翻 −48° 又斜掀——
+            // 都是轴歪的症状，帧归正后恢复 +48°，别再翻符号。
             if let pivot = trunkPivot, first || prev?.trunkOpen != s.trunkOpen {
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = first ? 0 : 0.7
                 SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                pivot.eulerAngles = SCNVector3(s.trunkOpen ? Float(-48) * .pi / 180 : 0, 0, 0)
+                pivot.eulerAngles = SCNVector3(s.trunkOpen ? Float(48) * .pi / 180 : 0, 0, 0)
                 SCNTransaction.commit()
             }
 
