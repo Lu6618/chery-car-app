@@ -316,7 +316,7 @@ struct DetailView: View {
                         }
                         .padding(.horizontal, 10)
                         .padding(.vertical, 10)
-                        .frame(maxWidth: .infinity, height: Self.stateModuleHeight, alignment: .topLeading)
+                        .frame(maxWidth: .infinity, minHeight: Self.stateModuleHeight, maxHeight: Self.stateModuleHeight, alignment: .topLeading)
                         .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
                     }
                 }
