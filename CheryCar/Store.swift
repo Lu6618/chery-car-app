@@ -150,13 +150,26 @@ final class AppStore: ObservableObject {
                 if result == 0 { break }
             }
             if result == 0 {
-                doorPhase = .success("\(name)成功")
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
                 await refresh()
             } else {
-                doorPhase = .failed("执行结果未确认（result=\(result)）")
+                setTerminalPhase(.failed("执行结果未确认（result=\(result)）"), clearAfter: 4)
             }
         } catch {
-            doorPhase = .failed((error as? APIError)?.message ?? error.localizedDescription)
+            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+        }
+    }
+
+    /// 终态反馈（成功/失败）到时自动消失，免得一直挂在界面上（Lu v27 实测「解锁成功」不消失）
+    private var doorPhaseStamp = 0
+    private func setTerminalPhase(_ phase: DoorPhase, clearAfter seconds: Double) {
+        doorPhase = phase
+        doorPhaseStamp += 1
+        let stamp = doorPhaseStamp
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            guard let self, self.doorPhaseStamp == stamp else { return }
+            self.doorPhase = .idle
         }
     }
 

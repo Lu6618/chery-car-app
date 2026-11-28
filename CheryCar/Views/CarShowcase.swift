@@ -552,11 +552,18 @@ private struct SceneCarView: UIViewRepresentable {
             guard let cam = cameraNode else { return }
             switch g.state {
             case .changed:
-                // 放大上限按当前视角的静止距离算：相机离车不小于 3.0，否则贴太近会穿进车身（穿模）
                 let dx = restPos.x - restTarget.x, dy = restPos.y - restTarget.y, dz = restPos.z - restTarget.z
                 let restDist = sqrt(dx * dx + dy * dy + dz * dz)
-                let fMax = max(Float(1.0), restDist / 3.0)
-                let f = min(max(Float(g.scale), 0.6), fMax)
+                // 放大下限距离随车身当前朝向算：正对车头/车尾时视线方向上是半长 2.2、
+                // 侧面只有半宽 0.92，再留 1.0 余量。之前固定 3.0 只够侧面，正对时
+                // 车头离相机只剩 0.8，近平面一切就穿模（Lu v27 实测）。
+                var minDist: Float = 3.0
+                if !isTopView, let pivot = carPivot {
+                    let rel = pivot.presentation.eulerAngles.y - atan2(dx, dz)
+                    minDist = 2.2 * abs(cos(rel)) + 0.92 * abs(sin(rel)) + 1.0
+                }
+                let fMax = max(Float(1.0), restDist / minDist)
+                let f = min(max(Float(g.scale), 0.6), min(fMax, 2.0))
                 let p = SCNVector3(restTarget.x + (restPos.x - restTarget.x) / f,
                                    restTarget.y + (restPos.y - restTarget.y) / f,
                                    restTarget.z + (restPos.z - restTarget.z) / f)
