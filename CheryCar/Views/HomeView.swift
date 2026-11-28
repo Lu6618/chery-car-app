@@ -12,49 +12,48 @@ struct HomeView: View {
     @State private var topMode = false
 
     var body: some View {
-        // 首页固定一屏、不滚动：拖动 3D 模型不会再带着页面上下滑动（刷新走顶栏按钮）
-        VStack(spacing: 0) {
-            header
-                .entrance(0)
-            // 油量/续航只在 3/4 首页显示；俯视模式隐藏，让位给更大的模型
-            if !topMode {
-                statusStrip
-                    .padding(.top, 22)
-                    .entrance(0)
-                    .transition(.opacity)
-            }
+        // 首页固定一屏、不滚动：3D 板块铺满全屏做 App 背景（Lu v36 定版），
+        // 顶栏 / 状态 / 按钮全部浮在板块上；拖动旋转模型时不带页面滑动（刷新走顶栏按钮）。
+        ZStack {
             CarShowcase(onTopModeChange: { topMode = $0 })
-                .frame(height: topMode ? 380 : 340)
-                .padding(.top, 10)
-                .padding(.horizontal, -Space.pagePad)
+                .ignoresSafeArea()
                 .entrance(1)
-            if topMode {
-                // 俯视模式：下方原地换成车控面板（不跳页，同一个 3D 视图切视角）
-                ControlPanelView()
-                    .padding(.top, 10)
-                    .transition(.opacity)
-            } else {
-                VStack(spacing: 0) {
-                    feedback
-                        .padding(.top, 10)
-                    heroControls
-                        .padding(.top, 76)
+            VStack(spacing: 0) {
+                header
+                    .entrance(0)
+                // 油量/续航只在 3/4 首页显示；俯视模式隐藏
+                if !topMode {
+                    statusStrip
+                        .padding(.top, 22)
+                        .entrance(0)
+                        .transition(.opacity)
                 }
-                .transition(.opacity)
+                Spacer(minLength: 0)
+                if let err = store.refreshError {
+                    Text(err)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.redSoft)
+                        .padding(.bottom, 12)
+                }
+                if topMode {
+                    // 俯视模式：底部换成车控面板（淡入 + 上浮，与相机飞行动画同步）
+                    ControlPanelView()
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                } else {
+                    VStack(spacing: 0) {
+                        feedback
+                        heroControls
+                            .padding(.top, 76)
+                    }
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
             }
-            if let err = store.refreshError {
-                Text(err)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.redSoft)
-                    .padding(.top, 12)
-            }
-            Spacer(minLength: 0)
+            .padding(.horizontal, Space.pagePad)
+            .padding(.top, 10)
+            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .padding(.horizontal, Space.pagePad)
-        .padding(.top, 10)
-        .padding(.bottom, 20)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .animation(.easeInOut(duration: 0.3), value: topMode)
+        .animation(.easeInOut(duration: 0.45), value: topMode)
     }
 
     // MARK: 顶栏

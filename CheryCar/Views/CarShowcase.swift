@@ -124,7 +124,10 @@ struct CarShowcase: View {
                 tireLabel("右后", rr, alignment: .trailing)
             }
         }
-        .padding(6)
+        // 全屏板块下：上排标签贴近顶栏下方，下排标签避开底部车控面板，环绕俯视车身
+        .padding(.horizontal, 14)
+        .padding(.top, 108)
+        .padding(.bottom, 372)
         .transition(.opacity)
     }
 
@@ -180,8 +183,8 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
-        Coordinator.setCamera(camNode, position: SCNVector3(2.49, 1.06, 2.49),
-                              target: SCNVector3(0, 0.38, 0), up: SCNVector3(0, 1, 0))
+        Coordinator.setCamera(camNode, position: SCNVector3(4.86, 0.53, 4.86),
+                              target: SCNVector3(0, -0.8, 0), up: SCNVector3(0, 1, 0))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
@@ -254,6 +257,14 @@ private struct SceneCarView: UIViewRepresentable {
         // 反射地面与背景同色同步（换背景色时地板不留色差）
         if let floor = uiView.scene?.rootNode.childNode(withName: "reflectFloor", recursively: false) {
             floor.geometry?.firstMaterial?.diffuse.contents = bg
+        }
+        // 视角按板块宽高比校正：3/4 视图锁定水平视角 55°（全屏竖板块下车不被左右裁切、
+        // 默认大小由相机距离决定），俯视保持 60°（大小与之前带状布局一致）
+        if let cam = context.coordinator.cameraNode?.camera,
+           uiView.bounds.width > 0, uiView.bounds.height > 0 {
+            let aspect = Float(uiView.bounds.width / uiView.bounds.height)
+            cam.fieldOfView = context.coordinator.isTopView ? 60
+                : CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
         }
         uiView.scene?.lightingEnvironment.intensity =
             Self.envIntensity(bg) * (context.coordinator.isTopView ? 0.35 : 1.0)
@@ -500,8 +511,8 @@ private struct SceneCarView: UIViewRepresentable {
         let onTopViewChange: (Bool) -> Void
         private var isTop = false
         /// 当前视角的默认相机位（捏合缩放以此为基准，松手弹回这里）
-        private var restPos = SCNVector3(2.49, 1.06, 2.49)
-        private var restTarget = SCNVector3(0, 0.38, 0)
+        private var restPos = SCNVector3(4.86, 0.53, 4.86)
+        private var restTarget = SCNVector3(0, -0.8, 0)
         private var restUp = SCNVector3(0, 1, 0)
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
@@ -622,8 +633,8 @@ private struct SceneCarView: UIViewRepresentable {
                 startAutoRotate(pivot)
                 // 松手恢复固定角度：飞回标准 3/4 视角（rest 基准同步复位，捏合以此为基准）
                 if let cam = cameraNode {
-                    restPos = SCNVector3(2.49, 1.06, 2.49)
-                    restTarget = SCNVector3(0, 0.38, 0)
+                    restPos = SCNVector3(4.86, 0.53, 4.86)
+                    restTarget = SCNVector3(0, -0.8, 0)
                     restUp = SCNVector3(0, 1, 0)
                     SCNTransaction.begin()
                     SCNTransaction.animationDuration = 0.55
@@ -701,19 +712,25 @@ private struct SceneCarView: UIViewRepresentable {
                 scene.lightingEnvironment.intensity = baseEnvIntensity * (top ? 0.35 : 1.0)
             }
             spotNode?.light?.intensity = top ? 120 : 400
+            // 视角同步切换：俯视保持 60°（大小与之前一致），3/4 按板块宽高比锁定水平视角 55°
+            if let bounds = scnView?.bounds, bounds.width > 0, bounds.height > 0 {
+                let aspect = Float(bounds.width / bounds.height)
+                cam.camera?.fieldOfView = top ? 60
+                    : CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
+            }
             if top {
                 let twoPi: Float = .pi * 2
                 let target = Self.topViewYawBase + twoPi * ((yaw - Self.topViewYawBase) / twoPi).rounded()
                 yaw = target
                 pivot.eulerAngles = SCNVector3(0, target, 0)
-                restPos = SCNVector3(0, 4.3, 0.02)
-                restTarget = SCNVector3(0, 0.3, 0)
+                restPos = SCNVector3(0, 7.9, 2.36)
+                restTarget = SCNVector3(0, 0.3, 2.34)
                 restUp = SCNVector3(0, 0, -1)
                 Self.setCamera(cam, position: restPos,
                                target: restTarget, up: restUp)
             } else {
-                restPos = SCNVector3(2.49, 1.06, 2.49)
-                restTarget = SCNVector3(0, 0.38, 0)
+                restPos = SCNVector3(4.86, 0.53, 4.86)
+                restTarget = SCNVector3(0, -0.8, 0)
                 restUp = SCNVector3(0, 1, 0)
                 Self.setCamera(cam, position: restPos,
                                target: restTarget, up: restUp)
