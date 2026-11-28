@@ -1,4 +1,5 @@
 import Foundation
+import CoreLocation
 
 /// 高德 Web 服务（REST）：坐标 → 地址文本（逆地理编码）。
 /// Key 只来自设置页手填（app.amapKey，只存本机，不内置默认值）；
@@ -35,5 +36,21 @@ enum AmapAPI {
             return addr
         }
         return nil
+    }
+}
+
+/// 地名解析统一入口：高德优先（国内 POI 全），拿不到回退系统 CLGeocoder；
+/// 都没有返回 nil（调用方显示「未知地点」，不回退显示坐标——Lu 定）。
+enum PlaceName {
+    static func resolve(lat: Double, lon: Double) async -> String? {
+        if let a = await AmapAPI.regeocode(lat: lat, lon: lon) { return a }
+        let location = CLLocation(latitude: lat, longitude: lon)
+        let placemarks = try? await CLGeocoder().reverseGeocodeLocation(location)
+        guard let p = placemarks?.first else { return nil }
+        if let name = p.name, !name.isEmpty { return name }
+        let parts = [p.locality, p.subLocality, p.thoroughfare]
+            .compactMap { $0 }
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined()
     }
 }

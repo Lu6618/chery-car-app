@@ -13,6 +13,11 @@
 			</array>
 		</dict>
 	</array>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>iosamap</string>
+		<string>baidumap</string>
+	</array>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用于计算您与车辆之间的距离</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>

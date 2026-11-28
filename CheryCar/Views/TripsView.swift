@@ -23,6 +23,12 @@ struct TripRecord: Identifiable {
 
     var pointCount: Int { points.count }
 
+    /// 百公里油耗 L/100km（用油量 ÷ 里程 × 100，Lu v62 要的口径）；无油量/里程时为 nil
+    var avgConsumption: Double? {
+        guard mileageKm > 0, fuelL > 0 else { return nil }
+        return fuelL / mileageKm * 100
+    }
+
     var startHHmm: String { startTime.count >= 16 ? String(startTime.dropFirst(11).prefix(5)) : startTime }
     var endHHmm: String { endTime.count >= 16 ? String(endTime.dropFirst(11).prefix(5)) : endTime }
 
@@ -158,7 +164,7 @@ struct TripsView: View {
         return HStack(spacing: 0) {
             summaryGroup(value: String(format: "%.1f", totalKm), unit: "km", label: "总里程")
             Spacer()
-            summaryGroup(value: String(format: "%.2f", totalFuel), unit: "L", label: "总油耗")
+            summaryGroup(value: String(format: "%.2f", totalFuel), unit: "L", label: "总用油量")
             Spacer()
             summaryGroup(value: "\(store.trips.count)", unit: "段", label: "行程")
         }
@@ -190,7 +196,8 @@ struct TripsView: View {
         var stats: [String] = []
         if !t.avgSpeed.isEmpty { stats.append("平均 \(t.avgSpeed) km/h") }
         if !t.maxSpeed.isEmpty { stats.append("最高 \(t.maxSpeed) km/h") }
-        if t.fuelL > 0 { stats.append("油耗 \(String(format: "%.2f", t.fuelL)) L") }
+        if t.fuelL > 0 { stats.append("用油量 \(String(format: "%.2f", t.fuelL)) L") }
+        if let avg = t.avgConsumption { stats.append("油耗 \(String(format: "%.1f", avg)) L/100km") }
         if t.pointCount > 0 { stats.append("轨迹点 \(t.pointCount)") }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -241,6 +248,7 @@ struct TripDetailView: View {
     @State private var camera: MapCameraPosition = .automatic
     @State private var startName: String?
     @State private var endName: String?
+    @State private var namesResolved = false
 
     private var coords: [CLLocationCoordinate2D] { trip.points.map { $0.coordinate } }
 
@@ -284,11 +292,13 @@ struct TripDetailView: View {
                     Divider().overlay(Color.hairline)
                     StatusRow(label: "里程", value: String(format: "%.1f km", trip.mileageKm))
                     Divider().overlay(Color.hairline)
-                    StatusRow(label: "油耗", value: trip.fuelL > 0 ? String(format: "%.2f L", trip.fuelL) : "-")
+                    StatusRow(label: "用油量", value: trip.fuelL > 0 ? String(format: "%.2f L", trip.fuelL) : "-")
                     Divider().overlay(Color.hairline)
-                    StatusRow(label: "起点", value: placeText(startName, at: coords.first))
+                    StatusRow(label: "油耗", value: trip.avgConsumption.map { String(format: "%.1f L/100km", $0) } ?? "-")
                     Divider().overlay(Color.hairline)
-                    StatusRow(label: "终点", value: placeText(endName, at: coords.last))
+                    StatusRow(label: "起点", value: placeText(startName))
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "终点", value: placeText(endName))
                 }
                 .padding(.horizontal, Space.pagePad)
                 .padding(.vertical, 6)
@@ -300,10 +310,10 @@ struct TripDetailView: View {
         }
     }
 
-    private func placeText(_ name: String?, at coord: CLLocationCoordinate2D?) -> String {
+    /// 起终点只显示地名（Lu 定，不显示坐标）；解析中/解析不到分开提示
+    private func placeText(_ name: String?) -> String {
         if let name { return name }
-        guard let coord else { return "-" }
-        return String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
+        return namesResolved ? "未知地点" : "解析中…"
     }
 
     private func fitCamera() {
@@ -319,10 +329,11 @@ struct TripDetailView: View {
 
     private func loadNames() async {
         if let first = trip.points.first {
-            startName = await AmapAPI.regeocode(lat: first.lat, lon: first.lon)
+            startName = await PlaceName.resolve(lat: first.lat, lon: first.lon)
         }
         if let last = trip.points.last {
-            endName = await AmapAPI.regeocode(lat: last.lat, lon: last.lon)
+            endName = await PlaceName.resolve(lat: last.lat, lon: last.lon)
         }
+        namesResolved = true
     }
 }
