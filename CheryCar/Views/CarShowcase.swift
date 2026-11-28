@@ -391,7 +391,7 @@ private struct SceneCarView: UIViewRepresentable {
             let node = SCNNode(geometry: geo)
             if rear {
                 node.position = SCNVector3(0, Float(0.55 / s), Float(-2.212 / s))
-                node.eulerAngles = SCNVector3(0, .pi, 0)
+                node.eulerAngles = SCNVector3(0, Float.pi, 0)
             } else {
                 node.position = SCNVector3(0, Float(0.45 / s), Float(2.212 / s))
             }
