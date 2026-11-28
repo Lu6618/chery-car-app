@@ -1,7 +1,15 @@
 import SwiftUI
+import MapKit
+
+/// 轨迹点（官方 points 元素：只有经纬度字符串，无时间戳）
+struct TripPoint {
+    let lat: Double
+    let lon: Double
+    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
+}
 
 /// 一段行程（官方 vehicleTripRecord/oneDay 的 dataList 元素，字段经抓包实证）。
-/// points 只带经纬度、无时间戳：本版先做列表（时间/里程/油耗/速度），轨迹地图后加。
+/// v58 起带完整轨迹点，点卡片进详情看轨迹线。
 /// 注意官方还有个 distance 字段语义不明（数值与轨迹点量级接近），展示里程只用 mileage。
 struct TripRecord: Identifiable {
     let id: String
@@ -11,7 +19,9 @@ struct TripRecord: Identifiable {
     let fuelL: Double
     let avgSpeed: String    // km/h
     let maxSpeed: String    // km/h
-    let pointCount: Int
+    let points: [TripPoint]
+
+    var pointCount: Int { points.count }
 
     var startHHmm: String { startTime.count >= 16 ? String(startTime.dropFirst(11).prefix(5)) : startTime }
     var endHHmm: String { endTime.count >= 16 ? String(endTime.dropFirst(11).prefix(5)) : endTime }
@@ -30,6 +40,7 @@ struct TripRecord: Identifiable {
 struct TripsView: View {
     @EnvironmentObject private var store: AppStore
     @State private var day = Calendar.current.startOfDay(for: Date())
+    @State private var selected: TripRecord?
 
     private var isToday: Bool { Calendar.current.isDateInToday(day) }
 
@@ -75,7 +86,10 @@ struct TripsView: View {
                 } else {
                     summaryCard
                     ForEach(store.trips) { trip in
-                        tripCard(trip)
+                        Button { selected = trip } label: {
+                            tripCard(trip)
+                        }
+                        .buttonStyle(PressableButtonStyle())
                     }
                 }
             }
@@ -84,6 +98,9 @@ struct TripsView: View {
             .padding(.bottom, 34)
         }
         .task(id: day) { await store.loadTrips(day: day) }
+        .sheet(item: $selected) { trip in
+            TripDetailView(trip: trip)
+        }
     }
 
     // MARK: 日期翻页
@@ -180,6 +197,11 @@ struct TripsView: View {
                 Text("\(t.startHHmm) → \(t.endHHmm)")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
+                if t.pointCount >= 2 {
+                    Text("看轨迹 ›")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                }
                 Spacer()
                 if !t.durationText.isEmpty {
                     Text(t.durationText)
@@ -208,5 +230,99 @@ struct TripsView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+    }
+}
+
+// MARK: - 行程详情（轨迹线地图 + 起终点地名）
+
+struct TripDetailView: View {
+    let trip: TripRecord
+    @Environment(\.dismiss) private var dismiss
+    @State private var camera: MapCameraPosition = .automatic
+    @State private var startName: String?
+    @State private var endName: String?
+
+    private var coords: [CLLocationCoordinate2D] { trip.points.map { $0.coordinate } }
+
+    var body: some View {
+        ZStack {
+            AppBackground()
+            VStack(spacing: 0) {
+                HStack {
+                    Text("行程详情")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.softWhite)
+                    Spacer()
+                    Button("关闭") { dismiss() }
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                        .buttonStyle(PressableButtonStyle())
+                }
+                .padding(.horizontal, Space.pagePad)
+                .padding(.vertical, 14)
+
+                if coords.count >= 2 {
+                    Map(position: $camera) {
+                        MapPolyline(coordinates: coords)
+                            .stroke(Color(hex: 0x2F7CF6), lineWidth: 4)
+                        Marker("起点", systemImage: "circle.fill", coordinate: coords.first!)
+                            .tint(Color.mint)
+                        Marker("终点", systemImage: "flag.fill", coordinate: coords.last!)
+                            .tint(Color.redSoft)
+                    }
+                    .mapStyle(.standard(elevation: .flat, emphasis: .muted))
+                    .frame(maxHeight: .infinity)
+                } else {
+                    Text("这段行程没有轨迹点")
+                        .font(.system(size: 14))
+                        .foregroundStyle(Color.dimText)
+                        .frame(maxHeight: .infinity)
+                }
+
+                VStack(spacing: 0) {
+                    StatusRow(label: "时间", value: "\(trip.startHHmm) → \(trip.endHHmm)（\(trip.durationText)）")
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "里程", value: String(format: "%.1f km", trip.mileageKm))
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "油耗", value: trip.fuelL > 0 ? String(format: "%.2f L", trip.fuelL) : "-")
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "起点", value: placeText(startName, at: coords.first))
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "终点", value: placeText(endName, at: coords.last))
+                }
+                .padding(.horizontal, Space.pagePad)
+                .padding(.vertical, 6)
+            }
+        }
+        .task {
+            fitCamera()
+            await loadNames()
+        }
+    }
+
+    private func placeText(_ name: String?, at coord: CLLocationCoordinate2D?) -> String {
+        if let name { return name }
+        guard let coord else { return "-" }
+        return String(format: "%.5f, %.5f", coord.latitude, coord.longitude)
+    }
+
+    private func fitCamera() {
+        guard coords.count >= 2 else { return }
+        let lats = coords.map { $0.latitude }
+        let lons = coords.map { $0.longitude }
+        let center = CLLocationCoordinate2D(latitude: (lats.min()! + lats.max()!) / 2,
+                                              longitude: (lons.min()! + lons.max()!) / 2)
+        let span = MKCoordinateSpan(latitudeDelta: max((lats.max()! - lats.min()!) * 1.35, 0.008),
+                                    longitudeDelta: max((lons.max()! - lons.min()!) * 1.35, 0.008))
+        camera = .region(MKCoordinateRegion(center: center, span: span))
+    }
+
+    private func loadNames() async {
+        if let first = trip.points.first {
+            startName = await AmapAPI.regeocode(lat: first.lat, lon: first.lon)
+        }
+        if let last = trip.points.last {
+            endName = await AmapAPI.regeocode(lat: last.lat, lon: last.lon)
+        }
     }
 }

@@ -25,8 +25,10 @@ struct DetailView: View {
                     .entrance(4)
                 tripsEntry
                     .entrance(5)
-                footerInfo
+                locationEntry
                     .entrance(6)
+                footerInfo
+                    .entrance(7)
                 if metrics.isEmpty && stateRows().isEmpty {
                     Text("暂无状态数据，下拉刷新试试")
                         .font(.system(size: 14))
@@ -320,6 +322,40 @@ struct DetailView: View {
         }
         .buttonStyle(PressableButtonStyle())
         .padding(.top, 16)
+    }
+
+    // MARK: 车辆位置入口（v58 补回：v21 首页图标行移除后位置页一度无 UI 入口，只剩深链接）
+
+    private var locationEntry: some View {
+        Button { go(.location) } label: {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.softWhite.opacity(0.10))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: "location.fill")
+                        .font(.system(size: 15, weight: .light))
+                        .foregroundStyle(Color.titanium)
+                }
+                Text("车辆位置")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Text("当前定位")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.dimText)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 20))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .padding(.top, 10)
     }
 
     // MARK: 页脚（位置 / 数据时间）

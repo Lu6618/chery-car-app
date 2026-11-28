@@ -114,6 +114,11 @@ final class AppStore: ObservableObject {
             trips = raw.compactMap { t in
                 let start = tripStr(t["startTime"])
                 guard !start.isEmpty else { return nil }
+                let pts: [TripPoint] = (t["points"] as? [[String: Any]] ?? []).compactMap { p in
+                    guard let lat = Double(tripStr(p["lat"])),
+                          let lon = Double(tripStr(p["lon"])) else { return nil }
+                    return TripPoint(lat: lat, lon: lon)
+                }
                 return TripRecord(id: tripStr(t["keyId"]),
                                   startTime: start,
                                   endTime: tripStr(t["endTime"]),
@@ -121,7 +126,7 @@ final class AppStore: ObservableObject {
                                   fuelL: Double(tripStr(t["fuelConsumption"])) ?? 0,
                                   avgSpeed: tripStr(t["avgSpeed"]),
                                   maxSpeed: tripStr(t["maxSpeed"]),
-                                  pointCount: (t["points"] as? [Any])?.count ?? 0)
+                                  points: pts)
             }
         } catch {
             tripsError = (error as? APIError)?.message ?? error.localizedDescription

@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateNumber = ""
+    @AppStorage("app.amapKey") private var amapKey = ""
     @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
     @State private var pinInput = ""
     @State private var pinSaved = false
@@ -30,8 +31,10 @@ struct SettingsView: View {
                     .entrance(3)
                 group("蓝牙钥匙") { bleCard }
                     .entrance(4)
-                group("账号") { profileCard }
+                group("高德地图") { amapCard }
                     .entrance(5)
+                group("账号") { profileCard }
+                    .entrance(6)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
@@ -255,6 +258,29 @@ struct SettingsView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
+    }
+
+    // MARK: 高德地图 Key（行程起终点 / 车辆位置的地名解析；只存本机，可覆盖内置 key）
+
+    private var amapCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("API Key")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                TextField("留空 = 用内置 Key", text: $amapKey)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(Color.softWhite)
+                    .multilineTextAlignment(.trailing)
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+                    .frame(maxWidth: 200)
+            }
+            Text("把行程起终点、车辆位置的坐标解析成地名用；只存这台手机，不上传。内置已带你给的 Key，这里填了就以这里为准")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+        }
     }
 
     // MARK: 账号（「我的」入口：账号信息与退出登录在那页）

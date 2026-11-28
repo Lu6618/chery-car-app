@@ -89,6 +89,11 @@ struct LocationView: View {
     private func updatePlaceInfo() async {
         guard let coord = store.coordinate else { return }
         locator.requestDistance(to: coord)
+        // 地址优先高德逆地理（国内地点数据全），拿不到再回退系统解析
+        if let a = await AmapAPI.regeocode(lat: coord.latitude, lon: coord.longitude) {
+            addressText = a
+            return
+        }
         let location = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
         let placemarks = try? await CLGeocoder().reverseGeocodeLocation(location)
         if let placemark = placemarks?.first {
