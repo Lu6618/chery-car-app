@@ -32,6 +32,13 @@ struct CarShowcase: View {
     // 首页演示模式（v71）：演示状态是 HomeView 的内存态，经 props 下发——
     // demoState 非 nil = 手动模式全量覆盖；nil = 零覆盖（真实跟随 / 退出演示 / 动态跟随开）
     var demoState: CarModelState? = nil
+    /// 演示车灯直连通道（v79）：演示手动模式下 = HomeView 的 demoLightsOn，
+    /// 其余情形（未进演示 / 动态跟随 / 已退出）= nil。不经 CarModelState 快照
+    /// 与 Coordinator 合并层 diff，SceneCarView.updateUIView 直接送
+    /// Coordinator.applyDemoLights → setLights 落灯——车灯是前三轮唯一在
+    /// 快照链末端失效的项，本版给它一条绕过快照的独立通道（快照里的
+    /// lightsOn 字段保留不动，合并层分支仍在，两条路写同一个权威状态）。
+    var demoLights: Bool? = nil
     /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式
     var onEnterDemo: (() -> Void)? = nil
 
@@ -94,6 +101,7 @@ struct CarShowcase: View {
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
                              appearance: appearance,
                              demoState: demoState,
+                             demoLights: demoLights,
                              onTwoFingerDoubleTap: onEnterDemo,
                              modelState: modelState) { top in
                     topView = top
@@ -255,6 +263,9 @@ private struct SceneCarView: UIViewRepresentable {
     var appearance: ModelAppearance = ModelAppearance()
     /// 首页演示模式的手动覆盖快照（v71；nil = 零覆盖，模型跟随真实状态）
     var demoState: CarModelState? = nil
+    /// 演示车灯直连通道（v79；非 nil = 演示手动模式的车灯值，updateUIView
+    /// 直接送 Coordinator.applyDemoLights，不经快照/diff）
+    var demoLights: Bool? = nil
     /// 双指双击车模 → 进入演示模式（Coordinator 手势回调）
     var onTwoFingerDoubleTap: (() -> Void)? = nil
     let modelState: CarModelState
@@ -417,6 +428,10 @@ private struct SceneCarView: UIViewRepresentable {
         context.coordinator.setDemoState(demoState)
         // v66：车辆真实状态 → 模型动画（Coordinator 合并演示覆盖后按有效值去重，同值 no-op）
         context.coordinator.applyModelState(modelState)
+        // v79：车灯直连通道收尾——演示车灯值绕过快照/diff 直接落灯
+        //（Coordinator 内部按值去重，变了才调 setLights；放在 applyModelState
+        // 之后，让同一次更新里直连通道拥有最终话语权）
+        context.coordinator.applyDemoLights(demoLights)
         // 小组件用的本车模型渲染图：车漆/车牌变了才重渲（Coordinator 内部去重）
         context.coordinator.renderWidgetCarIfNeeded(paint: paint, plate: plate)
     }
@@ -855,17 +870,21 @@ private struct SceneCarView: UIViewRepresentable {
         /// v72 起外观系统整体换成重建式：每次都从未被改过的原始副本出发，不留累积状态。
         private var pristineMats: [ObjectIdentifier: [SCNMaterial]] = [:]
 
-        /// 当前车灯开关（v78）：applyEffectiveState 的灯光分支按有效状态维护，
-        /// 是灯光的唯一权威状态。applyLampState 只把它写进自建灯材质（lampMats）
-        /// 的 emission，不再经任何 USD 派生材质或重建路径（见 setupLampMaterials）。
+        /// 当前车灯开关：灯光的唯一权威状态，v79 起只经 setLights(on:) 写入
+        /// （真实路径的合并层分支与演示直连通道都收口到它）。applyLampState
+        /// 只读它、把结果写进自建灯材质（lampMats），不再经任何 USD 派生
+        /// 材质或重建路径（见 setupLampMaterials）。
         var currentLightsOn: Bool = false
 
         /// 自建灯材质（v78）：setupLampMaterials 为每个灯几何新建的代码材质
         /// （与氛围灯光带的专用材质同构——光带在实机能亮，USD 派生材质副本上
-        /// 写 emission 三轮无效，故灯组整体换成这套）。isHead 决定 emission 分色
+        /// 写 emission 三轮无效，故灯组整体换成这套）。isHead 决定分色
         /// （大灯白 / 尾灯红，Lu 定）。rebuildAppearance 按 token 跳过灯几何、
         /// 永不碰这批材质；状态写入只剩 applyLampState 一条路。
-        private var lampMats: [(mat: SCNMaterial, isHead: Bool)] = []
+        /// v79：元组加 offDiffuse——setupLampMaterials 时逐材质保存的 pristine
+        /// diffuse.contents（贴图或颜色的原引用），供 applyLampState 的
+        /// diffuse 互换通道在关灯时原样换回。
+        private var lampMats: [(mat: SCNMaterial, isHead: Bool, offDiffuse: Any?)] = []
 
         /// 灯组节点名 token（usd-core 逐 prim 核过）：大灯两件 / 尾灯四件
         private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"]
@@ -952,9 +971,12 @@ private struct SceneCarView: UIViewRepresentable {
         /// ambient / specular / shininess / fresnelExponent / 双面等外观参数
         /// 照 pristine 抄——关灯时外观与此前一致；paint 等分支对灯几何的
         /// 原有处理自此让位给本机制（rebuildAppearance 按 token 跳过灯几何）。
-        /// 装好后由 lampMats 持有引用，applyLampState 是唯一的 emission 写入方。
+        /// 装好后由 lampMats 持有引用，applyLampState 是唯一的灯光写入方。
+        /// v79：每个新材质同时把 pristine 的 diffuse.contents 原引用存进
+        /// lampMats 的 offDiffuse（与装给新材质的是同一个引用）——关灯时
+        /// applyLampState 的 diffuse 通道靠它换回关灯外观。
         func setupLampMaterials(_ root: SCNNode) {
-            var lamps: [(mat: SCNMaterial, isHead: Bool)] = []
+            var lamps: [(mat: SCNMaterial, isHead: Bool, offDiffuse: Any?)] = []
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
@@ -981,7 +1003,7 @@ private struct SceneCarView: UIViewRepresentable {
                     m.fresnelExponent = src.fresnelExponent
                     m.isDoubleSided = src.isDoubleSided
                     fresh.append(m)
-                    lamps.append((mat: m, isHead: isHead))
+                    lamps.append((mat: m, isHead: isHead, offDiffuse: src.diffuse.contents))
                 }
                 geo.materials = fresh
             }
@@ -989,20 +1011,60 @@ private struct SceneCarView: UIViewRepresentable {
             applyLampState()
         }
 
-        /// 车灯生效（v78）：只遍历 Coordinator 持有的自建材质（lampMats）写
-        /// emission 分色（大灯纯白 / 尾灯红，Lu 定）+ 强度
-        ///（currentLightsOn ? 2.5 : 0）。旧的「按 token 现场收集 USD 派生
-        /// 材质」实现已删除，不留两套。
-        /// 调用点：applyEffectiveState 灯光分支（事务内，保留 0.4 秒淡变）、
-        /// setDemoState 收尾（无条件重申一次，堵状态路径的漏）、
-        /// setupLampMaterials 装好后（初始化）。
+        /// 车灯开关唯一入口（v79）：维护权威状态 currentLightsOn 并落灯。
+        /// 两条来路都收口到这里——真实路径（applyEffectiveState 灯光分支，
+        /// 触发条件不变）与演示直连通道（applyDemoLights）。调用方负责
+        /// SCNTransaction 淡变语境（两条来路都是 0.4 秒），本函数只写状态。
+        func setLights(on: Bool) {
+            currentLightsOn = on
+            applyLampState()
+        }
+
+        /// 演示车灯直连通道的落点（v79）：HomeView.demoLightsOn 经
+        /// CarShowcase.demoLights prop 直达 updateUIView，不经 CarModelState
+        /// 快照与 applyEffectiveState 的 diff（前三轮灯是快照链末端唯一失效
+        /// 的项，本版把这条路从快照里摘出来单独走）。值与上次不同才动作；
+        /// 变回 nil（退出演示 / 动态跟随开）只记账不落灯——合并层随即以
+        /// 真实状态接管（其灯光分支按有效值 diff 触发 setLights）。
+        private var lastDemoLights: Bool? = nil
+        func applyDemoLights(_ v: Bool?) {
+            guard v != lastDemoLights else { return }
+            lastDemoLights = v
+            guard let v else { return }
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.4
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            setLights(on: v)
+            SCNTransaction.commit()
+        }
+
+        /// 车灯生效（v79 双通道）：只遍历 Coordinator 持有的自建材质
+        ///（lampMats），两个通道同时写——
+        /// 通道一 emission（v78 路线保留）：分色（大灯纯白 / 尾灯红，Lu 定）
+        /// + 强度（currentLightsOn ? 3.0 : 0，本版由 2.5 提到 3.0）。
+        /// 通道二 diffuse 互换（v79 新增）：开灯时 diffuse.contents 换成纯
+        /// 发光色（大灯近白 (1, 0.98, 0.92) / 尾灯红 (1, 0.05, 0.03)），
+        /// 关灯时换回 setupLampMaterials 保存的 offDiffuse（pristine 原引用）。
+        /// 为什么双写：v72/v75/v78 三轮纯 emission 在这批 USD 几何上实机
+        /// 全灭，而 diffuse 是本模型已实证有效的通道（车漆 multiply、内饰
+        /// 染色、玻璃、卡钳全靠它生效）——无论 emission 是否被吞，开关都
+        /// 有肉眼可见的变化。关灯外观的其余参数（transparency 等）不动。
+        /// 调用点：setLights（唯一入口）、setDemoState 收尾（无条件重申
+        /// 一次，堵状态路径的漏）、setupLampMaterials 装好后（初始化）。
         func applyLampState() {
-            let intensity: CGFloat = currentLightsOn ? 2.5 : 0
+            let intensity: CGFloat = currentLightsOn ? 3.0 : 0
             for lamp in lampMats {
                 lamp.mat.emission.contents = lamp.isHead
                     ? UIColor.white
                     : UIColor(red: 1.0, green: 0.06, blue: 0.04, alpha: 1)
                 lamp.mat.emission.intensity = intensity
+                if currentLightsOn {
+                    lamp.mat.diffuse.contents = lamp.isHead
+                        ? UIColor(red: 1.0, green: 0.98, blue: 0.92, alpha: 1)
+                        : UIColor(red: 1.0, green: 0.05, blue: 0.03, alpha: 1)
+                } else {
+                    lamp.mat.diffuse.contents = lamp.offDiffuse
+                }
             }
         }
 
@@ -1668,15 +1730,15 @@ private struct SceneCarView: UIViewRepresentable {
             let prev = lastEffectiveState
             lastEffectiveState = s
 
-            // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变。v75：有效状态存进
-            // currentLightsOn 后在事务内调 applyLampState——只写自建灯材质
-            //（lampMats）的 emission，强度 2.5（见 setupLampMaterials）
+            // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变。触发条件不变（首次 /
+            // 有效值变化），v79 起事务内改调 setLights(on:) 收口——与演示
+            // 直连通道（applyDemoLights）写同一个权威状态 currentLightsOn，
+            // 落灯走 applyLampState 的 emission + diffuse 双通道
             if first || prev?.lightsOn != s.lightsOn {
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = first ? 0 : 0.4
                 SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                currentLightsOn = s.lightsOn
-                applyLampState()
+                setLights(on: s.lightsOn)
                 SCNTransaction.commit()
             }
 
