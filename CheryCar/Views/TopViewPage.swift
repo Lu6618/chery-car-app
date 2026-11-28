@@ -52,10 +52,14 @@ struct ControlPanelView: View {
                  indicator: bline.doorLockText(store) == "未锁") { bline.lock(store, lock: false) }
             tile(icon: "lock.fill", label: "上锁",
                  indicator: bline.doorLockText(store) == "已锁") { bline.lock(store, lock: true) }
-            tile(icon: "fan.fill", label: "空调") { bline.airOn(store) }
-            tile(icon: "speaker.wave.3.fill", label: "寻车") { bline.findCar(store) }
-            tile(icon: "car.rear.fill", label: "开后备箱") { bline.tailgate(store) }
-            tile(icon: "wind", label: "车窗通风") { bline.windowVent(store) }
+            tile(icon: "fan.fill", label: "空调",
+                 pending: bline.ascUnavailable, pendingNote: "此车不支持") { bline.airOn(store) }
+            tile(icon: "speaker.wave.3.fill", label: "寻车",
+                 pending: bline.ascUnavailable, pendingNote: "此车不支持") { bline.findCar(store) }
+            tile(icon: "car.rear.fill", label: "开后备箱",
+                 pending: bline.ascUnavailable, pendingNote: "此车不支持") { bline.tailgate(store) }
+            tile(icon: "wind", label: "车窗通风",
+                 pending: bline.ascUnavailable, pendingNote: "此车不支持") { bline.windowVent(store) }
             tile(icon: "power", label: "启动", pending: true) {}
             tile(icon: "car.window.right", label: "开车窗", pending: true) {}
             tile(icon: "sun.max.fill", label: "开天窗", pending: true) {}
@@ -66,7 +70,8 @@ struct ControlPanelView: View {
     }
 
     private func tile(icon: String, label: String, indicator: Bool = false,
-                      pending: Bool = false, action: @escaping () -> Void) -> some View {
+                      pending: Bool = false, pendingNote: String = "待开放",
+                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 6) {
                 Image(systemName: icon)
@@ -77,7 +82,7 @@ struct ControlPanelView: View {
                     .font(.system(size: 12))
                     .foregroundStyle(pending ? Color.dimText.opacity(0.7) : Color.titanium)
                 if pending {
-                    Text("待开放")
+                    Text(pendingNote)
                         .font(.system(size: 9))
                         .foregroundStyle(Color.dimText.opacity(0.6))
                 } else {

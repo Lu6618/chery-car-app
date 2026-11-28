@@ -7,8 +7,10 @@ import Foundation
 ///   （A 线 refresh + rt/data）比对目标字段，确认到了才报「状态已确认」；
 /// - A00082 = 已有指令正在下发 → 失败行提示稍后再试；
 /// - 其余失败 → 失败行展示服务端 msg；
-/// - 仅 lockControl 在签名/鉴权类失败（AscFailure.isAuthLike）时自动回退
-///   A 线 AppStore.requestDoor（doorState + PIN 流程），并在反馈行注明回退。
+/// - lockControl 在 B 线任何失败时自动回退 A 线 AppStore.requestDoor
+///   （doorState + PIN 流程），并在反馈行注明回退；
+/// - 服务端回「车辆不存在」= 此车未在 ASC 子系统注册（Lu 的车实测，2026-11-28）：
+///   置 ascUnavailable 后锁类直走 A 线、其余 B 线功能直接报「未注册」不再发请求。
 /// - rt/data（/asd/v1/rt/data）只取 doorLock 等同名字段补强展示，失败静默。
 @MainActor
 final class BLineStore: ObservableObject {
@@ -22,6 +24,9 @@ final class BLineStore: ObservableObject {
     @Published var phase: Phase = .idle
     /// 最近一次 rt/data 车况（字段与 A 线 condition 同名）；拉取失败时保持旧值
     @Published var rtCondition: [String: Any]?
+    /// B 线（ASC 子系统）未注册此车（服务端回「车辆不存在」）：置位后锁类直走 A 线，
+    /// 其余 B 线功能直接提示未注册，不再发无用请求
+    @Published var ascUnavailable = false
 
     private var busy = false
 
@@ -46,9 +51,12 @@ final class BLineStore: ObservableObject {
 
     func refreshRt(_ app: AppStore) async {
         guard let sess = app.session else { return }
-        if let body = try? await AscAPI.rtData(sess) {
-            rtCondition = body
-        }
+        do {
+            rtCondition = try await AscAPI.rtData(sess)
+        } catch let f as AscFailure {
+            // rt/data 同样回「车辆不存在」时提前置位，面板不必等用户点一次控制才置灰
+            if f.message.contains("车辆不存在") { ascUnavailable = true }
+        } catch {}
     }
 
     // MARK: - 通用下发流程
@@ -57,8 +65,16 @@ final class BLineStore: ObservableObject {
     private func perform(_ app: AppStore, name: String, feature: String,
                          fields: [(String, AscAPI.FieldValue)],
                          confirm: ((BLineStore, AppStore) -> Bool)? = nil,
-                         onAuthFailure: (() -> Void)? = nil) {
+                         onAuthFailure: ((AscFailure) -> Void)? = nil) {
         guard let sess = app.session, !busy else { return }
+        if ascUnavailable {
+            if let onAuthFailure {
+                onAuthFailure(AscFailure(code: "", message: "车辆不存在", httpStatus: 0))
+            } else {
+                phase = .failed("此车未在 B 线注册，该功能暂不可用")
+            }
+            return
+        }
         busy = true
         phase = .running("\(name)指令下发中 · B 线…")
         Task {
@@ -79,14 +95,23 @@ final class BLineStore: ObservableObject {
                     phase = .success("\(name)已下发 · B 线")
                 }
             } catch let f as AscFailure {
-                if f.isAuthLike, let onAuthFailure {
+                if f.message.contains("车辆不存在") { ascUnavailable = true }
+                if let onAuthFailure {
+                    // 锁类：B 线任何失败都回退 A 线（PIN 流程），不让用户手动重试
                     phase = .idle
-                    onAuthFailure()
+                    onAuthFailure(f)
+                } else if ascUnavailable {
+                    phase = .failed("此车未在 B 线注册，该功能暂不可用")
                 } else {
                     phase = .failed("\(f.message) · B 线")
                 }
             } catch {
-                phase = .failed("\(error.localizedDescription) · B 线")
+                if let onAuthFailure {
+                    phase = .idle
+                    onAuthFailure(AscFailure(code: "", message: error.localizedDescription, httpStatus: 0))
+                } else {
+                    phase = .failed("\(error.localizedDescription) · B 线")
+                }
             }
         }
     }
@@ -98,8 +123,10 @@ final class BLineStore: ObservableObject {
         perform(app, name: lock ? "上锁" : "解锁", feature: "lockControl",
                 fields: [("lockType", .int(lock ? 0 : 1))],
                 confirm: { b, a in b.str("doorLock", fallback: a) == (lock ? "0" : "1") },
-                onAuthFailure: { [weak self] in
-                    self?.phase = .failed("B 线鉴权失败，已回退 A 线（走 PIN 流程）")
+                onAuthFailure: { [weak self] f in
+                    self?.phase = .failed(f.message.contains("车辆不存在")
+                        ? "此车未在 B 线注册，已回退 A 线（走 PIN 流程）"
+                        : "B 线失败，已回退 A 线（走 PIN 流程）")
                     app.requestDoor(lock: lock)
                 })
     }
