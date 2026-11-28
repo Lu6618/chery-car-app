@@ -1276,7 +1276,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 一面后视镜的动画骨架：内侧下缘子 pivot + 折叠目标 yaw（符号见 makeMirrorRig）
         private struct MirrorRig {
             let pivot: SCNNode
-            let foldedAngle: Float        // 左 +130° / 右 −130°（v77 校准，见 makeMirrorRig）
+            let foldedAngle: Float        // 左 +75° / 右 −75°（Lu 定版角度，见 makeMirrorRig）
         }
 
         private var doorRigs: [DoorRig?] = []   // 顺序：左前 / 右前 / 左后 / 右后
@@ -1535,14 +1535,22 @@ private struct SceneCarView: UIViewRepresentable {
                            glassHeight: glassHeight)
         }
 
-        /// 一面后视镜的折叠骨架（v70 建、v72 改三件套）：整组节点（此时已在门 pivot 内）
-        /// 保世界变换挂到一个子 pivot 下，折叠 = 子 pivot 绕竖轴（Y）旋转。
+        /// 一面后视镜的折叠骨架（v70 建、v72 改三件套、v77 扩到五件）：整组节点（此时
+        /// 已在门 pivot 内）保世界变换挂到一个子 pivot 下，折叠 = 子 pivot 绕竖轴（Y）旋转。
         /// v72 根因修正：`*_door_daochejing` 节点下只有镜片一个 mesh，镜壳是同门的另两个
         /// 独立节点——`*_door_black_plastic_1`（壳体）与 `*_door_shitiao_map_c`（镀铬饰条），
         /// usd-core 实测三件 bbox 都挤在镜位小范围（左例：镜片 x[0.86,1.02] y[1.00,1.13]
         /// z[0.64,0.72]；壳体 x[0.80,1.04] y[0.93,1.03] z[0.62,0.88]；饰条与壳体几乎同域）。
         /// v70 只转镜片 → Lu 报「只折叠了镜片」。v72 按门前缀收齐三件一起转；
         /// 哪件缺失就少收哪件（镜片必在，缺了整面镜 rig 不建）。
+        /// v77 再补两件（Lu 纠正：外壳没跟着折）：车漆色外壳原本不是独立节点，而是
+        /// 合并在 `*_door_cheqi_1` 漆面网格里的 6 个连通簇（482 面/侧，镜位
+        /// x[0.82,1.05] y[1.02,1.14] z[0.62,0.86]），镜片的塑料 bezel 六层壳合并在
+        /// `*_door_plastic` 里（288 面/侧）——两簇都已离线按连通域从原网格拆出、
+        /// 成独立 prim `*_door_daochejing_housing`（CarPaint）与
+        /// `*_door_daochejing_bezel`（Plastic），名字带 daochejing 故被本 rig 的
+        /// token 谓词天然收齐（分类模拟与原网格同分支：housing 走 paint、bezel
+        /// 走 plastic，外观不变）。rig 成员自 v77 起每侧五件。
         /// 铰链点取三件并集 bbox 的内侧下缘前点：x = 靠车身中线的一侧（左镜 min.x /
         /// 右镜 max.x）、y = min.y、z = maxZ − 0.05（v76 校准：折叠轴在镜座前缘根部；
         /// 此前 z 取前后中点，镜体绕自身中段画弧，实机只收到一半、贴不平）。
@@ -1551,9 +1559,10 @@ private struct SceneCarView: UIViewRepresentable {
         /// FBX 父级帧下，本地 Y 轴在车空间里是斜的。v75 门 pivot 已改挂 carRoot
         ///（标准帧），镜 pivot 在门内相对关系不变、帧随之归正，符号恢复标准帧
         /// 验算：铰链在内侧、镜体在铰链外侧（左侧 +X 方向），左镜正角绕 Y 使
-        /// 外侧点 z 变负 = 向车尾收拢贴门；右镜镜像负角。v75 实机方向已对但
-        /// 75° 收不完全，v76 加到 100°；Lu 的 v76 录屏逐帧实测 100° 仍差约 30°
-        /// 才贴平（俯视镜体轴线还外张约 30–35°），v77 加到 130°（符号、铰链不变）。
+        /// 外侧点 z 变负 = 向车尾收拢贴门；右镜镜像负角。角度定版 = 75°（Lu
+        /// 2026-11-28 纠正）：v75 方向对后曾误判「角度不足」，v76 加到 100° 仍
+        /// 显不贴——真因是外壳没跟折（见上段），不是角度；v77 补齐外壳后退回
+        /// 75°，符号与铰链（v76 镜座前缘）都不变。
         private func makeMirrorRig(_ carRoot: SCNNode, prefix: String) -> MirrorRig? {
             let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c"]
             // 组合谓词一把收：topmost 语义保证收到的节点互不为祖先/后代
@@ -1572,7 +1581,7 @@ private struct SceneCarView: UIViewRepresentable {
                                    bb.max.z - 0.05)
             let pivot = makePivot(parent: parent, at: hinge, nodes: nodes)
             return MirrorRig(pivot: pivot,
-                             foldedAngle: (left ? Float(130) : Float(-130)) * .pi / 180)
+                             foldedAngle: (left ? Float(75) : Float(-75)) * .pi / 180)
         }
 
         /// 演示氛围灯覆盖（v72）：由 setDemoState 从演示快照的 ambientOn 同步；
