@@ -227,7 +227,8 @@ private struct SceneCarView: UIViewRepresentable {
             context.coordinator.paintMaterials = Self.applyMaterials(pivot, paint: paint)
             scene.rootNode.addChildNode(pivot)
             context.coordinator.setCarPivot(pivot)
-            Self.addPlates(to: pivot, text: plate, coordinator: context.coordinator)
+            context.coordinator.plateMaterials = Self.applyPlateTexture(to: pivot, text: plate)
+            context.coordinator.currentPlate = plate
             context.coordinator.startAutoRotate(pivot)
         }
         return view
@@ -245,10 +246,11 @@ private struct SceneCarView: UIViewRepresentable {
             if Self.hasTexture(mat) { mat.multiply.contents = paint }
             else { mat.diffuse.contents = paint }
         }
-        // 车牌号被改动时，前后牌照贴图同步重绘
+        // 车牌号被改动时，前后牌照图集同步重绘
         if context.coordinator.currentPlate != plate {
-            let img = Self.plateImage(plate)
-            for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
+            if let img = Self.plateAtlasImage(plate) {
+                for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
+            }
             context.coordinator.currentPlate = plate
         }
     }
@@ -345,72 +347,85 @@ private struct SceneCarView: UIViewRepresentable {
         return paintMats
     }
 
-    // MARK: 车牌（模型贴图里没有现成牌照，车头/车尾各贴一块按用户所设号牌绘制的面片）
+    // MARK: 车牌（模型自带前后牌照框，名字含 chepai，与灯组共用 Texture_Map 图集）
+    // 做法：不外挂面片（位置/比例全靠估算，两版都没贴准），而是把号牌直接画进图集的两个
+    // 牌照区块，再把牌照框节点的材质换成这张改过的图集——位置、大小、朝向全是模型原生的。
+    // 区块位置由模型 UV 实测：前牌 x15 y15 722×241、后牌 x17 y265 721×241（1024×1024 图集）。
+    // 镜像关系已用原图集验证：前牌原字水平镜像、后牌原字垂直镜像，画时同样镜像，车上才正。
 
-    /// 车牌贴图：蓝牌白字，按真实牌照比例（440×220mm = 2:1）绘制，文字自动缩放到不溢出
-    private static func plateImage(_ text: String) -> UIImage {
-        let size = CGSize(width: 1024, height: 512)
+    /// 牌照设计（蓝牌白字）画到指定矩形内（调用方负责设置镜像变换）
+    private static func drawPlateDesign(in rect: CGRect, text: String) {
+        let path = UIBezierPath(roundedRect: rect.insetBy(dx: 4, dy: 4), cornerRadius: 26)
+        UIColor(red: 0.02, green: 0.24, blue: 0.60, alpha: 1).setFill()
+        path.fill()
+        UIColor.white.setStroke()
+        path.lineWidth = 9
+        path.stroke()
         let display = text.isEmpty ? "苏U·5WX81" : text
-        return UIGraphicsImageRenderer(size: size).image { _ in
-            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8)
-            let path = UIBezierPath(roundedRect: rect, cornerRadius: 40)
-            UIColor(red: 0.02, green: 0.24, blue: 0.60, alpha: 1).setFill()
-            path.fill()
-            UIColor.white.setStroke()
-            path.lineWidth = 12
-            path.stroke()
-            var fontSize: CGFloat = 330
-            var attrs: [NSAttributedString.Key: Any] = [:]
-            var textSize = CGSize.zero
-            while fontSize > 40 {
-                attrs = [.font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
-                         .foregroundColor: UIColor.white]
-                textSize = NSAttributedString(string: display, attributes: attrs).size()
-                if textSize.width <= size.width - 110 { break }
-                fontSize -= 20
-            }
-            NSAttributedString(string: display, attributes: attrs)
-                .draw(at: CGPoint(x: (size.width - textSize.width) / 2,
-                                  y: (size.height - textSize.height) / 2))
+        var fontSize: CGFloat = 150
+        var attrs: [NSAttributedString.Key: Any] = [:]
+        var textSize = CGSize.zero
+        while fontSize > 30 {
+            attrs = [.font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
+                     .foregroundColor: UIColor.white]
+            textSize = NSAttributedString(string: display, attributes: attrs).size()
+            if textSize.width <= rect.width - 60 { break }
+            fontSize -= 10
+        }
+        NSAttributedString(string: display, attributes: attrs)
+            .draw(at: CGPoint(x: rect.midX - textSize.width / 2,
+                              y: rect.midY - textSize.height / 2))
+    }
+
+    /// 把号牌画进图集（包内 TextureMapAtlas.jpg = 模型原图集）的两个牌照区块，返回整张改好的图集
+    private static func plateAtlasImage(_ text: String) -> UIImage? {
+        guard let url = Bundle.main.url(forResource: "TextureMapAtlas", withExtension: "jpg"),
+              let base = UIImage(contentsOfFile: url.path) else { return nil }
+        let size = CGSize(width: 1024, height: 1024)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            base.draw(in: CGRect(origin: .zero, size: size))
+            let cg = ctx.cgContext
+            // 前牌区块：水平镜像
+            let front = CGRect(x: 15, y: 15, width: 722, height: 241)
+            cg.saveGState()
+            cg.translateBy(x: front.midX, y: front.midY)
+            cg.scaleBy(x: -1, y: 1)
+            cg.translateBy(x: -front.midX, y: -front.midY)
+            drawPlateDesign(in: front, text: text)
+            cg.restoreGState()
+            // 后牌区块：垂直镜像
+            let rear = CGRect(x: 17, y: 265, width: 721, height: 241)
+            cg.saveGState()
+            cg.translateBy(x: rear.midX, y: rear.midY)
+            cg.scaleBy(x: 1, y: -1)
+            cg.translateBy(x: -rear.midX, y: -rear.midY)
+            drawPlateDesign(in: rear, text: text)
+            cg.restoreGState()
         }
     }
 
-    /// 前后牌照面片：挂在 pivot 下随车旋转。
-    /// 关键：模型在 pivot 本地空间里不以原点为中心（归一化是靠 pivot.position 在场景里居中的），
-    /// 所以牌照位置必须按 pivot 包围盒算——x 取包围盒中点、z 取前后极值、y 从包围盒底边量起，
-    /// 尺寸/高度先按归一化空间取值再除以 pivot 缩放换回本地单位。
-    private static func addPlates(to pivot: SCNNode, text: String, coordinator: Coordinator) {
-        let sf = pivot.scale.x
-        guard sf > 0 else { return }
-        let s = CGFloat(sf)
-        let (minB, maxB) = pivot.boundingBox
-        let cx = (minB.x + maxB.x) / 2
-        let img = plateImage(text)
-        func makeNode(rear: Bool) -> SCNNode {
-            // 真实牌照 440×220mm = 2:1；尺寸对齐模型自带的牌照框
-            let geo = SCNPlane(width: 0.44 / s, height: 0.22 / s)
-            let mat = SCNMaterial()
-            mat.diffuse.contents = img
-            mat.lightingModel = .physicallyBased
-            mat.roughness.contents = 0.5
-            mat.metalness.contents = 0.0
-            geo.materials = [mat]
-            let node = SCNNode(geometry: geo)
-            if rear {
-                node.position = SCNVector3(cx, minB.y + 0.60 / sf, minB.z - 0.012 / sf)
-                // 车尾牌照面略向后仰（上沿贴车、下沿外张），与行李厢盖斜面一致
-                node.eulerAngles = SCNVector3(0.15, Float.pi, 0)
-            } else {
-                node.position = SCNVector3(cx, minB.y + 0.44 / sf, maxB.z + 0.012 / sf)
-                // 车头格栅面向后倾斜，牌照上沿同样后收，别竖直戳在保险杠外面
-                node.eulerAngles = SCNVector3(-0.15, 0, 0)
+    /// 找到模型自带的牌照框节点（名字含 chepai），把它们的材质换成「画了号牌的图集」。
+    /// 返回换好的材质，供车牌号变更时重绘。
+    private static func applyPlateTexture(to pivot: SCNNode, text: String) -> [SCNMaterial] {
+        guard let img = plateAtlasImage(text) else { return [] }
+        var mats: [SCNMaterial] = []
+        pivot.enumerateChildNodes { node, _ in
+            guard let geo = node.geometry,
+                  (node.name ?? "").lowercased().contains("chepai") else { return }
+            let cloned = geo.materials.map { src -> SCNMaterial in
+                let m = src.copy() as! SCNMaterial
+                m.diffuse.contents = img
+                m.multiply.contents = UIColor.white // 牌照不随车漆染色
+                m.metalness.contents = 0.1
+                m.roughness.contents = 0.6
+                return m
             }
-            coordinator.plateMaterials.append(mat)
-            return node
+            geo.materials = cloned
+            mats.append(contentsOf: cloned)
         }
-        pivot.addChildNode(makeNode(rear: false))
-        pivot.addChildNode(makeNode(rear: true))
-        coordinator.currentPlate = text
+        return mats
     }
 
     // MARK: 程序生成贴图（环境 / 地面 / 接触阴影）
