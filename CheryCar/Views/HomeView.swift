@@ -100,9 +100,9 @@ struct HomeView: View {
 
     // MARK: 油量 + 续航状态卡（Lu v44 美化：整块圆角卡——油量带量条 / 续航 / 驻车状态）
 
-    // v60：三组等宽平分整卡、各自居中（Lu 定：此前油量组带长量条占近半宽，
-    // 平均油耗被挤到右边贴边）。原右侧「已驻车」状态段随之移除（锁/在线状态
-    // 在下方坞按钮与小组件上都有），卡里只留三组数据。
+    // v60：整卡等宽平分、各自居中（Lu 定：此前油量组带长量条占近半宽，
+    // 平均油耗被挤到右边贴边）。四格 = 油量 / 续航 / 平均油耗 / 车辆状态；
+    // 第四格锁车时「已驻车」常显（Lu 定，不再随离线隐藏）。
     private var statusStrip: some View {
         HStack(spacing: 0) {
             fuelGroup
@@ -112,6 +112,9 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity)
             Divider().overlay(Color.hairline).frame(height: 30)
             ecoGroup
+                .frame(maxWidth: .infinity)
+            Divider().overlay(Color.hairline).frame(height: 30)
+            statusGroup
                 .frame(maxWidth: .infinity)
         }
         .padding(.horizontal, 8)
@@ -185,14 +188,28 @@ struct HomeView: View {
         }
     }
 
-    private var statusText: String {
-        guard store.condition != nil else { return "正在连接车辆…" }
-        // 离线与数据时间不再显示（Lu 要求移除）；离线时整行隐藏
-        switch store.condStr("engineState") {
-        case "0": return "已驻车"
-        case "-": return "车辆在线"
-        default: return "发动机运行中"
+    // 第四格：车辆状态。锁车（doorLock=0）且发动机熄火 → 「已驻车」常显（Lu 定）
+    private var statusGroup: some View {
+        VStack(alignment: .center, spacing: 3) {
+            HStack(spacing: 5) {
+                BreathingDot(active: store.isOnline)
+                Text(cellStatusText)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            Text("车辆状态")
+                .font(.system(size: 10))
+                .foregroundStyle(Color.dimText)
         }
+    }
+
+    private var cellStatusText: String {
+        guard store.condition != nil else { return "连接中" }
+        let engine = store.condStr("engineState")
+        if engine != "0" && engine != "-" { return "发动机运行中" }
+        return store.condStr("doorLock") == "0" ? "已驻车" : "已解锁"
     }
 
     // MARK: 执行反馈（A 线 doorPhase）
