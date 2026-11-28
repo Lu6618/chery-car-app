@@ -12,6 +12,7 @@ struct SettingsView: View {
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateNumber = ""
+    @AppStorage("app.modelScale") private var modelScale = 1.0
     @AppStorage("app.amapKey") private var amapKey = ""
     @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
     @State private var pinInput = ""
@@ -23,18 +24,20 @@ struct SettingsView: View {
             VStack(alignment: .leading, spacing: 22) {
                 group("车身颜色") { paintCard }
                     .entrance(0)
-                group("车牌号码") { plateCard }
+                group("模型大小") { modelScaleCard }
                     .entrance(1)
-                group("车控密码") { pinCard }
+                group("车牌号码") { plateCard }
                     .entrance(2)
-                group("App 背景色") { bgCard }
+                group("车控密码") { pinCard }
                     .entrance(3)
-                group("蓝牙钥匙") { bleCard }
+                group("App 背景色") { bgCard }
                     .entrance(4)
-                group("高德地图") { amapCard }
+                group("蓝牙钥匙") { bleCard }
                     .entrance(5)
-                group("账号") { profileCard }
+                group("高德地图") { amapCard }
                     .entrance(6)
+                group("账号") { profileCard }
+                    .entrance(7)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
@@ -100,6 +103,26 @@ struct SettingsView: View {
                     paintChoice = choice.rawValue
                 }
             }
+        }
+    }
+
+    // MARK: 模型大小（首页 3D 模型默认缩放，只存本机；CarShowcase 读同一 AppStorage 实时生效）
+
+    private var modelScaleCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("模型大小")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Text("\(Int((modelScale * 100).rounded()))%")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+            }
+            Slider(value: $modelScale, in: 0.85...1.25, step: 0.05)
+            Text("首页 3D 模型的显示大小，100% 为默认")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
         }
     }
 

@@ -21,6 +21,8 @@ struct CarShowcase: View {
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateSetting = ""
+    /// 默认模型大小系数（设置页可调，0.85–1.25；乘在 normalize 归一化缩放之上）
+    @AppStorage("app.modelScale") private var modelScale = 1.0
 
     @EnvironmentObject private var store: AppStore
     @State private var topView = false
@@ -64,7 +66,8 @@ struct CarShowcase: View {
             if let url = Self.modelURL {
                 SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
                              paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
-                             plate: effectivePlate, isActive: isActive, modelState: modelState) { top in
+                             plate: effectivePlate, isActive: isActive, modelScale: modelScale,
+                             modelState: modelState) { top in
                     topView = top
                     showTires = top
                     onTopModeChange?(top)
@@ -202,6 +205,8 @@ private struct SceneCarView: UIViewRepresentable {
     let paint: UIColor
     let plate: String
     var isActive: Bool = true
+    /// 默认模型大小系数（app.modelScale，0.85–1.25）
+    var modelScale: Double = 1.0
     let modelState: CarModelState
     let onTopViewChange: (Bool) -> Void
 
@@ -301,6 +306,7 @@ private struct SceneCarView: UIViewRepresentable {
             context.coordinator.paintMaterials = Self.applyMaterials(pivot, paint: paint)
             scene.rootNode.addChildNode(pivot)
             context.coordinator.setCarPivot(pivot)
+            context.coordinator.setModelScale(Float(modelScale))
             context.coordinator.plateMaterials = Self.applyPlateTexture(to: pivot, text: plate)
             context.coordinator.currentPlate = plate
             // v66：玻璃加深 / 车灯材质 / 车门·天窗·后备箱 pivot 骨架（状态动画的地基）
@@ -345,6 +351,8 @@ private struct SceneCarView: UIViewRepresentable {
             }
             context.coordinator.currentPlate = plate
         }
+        // 模型大小设置变更时同步到 pivot 缩放（Coordinator 内部按值去重）
+        context.coordinator.setModelScale(Float(modelScale))
         // v66：车辆真实状态 → 模型动画（Coordinator 内部按值去重，同值 no-op）
         context.coordinator.applyModelState(modelState)
         // 小组件用的本车模型渲染图：车漆/车牌变了才重渲（Coordinator 内部去重）
@@ -389,11 +397,12 @@ private struct SceneCarView: UIViewRepresentable {
                 mat.lightingModel = .physicallyBased
                 let key = nodeName + "|" + (mat.name ?? "").lowercased()
                 if key.contains("glass") || key.contains("window") {
-                    // 深色玻璃：近黑、低粗糙、轻微透光
+                    // 太阳膜质感（Lu v68 定）：近黑、近不透、低金属——像贴了深色膜，
+                    // 不再是 0.25 的淡透光（实机看像没玻璃）。与 setupModelState 第二遍口径一致。
                     mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
-                    mat.metalness.contents = 0.15
+                    mat.metalness.contents = 0.2
                     mat.roughness.contents = 0.06
-                    mat.transparency = 0.25
+                    mat.transparency = 0.9
                 } else if key.contains("tire") || key.contains("tyre") {
                     if !hasTexture(mat) {
                         mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
@@ -687,6 +696,27 @@ private struct SceneCarView: UIViewRepresentable {
         func setCarPivot(_ pivot: SCNNode) {
             carPivot = pivot
             homePosition = pivot.position
+            baseScale = pivot.scale.x   // normalize() 已把归一化系数写进 pivot.scale
+            applyModelScale()
+        }
+
+        /// 模型大小：normalize 归一化系数（baseScale）× 用户系数（userScale，
+        /// 设置页 app.modelScale，0.85–1.25）。只改 pivot.scale，与驶入动画动的
+        /// position/eulerAngles、俯视与自转的旋转都互不冲突。
+        private var baseScale: Float = 1
+        private var userScale: Float = 1
+
+        func setModelScale(_ s: Float) {
+            let clamped = min(max(s, 0.85), 1.25)
+            guard clamped != userScale else { return }
+            userScale = clamped
+            applyModelScale()
+        }
+
+        private func applyModelScale() {
+            guard let pivot = carPivot else { return }
+            let v = baseScale * userScale
+            pivot.scale = SCNVector3(v, v, v)
         }
 
         /// 横向 360° 自动旋转（32 秒一圈，只转 yaw，永远看不到车底）
@@ -1032,8 +1062,9 @@ private struct SceneCarView: UIViewRepresentable {
         /// 车门 / 天窗 / 后备箱 pivot 化。只动展示层；凡要改的材质先 clone 再改，
         /// 不污染共享材质（车漆 atlas、light_glass 都是多处共享的）。
         func setupModelState(_ carRoot: SCNNode) {
-            // —— 1. 玻璃加深（Lu 投诉：玻璃太透，看不出有车玻璃）——
-            // 车身玻璃 + 天窗前后片 + 四门玻璃：clone 后换深烟灰、降透光、双面渲染。
+            // —— 1. 玻璃太阳膜（Lu：要像贴了一层太阳膜；v66 的 0.62+高金属实机仍透）——
+            // 车身玻璃 + 天窗前后片 + 四门玻璃：clone 后换近黑带蓝、近不透、低金属
+            // （膜不是镜子）、留一点光泽高光；清掉透明度贴图防它把不透明度乘下去。
             // 灯玻璃不在此列（只走车灯那条，见 lampMaterials）。
             let tintTokens = ["car_body_top_glass_1", "car_body_top_glass", "car_body_glass",
                               "lf_door_glass", "rf_door_glass", "lr_door_glass", "rr_door_glass"]
@@ -1043,10 +1074,11 @@ private struct SceneCarView: UIViewRepresentable {
                       let geo = node.geometry else { continue }
                 geo.materials = geo.materials.map { src in
                     let m = src.copy() as! SCNMaterial
-                    m.diffuse.contents = UIColor(red: 0.05, green: 0.06, blue: 0.07, alpha: 1)
-                    m.transparency = 0.62
-                    m.roughness.contents = 0.06
-                    m.metalness.contents = 0.9
+                    m.diffuse.contents = UIColor(red: 0.02, green: 0.025, blue: 0.035, alpha: 1)
+                    m.transparency = 0.9
+                    m.roughness.contents = 0.08
+                    m.metalness.contents = 0.2
+                    m.transparent.contents = nil
                     m.isDoubleSided = true
                     return m
                 }

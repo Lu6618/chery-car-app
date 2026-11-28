@@ -224,10 +224,14 @@ enum CheryAPI {
         return (d["dataList"] as? [[String: Any]]) ?? []
     }
 
+    /// 门锁命令。注意：命令枚举与状态枚举方向相反（2026-11-28 抓包时间线实锤：
+    /// 官方 App 发 doorState "1" 后状态 doorLock 变 1=未锁，发 "0" 后回 0=已锁），
+    /// 即命令 "1"=解锁、"0"=上锁；而状态 doorLock 是 0=已锁、1=未锁（doorLockText 等
+    /// 状态解读不要跟着改）。此前按同构发反了，Lu 实车确认。
     static func doorCommand(_ sess: Session, lock: Bool) async throws -> String {
         let d = try await cloudrive(sess,
                                     path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/doorState",
-                                    dataPairs: [("doorState", lock ? "1" : "0"),
+                                    dataPairs: [("doorState", lock ? "0" : "1"),
                                                 ("userId", sess.dtspId), ("vin", sess.vin)])
         let seq = stringify(d["seq"])
         if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
