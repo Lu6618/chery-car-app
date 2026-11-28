@@ -95,7 +95,7 @@ struct HomeView: View {
     // MARK: 油量 + 续航状态卡（Lu v44 美化：整块圆角卡——油量带量条 / 续航 / 驻车状态）
 
     private var statusStrip: some View {
-        HStack(spacing: 18) {
+        HStack(spacing: 16) {
             HStack(spacing: 9) {
                 Image(systemName: "fuelpump.fill")
                     .font(.system(size: 15))
@@ -109,6 +109,8 @@ struct HomeView: View {
                             .font(.system(size: 11))
                             .foregroundStyle(Color.dimText)
                     }
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: false)
                     GeometryReader { g in
                         ZStack(alignment: .leading) {
                             Capsule().fill(Color.hairline).frame(height: 3.5)
@@ -119,9 +121,10 @@ struct HomeView: View {
                             }
                         }
                     }
-                    .frame(width: 80, height: 3.5)
+                    .frame(width: 76, height: 3.5)
                 }
             }
+            .layoutPriority(1)
             Divider().overlay(Color.hairline).frame(height: 30)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -132,10 +135,13 @@ struct HomeView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(Color.dimText)
                 }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 Text("续航里程")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
             }
+            .layoutPriority(1)
             Divider().overlay(Color.hairline).frame(height: 30)
             // 平均油耗（Lu v49：加在续航里程后面，与续航同款排版，分隔线隔开）
             VStack(alignment: .leading, spacing: 3) {
@@ -147,10 +153,13 @@ struct HomeView: View {
                         .font(.system(size: 11))
                         .foregroundStyle(Color.dimText)
                 }
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
                 Text("平均油耗")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
             }
+            .layoutPriority(1)
             Spacer()
             if store.condition == nil || store.isOnline {
                 HStack(spacing: 6) {
