@@ -43,10 +43,40 @@ enum Space {
 }
 
 /// 全局背景：纯近黑，仅顶部一层极弱的白色环境光（克制）
+/// 背景颜色（用户可在「我的 → 外观」自定义）：全部为浅色系，保证深色文字在任何一档都可读。
+/// 页面背景与 3D 场景背景共用同一选择，改色即两处同步。
+enum BgChoice: String, CaseIterable {
+    case white, grey, beige, mist, sage
+
+    var label: String {
+        switch self {
+        case .white: return "纯白"
+        case .grey: return "浅灰"
+        case .beige: return "米白"
+        case .mist: return "雾蓝"
+        case .sage: return "青瓷"
+        }
+    }
+
+    var uiColor: UIColor {
+        switch self {
+        case .white: return .white
+        case .grey: return UIColor(red: 0.702, green: 0.682, blue: 0.659, alpha: 1)
+        case .beige: return UIColor(red: 0.961, green: 0.941, blue: 0.898, alpha: 1)
+        case .mist: return UIColor(red: 0.898, green: 0.925, blue: 0.949, alpha: 1)
+        case .sage: return UIColor(red: 0.902, green: 0.937, blue: 0.894, alpha: 1)
+        }
+    }
+
+    var color: Color { Color(uiColor: uiColor) }
+}
+
 struct AppBackground: View {
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+
     var body: some View {
         // 纯平色：任何渐变都会与 3D 场景的平色背景在展示区边缘露馅，一体化优先
-        Color.bg0
+        (BgChoice(rawValue: bgChoice) ?? .white).color
             .ignoresSafeArea()
     }
 }

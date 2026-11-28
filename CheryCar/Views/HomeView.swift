@@ -11,6 +11,7 @@ struct HomeView: View {
     let go: (ShellPage) -> Void
 
     @State private var iconPage = 0
+    @State private var topMode = false
     @State private var addressText: String?
     @StateObject private var locator = OneShotLocation()
 
@@ -22,19 +23,27 @@ struct HomeView: View {
             statusStrip
                 .padding(.top, 22)
                 .entrance(0)
-            CarShowcase(onTapCar: { go(.topView) })
+            CarShowcase(onTopModeChange: { topMode = $0 })
                 .frame(height: 308)
                 .padding(.top, 10)
                 .padding(.horizontal, -Space.pagePad)
                 .entrance(1)
-            iconPages
-                .padding(.top, 6)
-                .entrance(2)
-            feedback
-                .padding(.top, 10)
-            infoList
-                .padding(.top, 12)
-                .entrance(3)
+            if topMode {
+                // 俯视模式：下方原地换成车控面板（不跳页，同一个 3D 视图切视角）
+                ControlPanelView()
+                    .padding(.top, 10)
+                    .transition(.opacity)
+            } else {
+                VStack(spacing: 0) {
+                    iconPages
+                        .padding(.top, 6)
+                    feedback
+                        .padding(.top, 10)
+                    infoList
+                        .padding(.top, 12)
+                }
+                .transition(.opacity)
+            }
             if let err = store.refreshError {
                 Text(err)
                     .font(.system(size: 12))
@@ -47,6 +56,7 @@ struct HomeView: View {
         .padding(.top, 10)
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .animation(.easeInOut(duration: 0.3), value: topMode)
         .task(id: coordKey) {
             await updatePlaceInfo()
         }
@@ -118,11 +128,13 @@ struct HomeView: View {
                         .foregroundStyle(Color.dimText)
                         .padding(.leading, 2)
                 }
-                HStack(spacing: 6) {
-                    BreathingDot(active: store.isOnline)
-                    Text(statusText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.dimText)
+                if store.condition == nil || store.isOnline {
+                    HStack(spacing: 6) {
+                        BreathingDot(active: store.isOnline)
+                        Text(statusText)
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.dimText)
+                    }
                 }
             }
             Spacer()
@@ -144,10 +156,7 @@ struct HomeView: View {
 
     private var statusText: String {
         guard store.condition != nil else { return "正在连接车辆…" }
-        if !store.isOnline {
-            let t = store.condStr("time")
-            return t == "-" ? "离线" : "离线 · 数据时间 \(t)"
-        }
+        // 离线与数据时间不再显示（Lu 要求移除）；离线时整行隐藏
         switch store.condStr("engineState") {
         case "0": return "已驻车"
         case "-": return "车辆在线"

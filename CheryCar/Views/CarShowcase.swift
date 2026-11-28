@@ -12,10 +12,9 @@ import SceneKit
 /// Cults 需登录 / GitHub 无模型文件），模型未取得 → 回退现有羽化银车图占位，
 /// 点图可展开四轮胎压面板（真实数据）。模型文件到位后放入包内即自动启用 3D。
 struct CarShowcase: View {
-    /// pageTopView：俯视二级页模式——入场自动从 3/4 视角过渡到俯视，点车在俯视/3/4 间切换
-    var pageTopView: Bool = false
-    /// 首页模式下单击车辆的回调（进入俯视二级页）
-    var onTapCar: (() -> Void)? = nil
+    /// 俯视模式变化回调：首页据此在「图标行+信息行」与「车控面板」间原地切换（不跳页）
+    var onTopModeChange: ((Bool) -> Void)? = nil
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
 
     @EnvironmentObject private var store: AppStore
     @State private var topView = false
@@ -24,9 +23,10 @@ struct CarShowcase: View {
     var body: some View {
         ZStack {
             if let url = Self.modelURL {
-                SceneCarView(modelURL: url, pageTopView: pageTopView, onTapCar: onTapCar) { top in
+                SceneCarView(modelURL: url, bgChoice: bgChoice) { top in
                     topView = top
                     showTires = top
+                    onTopModeChange?(top)
                 }
                 if topView {
                     tireCorners
@@ -138,12 +138,11 @@ struct CarShowcase: View {
 
 private struct SceneCarView: UIViewRepresentable {
     let modelURL: URL
-    let pageTopView: Bool
-    let onTapCar: (() -> Void)?
+    let bgChoice: String
     let onTopViewChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(pageTopView: pageTopView, onTapCar: onTapCar, onTopViewChange: onTopViewChange)
+        Coordinator(onTopViewChange: onTopViewChange)
     }
 
     func makeUIView(context: Context) -> SCNView {
@@ -155,8 +154,8 @@ private struct SceneCarView: UIViewRepresentable {
         view.rendersContinuously = true
 
         let scene = SCNScene()
-        // 场景背景与 app 背景同为纯白，展示区与页面无缝一体
-        scene.background.contents = UIColor.white
+        // 场景背景跟随用户自选的 app 背景色，展示区与页面无缝一体
+        scene.background.contents = (BgChoice(rawValue: bgChoice) ?? .white).uiColor
         view.scene = scene
         context.coordinator.attach(view: view)
 
@@ -168,8 +167,8 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
-        Coordinator.setCamera(camNode, position: SCNVector3(3.35, 1.4, 3.35),
-                              target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
+        Coordinator.setCamera(camNode, position: SCNVector3(2.85, 1.18, 2.85),
+                              target: SCNVector3(0, 0.38, 0), up: SCNVector3(0, 1, 0))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
@@ -220,20 +219,15 @@ private struct SceneCarView: UIViewRepresentable {
             Self.applyMaterials(pivot)
             scene.rootNode.addChildNode(pivot)
             context.coordinator.setCarPivot(pivot)
-            if pageTopView {
-                // 俯视页：先以 3/4 视角亮相，随即自动过渡到俯视（上个版本的切换动画）
-                let coord = context.coordinator
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                    coord.setTop(true)
-                }
-            } else {
-                context.coordinator.startAutoRotate(pivot)
-            }
+            context.coordinator.startAutoRotate(pivot)
         }
         return view
     }
 
-    func updateUIView(_ uiView: SCNView, context: Context) {}
+    func updateUIView(_ uiView: SCNView, context: Context) {
+        // 背景色被用户改动时，3D 场景同步换色
+        uiView.scene?.background.contents = (BgChoice(rawValue: bgChoice) ?? .white).uiColor
+    }
 
     // MARK: 模型处理
 
@@ -370,8 +364,6 @@ private struct SceneCarView: UIViewRepresentable {
 
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         let onTopViewChange: (Bool) -> Void
-        let pageTopView: Bool
-        let onTapCar: (() -> Void)?
         private var isTop = false
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
@@ -382,9 +374,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 俯视时车头朝上的目标 yaw（模型原始朝向车头 +Z，俯视相机屏幕上 = -Z，故转 π）
         static let topViewYawBase: Float = .pi
 
-        init(pageTopView: Bool, onTapCar: (() -> Void)?, onTopViewChange: @escaping (Bool) -> Void) {
-            self.pageTopView = pageTopView
-            self.onTapCar = onTapCar
+        init(onTopViewChange: @escaping (Bool) -> Void) {
             self.onTopViewChange = onTopViewChange
         }
 
@@ -415,12 +405,6 @@ private struct SceneCarView: UIViewRepresentable {
         }
 
         func attach(view: SCNView) {
-            if pageTopView {
-                let tap = UITapGestureRecognizer(target: self, action: #selector(handleTap(_:)))
-                tap.numberOfTapsRequired = 1
-                view.addGestureRecognizer(tap)
-                return
-            }
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             pan.delegate = self
             view.addGestureRecognizer(pan)
@@ -445,7 +429,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 拖动旋转：只允许与自转同轴的横向旋转（yaw），约 0.32°/pt，从构造上杜绝翻出车底。
         /// 拖动时暂停自转，松手 3 秒后恢复。
         @objc private func handlePan(_ g: UIPanGestureRecognizer) {
-            guard let pivot = carPivot, let view = g.view else { return }
+            guard !isTop, let pivot = carPivot, let view = g.view else { return }
             switch g.state {
             case .began:
                 resumeWork?.cancel()
@@ -470,19 +454,15 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
         }
 
-        /// 单击车辆：首页模式 → 进入俯视二级页；俯视页模式 → 在俯视 / 3/4 视角间切换。
+        /// 单击车辆：在俯视 / 3/4 视角间原地切换（首页下方内容随之换成车控面板 / 常规内容）。
         /// 刚拖动结束的那一下不触发（防误触）。
         @objc private func handleTap(_ g: UITapGestureRecognizer) {
-            if pageTopView {
-                setTop(!isTop)
-                return
-            }
             if Date().timeIntervalSince(lastPanEnd) < 0.25 { return }
-            onTapCar?()
+            setTop(!isTop)
         }
 
-        /// 俯视 / 3/4 视角切换（0.8 秒过渡，与旧版原地切换同款动画）：
-        /// 进俯视先同步真实 yaw 再就近对齐车头朝上，相机飞到正上方；页内不自转。
+        /// 俯视 / 3/4 视角切换（0.8 秒过渡）：进俯视先同步真实 yaw 再就近对齐车头朝上，
+        /// 相机飞到正上方；回 3/4 视角后恢复慢速自转。
         func setTop(_ top: Bool) {
             guard let cam = cameraNode, let pivot = carPivot else { return }
             isTop = top
@@ -500,11 +480,12 @@ private struct SceneCarView: UIViewRepresentable {
                 Self.setCamera(cam, position: SCNVector3(0, 6.0, 0.02),
                                target: SCNVector3(0, 0.3, 0), up: SCNVector3(0, 0, -1))
             } else {
-                Self.setCamera(cam, position: SCNVector3(3.35, 1.4, 3.35),
-                               target: SCNVector3(0, 0.40, 0), up: SCNVector3(0, 1, 0))
+                Self.setCamera(cam, position: SCNVector3(2.85, 1.18, 2.85),
+                               target: SCNVector3(0, 0.38, 0), up: SCNVector3(0, 1, 0))
             }
             SCNTransaction.commit()
             onTopViewChange(top)
+            if !top { startAutoRotate(pivot) }
         }
     }
 }

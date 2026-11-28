@@ -4,6 +4,7 @@ import SwiftUI
 struct ProfileView: View {
     @EnvironmentObject private var store: AppStore
     @State private var confirmLogout = false
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
 
     var body: some View {
         ScrollView {
@@ -36,6 +37,10 @@ struct ProfileView: View {
                     StatusRow(label: "服务", value: "雄狮智云 Lion Cloud")
                 }
                 .entrance(3)
+                section("外观") {
+                    bgSwatches
+                }
+                .entrance(4)
 
                 Button {
                     confirmLogout = true
@@ -48,7 +53,7 @@ struct ProfileView: View {
                 }
                 .buttonStyle(PressableButtonStyle())
                 .padding(.top, 22)
-                .entrance(4)
+                .entrance(5)
                 .confirmationDialog("退出登录？", isPresented: $confirmLogout, titleVisibility: .visible) {
                     Button("退出登录", role: .destructive) { store.logout() }
                     Button("取消", role: .cancel) {}
@@ -83,6 +88,37 @@ struct ProfileView: View {
             Spacer()
         }
         .padding(.bottom, 8)
+    }
+
+    /// 背景颜色选择：5 档浅色，页面与 3D 场景同步变色
+    private var bgSwatches: some View {
+        HStack(spacing: 18) {
+            ForEach(BgChoice.allCases, id: \.rawValue) { choice in
+                Button {
+                    bgChoice = choice.rawValue
+                } label: {
+                    VStack(spacing: 6) {
+                        Circle()
+                            .fill(choice.color)
+                            .frame(width: 40, height: 40)
+                            .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
+                            .overlay {
+                                if bgChoice == choice.rawValue {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundStyle(Color.titanium)
+                                }
+                            }
+                        Text(choice.label)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.dimText)
+                    }
+                }
+                .buttonStyle(PressableButtonStyle())
+            }
+            Spacer()
+        }
+        .padding(.vertical, 8)
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
