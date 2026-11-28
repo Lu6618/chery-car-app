@@ -5,11 +5,57 @@ import SwiftUI
 /// 删掉本页的重复瓷砖。其余功能已按 Lu 要求「点亮」（正常亮度、可按压），A 线参数
 /// 等 Lu 抓包后接通（后备箱 / 空调 / 寻车 / 车窗通风 / 开车窗 / 开天窗 / 天窗翘起 /
 /// 座椅加热 / 座椅通风），不做假功能。
+/// v89：瓷砖可长按拖动换位（顺序持久化 app.controlTileOrder），瓷砖整体收小一档。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
     // 订阅背景色（v53）：主题色变化时本面板直接重绘，前景 token 跟着翻转（同 HomeView 的修复）
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
+    /// 瓷砖顺序（v89）：逗号分隔的瓷砖 ID，缺失/异常回默认序；新瓷砖不在表中时按默认序补到末尾
+    @AppStorage("app.controlTileOrder") private var tileOrderRaw = ""
+
+    /// 一块瓷砖的静态定义（ID 供排序持久化与拖放交换）
+    private struct TileSpec: Identifiable {
+        let id: String
+        let icon: String
+        let label: String
+    }
+
+    /// 默认顺序（v88 定版的 9 块）
+    private static let tileSpecs: [TileSpec] = [
+        TileSpec(id: "ac", icon: "fan.fill", label: "空调"),
+        TileSpec(id: "find", icon: "speaker.wave.3.fill", label: "寻车"),
+        TileSpec(id: "trunk", icon: "car.rear.fill", label: "开后备箱"),
+        TileSpec(id: "vent", icon: "wind", label: "车窗通风"),
+        TileSpec(id: "window", icon: "car.window.right", label: "开车窗"),
+        TileSpec(id: "sunroof", icon: "sun.max.fill", label: "开天窗"),
+        TileSpec(id: "sunroofTilt", icon: "chevron.up.square.fill", label: "天窗翘起"),
+        TileSpec(id: "seatHeat", icon: "flame.fill", label: "座椅加热"),
+        TileSpec(id: "seatVent", icon: "snowflake", label: "座椅通风"),
+    ]
+
+    /// 当前顺序：持久化序优先（只收录仍存在的 ID），未收录的按默认序补尾
+    private var orderedTiles: [TileSpec] {
+        let byID = Dictionary(uniqueKeysWithValues: Self.tileSpecs.map { ($0.id, $0) })
+        var seen = Set<String>()
+        var out: [TileSpec] = []
+        for id in tileOrderRaw.split(separator: ",") {
+            let key = String(id)
+            if let spec = byID[key], seen.insert(key).inserted { out.append(spec) }
+        }
+        for spec in Self.tileSpecs where !seen.contains(spec.id) { out.append(spec) }
+        return out
+    }
+
+    /// 拖放落位：把 draggedID 与 targetID 在当前序里交换并写回持久化
+    private func swapTiles(_ draggedID: String, with targetID: String) {
+        guard draggedID != targetID else { return }
+        var ids = orderedTiles.map(\.id)
+        guard let from = ids.firstIndex(of: draggedID),
+              let to = ids.firstIndex(of: targetID) else { return }
+        ids.swapAt(from, to)
+        tileOrderRaw = ids.joined(separator: ",")
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -38,21 +84,21 @@ struct ControlPanelView: View {
         .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
-    // MARK: 全部控制项（3 列网格）
+    // MARK: 全部控制项（3 列网格，长按拖动换位）
 
     private var controlGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
-            // v88：解锁/上锁/启动三块瓷砖删除（Lu 定：与首页重复，入口只留首页），
-            // 余 9 块按 3 列自然补位成整齐 3 行
-            tile(icon: "fan.fill", label: "空调") {}
-            tile(icon: "speaker.wave.3.fill", label: "寻车") {}
-            tile(icon: "car.rear.fill", label: "开后备箱") {}
-            tile(icon: "wind", label: "车窗通风") {}
-            tile(icon: "car.window.right", label: "开车窗") {}
-            tile(icon: "sun.max.fill", label: "开天窗") {}
-            tile(icon: "chevron.up.square.fill", label: "天窗翘起") {}
-            tile(icon: "flame.fill", label: "座椅加热") {}
-            tile(icon: "snowflake", label: "座椅通风") {}
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 3), spacing: 9) {
+            ForEach(orderedTiles) { spec in
+                tile(icon: spec.icon, label: spec.label) {}
+                    // v89：长按拖起、拖到目标瓷砖上松手即交换位置（顺序持久化）；
+                    // 短按仍是原来的瓷砖点按，动作逻辑零改动
+                    .draggable(spec.id)
+                    .dropDestination(for: String.self) { dropped, _ in
+                        guard let draggedID = dropped.first else { return false }
+                        swapTiles(draggedID, with: spec.id)
+                        return true
+                    } isTargeted: { _ in }
+            }
         }
     }
 
@@ -64,14 +110,16 @@ struct ControlPanelView: View {
     /// 逐项看齐。双态（indicator = 当前状态命中，如已解锁/已锁）只靠
     /// 填充加深区分（0.24→0.09 vs 常规 0.10→0.03），不引入新颜色；
     /// 原状态小横条保留。只改样式：网格布局、动作与状态逻辑一律不动。
+    /// v89：整体收小一档——竖向内边距 12→9、图标 24→22（框高 28→25）、
+    /// 内距 6→5；网格仍 3 列等宽、间距 9 均匀分布。
     private func tile(icon: String, label: String, indicator: Bool = false,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 6) {
+            VStack(spacing: 5) {
                 Image(systemName: icon)
-                    .font(.system(size: 24, weight: .light))
+                    .font(.system(size: 22, weight: .light))
                     .foregroundStyle(Color.softWhite)
-                    .frame(height: 28)
+                    .frame(height: 25)
                 Text(label)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.titanium)
@@ -80,7 +128,7 @@ struct ControlPanelView: View {
                     .frame(width: 18, height: 2)
             }
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 12)
+            .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(LinearGradient(

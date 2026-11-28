@@ -2,9 +2,12 @@ import SwiftUI
 
 /// 车辆详情页（入口 = 首页点头部车名）。
 /// v43 美化：车型头（蓝牌样式车牌片）+ 关键指标瓷砖（油量带油量条 /
-/// 续航 / 总里程 / 平均油耗）+ 车门·车窗四角小格 + 胎压四角格（气压 + 胎温）+
+/// 续航 / 总里程 / 平均油耗）+ 胎压四角格（气压 + 胎温）+
 /// v44：车辆控制板块按 Lu 要求移除（控制在首页与俯视面板）。
-/// 车身状态分组卡片 + 位置/时间页脚。
+/// v89：车身状态改六模块网格（一行三个：车门 / 车窗 / 天窗 / 后备箱 /
+/// 车锁 / 车灯，四门四窗的细项并进车门 / 车窗模块的副文案；引擎盖 /
+/// 发动机 / 空调不在六项内，保留为网格下的补充行）；行程记录 / 车辆
+/// 位置入口与位置坐标按 Lu 要求移除（首页已有入口），页脚只留数据时间。
 /// 字段全部来自 A 线 getVehicleConditionData；缺失字段不展示（不虚构）。
 struct DetailView: View {
     @EnvironmentObject private var store: AppStore
@@ -17,19 +20,13 @@ struct DetailView: View {
                     .entrance(0)
                 metricTiles
                     .entrance(1)
-                doorWindowSection
+                stateCard
                     .entrance(2)
                 tyreCard
                     .entrance(3)
-                stateCard
-                    .entrance(4)
-                tripsEntry
-                    .entrance(5)
-                locationEntry
-                    .entrance(6)
                 footerInfo
-                    .entrance(7)
-                if metrics.isEmpty && stateRows().isEmpty {
+                    .entrance(4)
+                if metrics.isEmpty && stateModules().isEmpty && otherStateRows().isEmpty {
                     Text("暂无状态数据，下拉刷新试试")
                         .font(.system(size: 14))
                         .foregroundStyle(Color.dimText)
@@ -145,45 +142,6 @@ struct DetailView: View {
         }
     }
 
-    // MARK: 车门 / 车窗四角小格
-
-    @ViewBuilder
-    private var doorWindowSection: some View {
-        let doors = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"].map { store.condStr($0) }
-        if doors.contains(where: { $0 != "-" }) {
-            cornerGrid(title: "车门", values: doors.map { store.doorText($0) })
-        }
-        let wins = ["frontLeftWindowState", "frontRightWindowState", "backLeftWindowState", "backRightWindowState"].map { store.condStr($0) }
-        if wins.contains(where: { $0 != "-" }) {
-            cornerGrid(title: "车窗", values: wins.map { windowStateText($0) })
-        }
-    }
-
-    private func cornerGrid(title: String, values: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.dimText)
-                .tracking(1.2)
-            HStack(spacing: 8) {
-                ForEach(Array(zip(["左前", "右前", "左后", "右后"], values).enumerated()), id: \.offset) { _, pair in
-                    VStack(spacing: 3) {
-                        Text(pair.0)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.dimText)
-                        Text(pair.1)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(pair.1 == "关闭" ? Color.softWhite : Color.amberSoft)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 9)
-                    .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
-                }
-            }
-        }
-        .padding(.bottom, 16)
-    }
-
     // MARK: 胎压四角格（气压 + 胎温，按车轮方位排布）
 
     @ViewBuilder
@@ -236,7 +194,7 @@ struct DetailView: View {
         .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
     }
 
-    // MARK: 车身状态分组卡片（锁 / 后备箱 / 引擎盖 / 天窗 / 发动机 / 空调）
+    // MARK: 车身状态（v89：六模块网格，一行三个；引擎盖/发动机/空调为补充行）
 
     private struct Row: Identifiable {
         let id = UUID()
@@ -245,16 +203,76 @@ struct DetailView: View {
         var color: Color = .titanium
     }
 
-    private func stateRows() -> [Row] {
+    /// 六模块之一：主值 + 可选副文案（细项归组）+ 是否需要醒目色
+    private struct Module: Identifiable {
+        let id: String
+        let label: String
+        let value: String
+        var sub: String? = nil
+        var alert: Bool = false
+    }
+
+    /// 六模块归组（Lu v89 定：车门 / 车窗 / 天窗 / 后备箱 / 车锁 / 车灯）：
+    /// 车门 = 四门汇总（细项进副文案）、车窗 = 四窗汇总（细项进副文案）、
+    /// 天窗 = sunroofText、后备箱 = trunkDoor、车锁 = doorLock、
+    /// 车灯 = 无独立上报字段，沿全 App 既有口径由 doorLock 推导
+    ///（未锁 = 点亮，与首页模型车灯联动同源）。任一模块无数据则不展示。
+    private func stateModules() -> [Module] {
+        var out: [Module] = []
+        let posNames = ["左前", "右前", "左后", "右后"]
+        // 车门：四门汇总
+        let doors = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"].map { store.condStr($0) }
+        if doors.contains(where: { $0 != "-" }) {
+            let openIdx = doors.indices.filter { doors[$0] == "1" }
+            let sub = zip(posNames, doors).map { "\($0) \(store.doorText($1))" }.joined(separator: " · ")
+            out.append(Module(id: "doors", label: "车门",
+                              value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] }.joined(separator: "、") + "开",
+                              sub: sub, alert: !openIdx.isEmpty))
+        }
+        // 车窗：四窗汇总
+        let wins = ["frontLeftWindowState", "frontRightWindowState", "backLeftWindowState", "backRightWindowState"].map { store.condStr($0) }
+        if wins.contains(where: { $0 != "-" }) {
+            let texts = wins.map { windowStateText($0) }
+            let value: String
+            var alert = false
+            if texts.contains("打开") { value = "有车窗打开"; alert = true }
+            else if texts.contains("打开中") || texts.contains("关闭中") { value = "正在动作" }
+            else if texts.contains("通风") { value = "通风" }
+            else { value = "全部关闭" }
+            let sub = zip(posNames, texts).map { "\($0) \($1)" }.joined(separator: " · ")
+            out.append(Module(id: "windows", label: "车窗", value: value, sub: sub, alert: alert))
+        }
+        // 天窗
+        let roof = sunroofText(store)
+        if roof != "-" {
+            out.append(Module(id: "sunroof", label: "天窗", value: roof, alert: roof != "关闭"))
+        }
+        // 后备箱
+        let trunk = store.doorText(store.condStr("trunkDoor"))
+        if trunk != "-" {
+            out.append(Module(id: "trunk", label: "后备箱", value: trunk, alert: trunk != "关闭"))
+        }
+        // 车锁
+        let lock = doorLockText(store)
+        if lock != "-" {
+            out.append(Module(id: "lock", label: "车锁", value: lock, alert: lock != "已锁"))
+        }
+        // 车灯（doorLock 推导，同首页模型口径）
+        switch store.condStr("doorLock") {
+        case "1": out.append(Module(id: "lights", label: "车灯", value: "已点亮"))
+        case "0": out.append(Module(id: "lights", label: "车灯", value: "已熄灭"))
+        default: break
+        }
+        return out
+    }
+
+    /// 六项之外的既有状态（引擎盖 / 发动机 / 空调）：不丢数据，网格下保留补充行
+    private func otherStateRows() -> [Row] {
         var out: [Row] = []
         func add(_ label: String, _ value: String, _ color: Color = .titanium) {
             if value != "-" { out.append(Row(label: label, value: value, color: color)) }
         }
-        let lock = doorLockText(store)
-        add("车门锁", lock, lock == "已锁" ? .titanium : .amberSoft)
-        add("后备箱", store.doorText(store.condStr("trunkDoor")))
         add("引擎盖", store.doorText(store.condStr("hood")))
-        add("天窗", sunroofText(store))
         let eng = store.condStr("engineState")
         if eng != "-" {
             add("发动机", eng == "0" ? "熄火" : "运行中", eng == "0" ? .titanium : .mint)
@@ -268,114 +286,63 @@ struct DetailView: View {
 
     @ViewBuilder
     private var stateCard: some View {
-        let list = stateRows()
-        if !list.isEmpty {
+        let modules = stateModules()
+        let others = otherStateRows()
+        if !modules.isEmpty || !others.isEmpty {
             VStack(alignment: .leading, spacing: 10) {
                 Text("车身状态")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.dimText)
                     .tracking(1.2)
-                VStack(spacing: 0) {
-                    ForEach(Array(list.enumerated()), id: \.element.id) { idx, row in
-                        StatusRow(label: row.label, value: row.value, valueColor: row.color)
-                        if idx < list.count - 1 {
-                            Divider().overlay(Color.hairline)
+                if !modules.isEmpty {
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                        ForEach(modules) { m in
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(m.label)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(Color.dimText)
+                                Text(m.value)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(m.alert ? Color.amberSoft : Color.softWhite)
+                                    .lineLimit(2)
+                                if let sub = m.sub {
+                                    Text(sub)
+                                        .font(.system(size: 9))
+                                        .foregroundStyle(Color.dimText)
+                                        .lineLimit(3)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 10)
+                            .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
                         }
                     }
                 }
-                .padding(.horizontal, 14)
-                .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
+                if !others.isEmpty {
+                    VStack(spacing: 0) {
+                        ForEach(Array(others.enumerated()), id: \.element.id) { idx, row in
+                            StatusRow(label: row.label, value: row.value, valueColor: row.color)
+                            if idx < others.count - 1 {
+                                Divider().overlay(Color.hairline)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 14)
+                    .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
+                }
             }
             .padding(.bottom, 16)
         }
     }
 
-    // MARK: 行程记录入口（v57）
-
-    private var tripsEntry: some View {
-        Button { go(.trips) } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Color.softWhite.opacity(0.10))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: "map")
-                        .font(.system(size: 15, weight: .light))
-                        .foregroundStyle(Color.titanium)
-                }
-                Text("行程记录")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                Text("按天查看行程")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.dimText)
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 20))
-        }
-        .buttonStyle(PressableButtonStyle())
-        .padding(.top, 16)
-    }
-
-    // MARK: 车辆位置入口（v58 补回：v21 首页图标行移除后位置页一度无 UI 入口，只剩深链接）
-
-    private var locationEntry: some View {
-        Button { go(.location) } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Color.softWhite.opacity(0.10))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: "location.fill")
-                        .font(.system(size: 15, weight: .light))
-                        .foregroundStyle(Color.titanium)
-                }
-                Text("车辆位置")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                Text("当前定位")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.dimText)
-            }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 20))
-        }
-        .buttonStyle(PressableButtonStyle())
-        .padding(.top, 10)
-    }
-
-    // MARK: 页脚（位置 / 数据时间）
+    // MARK: 页脚（数据时间；位置坐标 v89 按 Lu 要求移除——车辆位置在首页入口看地图）
 
     @ViewBuilder
     private var footerInfo: some View {
-        let coord = store.coordinate.map { String(format: "%.5f, %.5f", $0.latitude, $0.longitude) }
         let time = store.condStr("time")
-        if coord != nil || time != "-" {
-            VStack(spacing: 0) {
-                if let coord {
-                    StatusRow(label: "位置", value: coord)
-                }
-                if coord != nil && time != "-" {
-                    Divider().overlay(Color.hairline)
-                }
-                if time != "-" {
-                    StatusRow(label: "数据时间", value: time)
-                }
-            }
+        if time != "-" {
+            StatusRow(label: "数据时间", value: time)
         }
     }
 }

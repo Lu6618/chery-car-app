@@ -26,7 +26,6 @@ struct CarShowcase: View {
     // 车模外观参数（v70 车模设置页）：与车漆同路——任一变化，SceneCarView 整组重跑材质处理
     @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
     @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
-    @AppStorage("app.glassTint") private var glassTint = 0.92
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
     // 首页演示模式（v71）：演示状态是 HomeView 的内存态，经 props 下发——
@@ -44,8 +43,9 @@ struct CarShowcase: View {
 
     /// 车模外观参数组（传给 SceneCarView；Equatable 供 updateUIView 按值检测变化）
     private var appearance: ModelAppearance {
+        // v89：玻璃膜深浅设置删除——glassTint 不再读 app.glassTint，
+        // 用 ModelAppearance 默认 0.92（与 v69 模型烘焙值一致）
         ModelAppearance(
-            glassTint: glassTint,
             interior: InteriorTint(rawValue: interiorTint) ?? .original,
             ambient: AmbientColor(rawValue: ambientColor) ?? .off,
             rim: RimColor(rawValue: rimColor) ?? .silver,
@@ -55,6 +55,11 @@ struct CarShowcase: View {
     @EnvironmentObject private var store: AppStore
     @State private var topView = false
     @State private var showTires = false
+    /// 俯视胎压标签锚点（v89）：Coordinator 按当前系数下的真实轮位投影回传
+    ///（[左前, 右前, 左后, 右后] 屏幕点 + 轮胎屏幕半径），nil = 尚未投影到，
+    /// 回退旧四角版式
+    @State private var wheelAnchors: [CGPoint]?
+    @State private var wheelRadiusPt: CGFloat = 0
 
     /// 模型车牌：用户在「我的」自设优先，留空用账号车牌
     private var effectivePlate: String {
@@ -104,6 +109,10 @@ struct CarShowcase: View {
                              demoState: demoState,
                              demoLights: demoLights,
                              onTwoFingerDoubleTap: onEnterDemo,
+                             onWheelAnchors: { pts, r in
+                                 wheelAnchors = pts
+                                 wheelRadiusPt = r
+                             },
                              modelState: modelState) { top in
                     topView = top
                     showTires = top
@@ -186,26 +195,57 @@ struct CarShowcase: View {
             .strokeBorder(Color.hairline, lineWidth: 1))
     }
 
-    /// 俯视图四角标签（车头朝上：左前 / 右前 / 左后 / 右后）
+    /// 俯视图四角标签（车头朝上：左前 / 右前 / 左后 / 右后）。
+    /// v89 改按轮位定位：Coordinator 按当前有效系数（俯视 0.7）下的模型
+    /// 实际轮位投影出四轮屏幕点，标签贴各自轮胎外上方/外下方——前后轴距、
+    /// 左右轮距随 scale 同步缩放，标签自动跟随；同轴两轮投影 y 相同，
+    /// 前对 / 后对天然同一高度基准。投影未到时回退旧四角版式。
+    @ViewBuilder
     private var tireCorners: some View {
-        VStack {
-            HStack {
-                tireLabel("左前", lf, alignment: .leading)
-                Spacer()
-                tireLabel("右前", rf, alignment: .trailing)
+        if let a = wheelAnchors, a.count == 4, wheelRadiusPt > 0 {
+            GeometryReader { geo in
+                let w = geo.size.width, h = geo.size.height
+                let r = wheelRadiusPt
+                // 标签中心：轮心向外（左右）r + 40、向车头/车尾方向 r + 30，
+                // 再钳进板块内（顶部留出顶栏带，底部避开车控面板区）
+                let cx: (CGFloat, CGFloat) -> CGFloat = { x, d in
+                    min(max(x + d, 48), max(48, w - 48))
+                }
+                let cy: (CGFloat, CGFloat) -> CGFloat = { y, d in
+                    min(max(y + d, 104), max(104, h - 40))
+                }
+                ZStack {
+                    tireLabel("左前", lf, alignment: .leading)
+                        .position(x: cx(a[0].x, -(r + 40)), y: cy(a[0].y, -(r + 30)))
+                    tireLabel("右前", rf, alignment: .trailing)
+                        .position(x: cx(a[1].x, r + 40), y: cy(a[1].y, -(r + 30)))
+                    tireLabel("左后", lr, alignment: .leading)
+                        .position(x: cx(a[2].x, -(r + 40)), y: cy(a[2].y, r + 30))
+                    tireLabel("右后", rr, alignment: .trailing)
+                        .position(x: cx(a[3].x, r + 40), y: cy(a[3].y, r + 30))
+                }
             }
-            Spacer()
-            HStack {
-                tireLabel("左后", lr, alignment: .leading)
+            .transition(.opacity)
+        } else {
+            VStack {
+                HStack {
+                    tireLabel("左前", lf, alignment: .leading)
+                    Spacer()
+                    tireLabel("右前", rf, alignment: .trailing)
+                }
                 Spacer()
-                tireLabel("右后", rr, alignment: .trailing)
+                HStack {
+                    tireLabel("左后", lr, alignment: .leading)
+                    Spacer()
+                    tireLabel("右后", rr, alignment: .trailing)
+                }
             }
+            // 全屏板块下：上排标签贴近车头，下排标签贴近车尾（避开底部车控面板），环绕俯视车身
+            .padding(.horizontal, 14)
+            .padding(.top, 128)
+            .padding(.bottom, 420)
+            .transition(.opacity)
         }
-        // 全屏板块下：上排标签贴近车头，下排标签贴近车尾（避开底部车控面板），环绕俯视车身
-        .padding(.horizontal, 14)
-        .padding(.top, 128)
-        .padding(.bottom, 420)
-        .transition(.opacity)
     }
 
     /// 占位图模式的胎压面板（2×2）
@@ -244,11 +284,12 @@ struct CarModelState: Equatable {
     var ambientOn: Bool? = nil
 }
 
-/// 车模外观参数组（v70 车模设置页）：玻璃膜深浅 / 内饰染色 / 氛围灯 / 轮毂 / 卡钳。
+/// 车模外观参数组（v70 车模设置页）：内饰染色 / 氛围灯 / 轮毂 / 卡钳
+///（v89 删玻璃膜深浅设置，glassTint 固定默认 0.92 = v69 烘焙值）。
 /// 与车漆同路：任一变化，Coordinator 整组重建材质（v72 rebuildAppearance：
 /// 以原始材质副本为底新建材质对象整体替换 geo.materials，不再原地改已渲染材质）。
 struct ModelAppearance: Equatable {
-    var glassTint: Double = 0.92     // 玻璃不透明度 0.55–0.98，默认与 v69 烘焙值一致
+    var glassTint: Double = 0.92     // 玻璃不透明度：v89 起固定此值（设置项已删）
     var interior: InteriorTint = .original
     var ambient: AmbientColor = .off
     var rim: RimColor = .silver
@@ -263,7 +304,7 @@ private struct SceneCarView: UIViewRepresentable {
     var isActive: Bool = true
     /// 默认模型大小系数（app.modelScale，0.85–1.25）
     var modelScale: Double = 1.0
-    /// 车模外观参数组（app.glassTint / interiorTint / ambientColor / rimColor / caliperColor）
+    /// 车模外观参数组（interiorTint / ambientColor / rimColor / caliperColor；glassTint v89 起固定默认）
     var appearance: ModelAppearance = ModelAppearance()
     /// 首页演示模式的手动覆盖快照（v71；nil = 零覆盖，模型跟随真实状态）
     var demoState: CarModelState? = nil
@@ -272,6 +313,9 @@ private struct SceneCarView: UIViewRepresentable {
     var demoLights: Bool? = nil
     /// 双指双击车模 → 进入演示模式（Coordinator 手势回调）
     var onTwoFingerDoubleTap: (() -> Void)? = nil
+    /// 俯视胎压标签锚点（v89）：Coordinator 每帧按当前有效 scale 下的真实
+    /// 轮位投影出 [左前, 右前, 左后, 右后] 屏幕点 + 轮胎屏幕半径，标签据此贴轮
+    var onWheelAnchors: (([CGPoint], CGFloat) -> Void)? = nil
     let modelState: CarModelState
     let onTopViewChange: (Bool) -> Void
 
@@ -295,6 +339,7 @@ private struct SceneCarView: UIViewRepresentable {
         view.scene = scene
         context.coordinator.attach(view: view)
         context.coordinator.onDemoRequest = onTwoFingerDoubleTap
+        context.coordinator.onWheelAnchors = onWheelAnchors
 
         // 环境反射（PBR 金属漆面需要）：代码生成的暗色渐变环境图
         scene.lightingEnvironment.contents = Self.environmentImage()
@@ -391,6 +436,7 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
+        context.coordinator.onWheelAnchors = onWheelAnchors
         // 首页被子页盖住时暂停渲染（v50）：首页常驻省掉重建开销，但不白烧 GPU；
         // 旋转等场景动画随 isPlaying 一起冻结，回到首页从原位继续
         uiView.isPlaying = isActive
@@ -480,8 +526,8 @@ private struct SceneCarView: UIViewRepresentable {
         let key = nodeName + "|" + (mat.name ?? "").lowercased()
         if key.contains("glass") || key.contains("window") {
             // 太阳膜质感（Lu v68 定）：近黑、低金属——像贴了深色膜，
-            // 不再是 0.25 的淡透光（实机看像没玻璃）。不透明度 = 车模设置「玻璃膜深浅」
-            //（app.glassTint，默认 0.92 与 v69 烘焙值一致）。
+            // 不再是 0.25 的淡透光（实机看像没玻璃）。不透明度固定 0.92
+            //（v89 删「玻璃膜深浅」设置项；appearance.glassTint 恒为默认值）。
             // v72 四件套一起写到新材质上：diffuse 近黑带蓝（alpha 保持 1）、
             // transparency = 钳制后的膜深、transparent 贴图清空、透明模式显式 .aOne；
             // isDoubleSided 沿 v66 起玻璃 clone 的口径（双面渲染，防某些角度玻璃消失）。
@@ -704,10 +750,45 @@ private struct SceneCarView: UIViewRepresentable {
 
     // MARK: Coordinator（横向自转 + 手动横向拖动 + 单击俯视）
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
         let onTopViewChange: (Bool) -> Void
         /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式（makeUIView 注入）
         var onDemoRequest: (() -> Void)?
+        /// 俯视胎压标签锚点（v89）：每帧按真实轮位投影，变化超 0.5pt 才回调
+        var onWheelAnchors: (([CGPoint], CGFloat) -> Void)?
+        private var lastAnchorKey: [CGFloat] = []
+        /// 四轮中心（模型局部坐标 = USD 原始世界坐标，usd-core 实测 hub_tire
+        /// 合并网格按 x 符号拆半求得；左 = +X——lf_door 在 +X 侧实测；
+        /// 顺序 [左前, 右前, 左后, 右后]，前轴 z +1.45 / 后轴 z −1.31）
+        private static let wheelCenters: [SCNVector3] = [
+            SCNVector3(0.790, 0.34, 1.453), SCNVector3(-0.791, 0.34, 1.452),
+            SCNVector3(0.791, 0.34, -1.312), SCNVector3(-0.791, 0.34, -1.313)]
+        /// 轮胎半径（模型局部坐标，同次实测：直径 ≈ 0.686）
+        private static let wheelRadius: Float = 0.343
+
+        /// 俯视时把四轮中心经 pivot 的 presentation 变换（含量级动画中的
+        /// 实时 scale / yaw）投影到屏幕——标签永远贴着当前系数下的实际轮位，
+        /// 系数从 0.8 改 0.7（v89）也自动跟随，不再按旧足迹写死位置
+        func renderer(_ renderer: SCNSceneRenderer, didRenderScene scene: SCNScene,
+                      atTime time: TimeInterval) {
+            guard isTop, let view = renderer as? SCNView, let pivot = carPivot else { return }
+            let pres = pivot.presentation
+            var pts: [CGPoint] = []
+            for c in Self.wheelCenters {
+                let p = view.projectPoint(pres.convertPosition(c, to: nil))
+                pts.append(CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)))
+            }
+            let c0 = Self.wheelCenters[0]
+            let pa = view.projectPoint(pres.convertPosition(c0, to: nil))
+            let pb = view.projectPoint(pres.convertPosition(
+                SCNVector3(c0.x + Self.wheelRadius, c0.y, c0.z), to: nil))
+            let r = CGFloat(hypot(pb.x - pa.x, pb.y - pa.y))
+            let key = pts.flatMap { [$0.x, $0.y] } + [r]
+            if key.count == lastAnchorKey.count,
+               zip(key, lastAnchorKey).allSatisfy({ abs($0 - $1) < 0.5 }) { return }
+            lastAnchorKey = key
+            DispatchQueue.main.async { [weak self] in self?.onWheelAnchors?(pts, r) }
+        }
         private var isTop = false
         /// 当前视角的默认相机位（捏合缩放以此为基准，松手弹回这里）
         private var restPos = SCNVector3(4.29, 2.70, 4.29)
@@ -769,6 +850,7 @@ private struct SceneCarView: UIViewRepresentable {
 
         func attach(view: SCNView) {
             scnView = view
+            view.delegate = self   // v89：俯视胎压标签的轮位投影走渲染回调
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             pan.delegate = self
             view.addGestureRecognizer(pan)
@@ -840,8 +922,8 @@ private struct SceneCarView: UIViewRepresentable {
 
         /// 模型大小：normalize 归一化系数（baseScale）× 有效系数。用户系数
         /// （userScale，设置页 app.modelScale，0.85–1.25）只作用于首页；
-        /// 俯视（车控页）时有效系数恒为 0.8（v88，Lu 定：俯视车模缩小到
-        /// 80%；v69 时曾定 1.0，本版改掉）。两边互不影响。
+        /// 俯视（车控页）时有效系数恒为 0.7（v89，Lu 定：v88 的 0.8 再
+        /// 降一档；v69 时曾定 1.0）。两边互不影响。
         /// 有效 scale 统一在 applyModelScale() 里按 isTop 计算，setCarPivot /
         /// setModelScale / setTop 三处都走它。只改 pivot.scale，与驶入动画动的
         /// position/eulerAngles、俯视与自转的旋转都互不冲突。
@@ -857,7 +939,7 @@ private struct SceneCarView: UIViewRepresentable {
 
         private func applyModelScale() {
             guard let pivot = carPivot else { return }
-            let v = baseScale * (isTop ? 0.8 : userScale)
+            let v = baseScale * (isTop ? 0.7 : userScale)
             pivot.scale = SCNVector3(v, v, v)
         }
 
@@ -1334,7 +1416,7 @@ private struct SceneCarView: UIViewRepresentable {
             cancelIntro(pivot)
             yaw = pivot.eulerAngles.y
             SCNTransaction.begin()
-            // 模型大小：进俯视切 0.8、回首页恢复用户系数（v88），
+            // 模型大小：进俯视切 0.7、回首页恢复用户系数（v89），
             // 放在事务里与视角切换一起 0.5 秒过渡、同步插值不跳变
             applyModelScale()
             SCNTransaction.animationDuration = 0.5

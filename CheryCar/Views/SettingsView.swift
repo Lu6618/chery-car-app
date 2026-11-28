@@ -1,12 +1,13 @@
 import SwiftUI
 
 /// 设置页（Lu v43 建页 / v44 加车控密码预存 / v45 美化）。
-/// v45 美化：每组收进圆角卡片（与详情页瓷砖、首页状态卡同一套语言），
-/// 选中的色圈加高亮环 + 按底色明暗取色的对勾；密码已保存状态做成徽章。
 /// v70：车漆与模型大小收进「车模设置」组，新增内饰/氛围灯/玻璃膜/轮毂/卡钳。
 /// v71：演示控制从设置页拆走——外观归设置页，演示改成首页隐藏模式（双指双击车模进入）。
-/// 与「我的」页共用同一套 AppStorage，两边改动实时同步；账号与退出登录仍在「我的」，
-/// 本页底部留入口。
+/// v89 收纳式改版（Lu 定）：每项平时只显示一个按钮（项名 + 当前值摘要），
+/// 点按才弹 sheet 进行设置；「车模设置」六项（模型大小 / 车身颜色 /
+/// 内饰颜色 / 氛围灯颜色 / 轮毂颜色 / 卡钳颜色）做成一行三个的按钮网格；
+/// 玻璃膜深浅整项删除（玻璃不透明度固定 0.92）；蓝牙钥匙 / 账号本来就是
+/// 跳转页，保持整行按钮跳转。与「我的」页共用同一套 AppStorage，实时同步。
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
@@ -17,7 +18,6 @@ struct SettingsView: View {
     @AppStorage("app.modelScale") private var modelScale = 1.0
     @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
     @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
-    @AppStorage("app.glassTint") private var glassTint = 0.92
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
     @AppStorage("app.amapKey") private var amapKey = ""
@@ -25,49 +25,214 @@ struct SettingsView: View {
     @State private var pinInput = ""
     @State private var pinSaved = false
     @State private var pinNote: String?
+    @State private var activeSheet: SheetKind?
+
+    /// 弹出设置的项（蓝牙钥匙 / 账号是跳转页，不在此列）
+    private enum SheetKind: String, Identifiable {
+        case modelScale, paint, interior, ambient, rim, caliper
+        case plate, pin, background, amap
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .modelScale: return "模型大小"
+            case .paint: return "车身颜色"
+            case .interior: return "内饰颜色"
+            case .ambient: return "氛围灯颜色"
+            case .rim: return "轮毂颜色"
+            case .caliper: return "卡钳颜色"
+            case .plate: return "车牌号码"
+            case .pin: return "车控密码"
+            case .background: return "App 背景色"
+            case .amap: return "高德地图"
+            }
+        }
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                group("车模设置") { modelCard }
+                modelSection
                     .entrance(0)
-                group("车牌号码") { plateCard }
-                    .entrance(1)
-                group("车控密码") { pinCard }
-                    .entrance(2)
-                group("App 背景色") { bgCard }
-                    .entrance(3)
-                group("蓝牙钥匙") { bleCard }
-                    .entrance(4)
-                group("高德地图") { amapCard }
-                    .entrance(5)
-                group("账号") { profileCard }
-                    .entrance(6)
+                VStack(spacing: 10) {
+                    menuRow("车牌号码", value: plateNumber.isEmpty ? "账号车牌" : plateNumber) {
+                        activeSheet = .plate
+                    }
+                    menuRow("车控密码", value: pinSaved ? "已保存" : "未保存") {
+                        activeSheet = .pin
+                    }
+                    menuRow("App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .white).label) {
+                        activeSheet = .background
+                    }
+                    navRow(icon: "key.fill", title: "蓝牙钥匙", value: "扫描车辆蓝牙") { go(.ble) }
+                    menuRow("高德地图", value: amapKey.isEmpty ? "未填写" : "已填写") {
+                        activeSheet = .amap
+                    }
+                    navRow(icon: "person.fill", title: "账号", value: "账号 / 退出登录") { go(.profile) }
+                }
+                .entrance(1)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
             .padding(.bottom, 34)
         }
+        .onAppear { pinSaved = PinVault.load() != nil }
+        .sheet(item: $activeSheet) { kind in
+            sheetContent(kind)
+        }
     }
 
-    // MARK: 分组卡片骨架（小标题 + 圆角卡）
+    // MARK: 车模设置（六个按钮，一行三个）
 
-    private func group<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private var modelSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(title)
+            Text("车模设置")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Color.dimText)
                 .tracking(1.2)
                 .padding(.leading, 4)
-            content()
-                .padding(16)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
+                menuButton("模型大小", value: "\(Int((modelScale * 100).rounded()))%") {
+                    activeSheet = .modelScale
+                }
+                menuButton("车身颜色", value: (PaintChoice(rawValue: paintChoice) ?? .silver).label) {
+                    activeSheet = .paint
+                }
+                menuButton("内饰颜色", value: (InteriorTint(rawValue: interiorTint) ?? .original).label) {
+                    activeSheet = .interior
+                }
+                menuButton("氛围灯颜色", value: (AmbientColor(rawValue: ambientColor) ?? .off).label) {
+                    activeSheet = .ambient
+                }
+                menuButton("轮毂颜色", value: (RimColor(rawValue: rimColor) ?? .silver).label) {
+                    activeSheet = .rim
+                }
+                menuButton("卡钳颜色", value: (CaliperColor(rawValue: caliperColor) ?? .original).label) {
+                    activeSheet = .caliper
+                }
+            }
         }
     }
 
-    /// 色圈（车漆与背景色共用）：选中时外加高亮环，对勾按色圈明暗取深/浅色保证看得清
+    /// 网格小按钮：项名 + 当前值摘要，点按弹出该项设置
+    private func menuButton(_ title: String, value: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.softWhite)
+                    .lineLimit(1)
+                Text(value)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 12)
+            .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 整行菜单按钮：项名 + 当前值摘要 + 箭头，点按弹出该项设置
+    private func menuRow(_ title: String, value: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                Text(title)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Text(value)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                    .lineLimit(1)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.dimText)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 20))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 整行跳转按钮（蓝牙钥匙 / 账号：目标是页面而非弹窗，保持跳转）
+    private func navRow(icon: String, title: String, value: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 12) {
+                ZStack {
+                    Circle()
+                        .fill(Color.softWhite.opacity(0.10))
+                        .frame(width: 36, height: 36)
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .light))
+                        .foregroundStyle(Color.titanium)
+                }
+                Text(title)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Text(value)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.dimText)
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 20))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    // MARK: 弹出设置（标题栏 + 完成；内容沿用各设置项原有控件与口径）
+
+    @ViewBuilder
+    private func sheetContent(_ kind: SheetKind) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                Text(kind.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Button("完成") { activeSheet = nil }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                    .buttonStyle(PressableButtonStyle())
+            }
+            switch kind {
+            case .modelScale: modelScaleCard
+            case .paint: paintCard
+            case .interior: interiorCard
+            case .ambient: ambientCard
+            case .rim: rimCard
+            case .caliper: caliperCard
+            case .plate: plateCard
+            case .pin: pinCard
+            case .background: bgCard
+            case .amap: amapCard
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, Space.pagePad)
+        .padding(.top, 20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(AppBackground())
+        .presentationDetents([.medium, .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    // MARK: 色圈（车漆与背景色共用）
+
+    /// 选中时外加高亮环，对勾按色圈明暗取深/浅色保证看得清
     private func swatch(ui: UIColor, label: String, size: CGFloat, selected: Bool,
                         action: @escaping () -> Void) -> some View {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
@@ -98,25 +263,12 @@ struct SettingsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    // MARK: 车身颜色（官方 6 色）
-
-    private var paintCard: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 8) {
-            ForEach(PaintChoice.allCases, id: \.rawValue) { choice in
-                swatch(ui: choice.uiColor, label: choice.label, size: 36,
-                       selected: paintChoice == choice.rawValue) {
-                    paintChoice = choice.rawValue
-                }
-            }
-        }
-    }
-
     // MARK: 模型大小（首页 3D 模型默认缩放，只存本机；CarShowcase 读同一 AppStorage 实时生效）
 
     private var modelScaleCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text("模型大小")
+                Text("显示大小")
                     .font(.system(size: 15))
                     .foregroundStyle(Color.softWhite)
                 Spacer()
@@ -131,34 +283,16 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 车模设置（v70：模型大小/车漆从独立分组收进来，再加内饰/氛围灯/玻璃膜/轮毂/卡钳）
+    // MARK: 车身颜色（官方 6 色）
 
-    /// 子项小标题 + 内容（车模设置卡内的分块版式，与各卡的 15pt 标签行同一语言）
-    private func modelBlock<Content: View>(_ title: String,
-                                            @ViewBuilder content: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(title)
-                .font(.system(size: 15))
-                .foregroundStyle(Color.softWhite)
-            content()
-        }
-    }
-
-    private var modelCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            modelScaleCard
-            Divider().overlay(Color.hairline)
-            modelBlock("车身颜色") { paintCard }
-            Divider().overlay(Color.hairline)
-            modelBlock("内饰颜色") { interiorCard }
-            Divider().overlay(Color.hairline)
-            modelBlock("氛围灯颜色") { ambientCard }
-            Divider().overlay(Color.hairline)
-            glassTintBlock
-            Divider().overlay(Color.hairline)
-            modelBlock("轮毂颜色") { rimCard }
-            Divider().overlay(Color.hairline)
-            modelBlock("卡钳颜色") { caliperCard }
+    private var paintCard: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 8) {
+            ForEach(PaintChoice.allCases, id: \.rawValue) { choice in
+                swatch(ui: choice.uiColor, label: choice.label, size: 36,
+                       selected: paintChoice == choice.rawValue) {
+                    paintChoice = choice.rawValue
+                }
+            }
         }
     }
 
@@ -190,26 +324,6 @@ struct SettingsView: View {
                     ambientColor = choice.rawValue
                 }
             }
-        }
-    }
-
-    // MARK: 玻璃膜深浅（不透明度：越大膜越深；默认 92% 与模型烘焙值一致）
-
-    private var glassTintBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("玻璃膜深浅")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                Text("\(Int((glassTint * 100).rounded()))%")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.softWhite)
-            }
-            Slider(value: $glassTint, in: 0.55...0.98, step: 0.01)
-            Text("车窗与天窗玻璃的不透明度，数值越大膜越深")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.dimText)
         }
     }
 
@@ -309,7 +423,6 @@ struct SettingsView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
         }
-        .onAppear { pinSaved = PinVault.load() != nil }
     }
 
     private func savePin() {
@@ -367,36 +480,7 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 蓝牙钥匙（探针入口：扫描车辆 BLE 模块，为蓝牙钥匙功能取证）
-
-    private var bleCard: some View {
-        Button { go(.ble) } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Color.softWhite.opacity(0.10))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: "key.fill")
-                        .font(.system(size: 15, weight: .light))
-                        .foregroundStyle(Color.titanium)
-                }
-                Text("蓝牙钥匙探针")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                Text("扫描车辆蓝牙")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.dimText)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableButtonStyle())
-    }
-
-    // MARK: 高德地图 Key（行程起终点 / 车辆位置的地名解析；只存本机，可覆盖内置 key）
+    // MARK: 高德地图 Key（行程起终点 / 车辆位置的地名解析；只存本机）
 
     private var amapCard: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -417,34 +501,5 @@ struct SettingsView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
         }
-    }
-
-    // MARK: 账号（「我的」入口：账号信息与退出登录在那页）
-
-    private var profileCard: some View {
-        Button { go(.profile) } label: {
-            HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Color.softWhite.opacity(0.10))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: "person.fill")
-                        .font(.system(size: 15, weight: .light))
-                        .foregroundStyle(Color.titanium)
-                }
-                Text("我的")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                Text("账号 / 退出登录")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.dimText)
-            }
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableButtonStyle())
     }
 }
