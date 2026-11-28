@@ -644,11 +644,11 @@ private struct SceneCarView: UIViewRepresentable {
                 introObserver = nil
             }
             pivot.position = SCNVector3(8.6, 0, 0.9)
-            pivot.eulerAngles = SCNVector3(0, -.pi / 2, 0)
+            pivot.eulerAngles = SCNVector3(0, -Float.pi / 2, 0)
             let move = SCNAction.move(to: SCNVector3(0, 0, 0), duration: 1.7)
             move.timingMode = .easeOut
             let turn = SCNAction.rotateTo(x: 0, y: 0, z: 0, duration: 1.45, usesShortestUnitArc: true)
-            turn.timingMode = .easeInOut
+            turn.timingMode = .easeInEaseOut
             let group = SCNAction.group([move,
                                          SCNAction.sequence([SCNAction.wait(duration: 0.35), turn])])
             pivot.runAction(group, forKey: "intro") { [weak self] in
