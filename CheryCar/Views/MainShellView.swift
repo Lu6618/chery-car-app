@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /// v5 主框架：取消底部 tab 条 —— 单页首页 + 子页导航（仿参考视频）。
 /// 子页：车辆详情 / 车辆控制 / 空调 / 位置 / 安全性 / 我的。
@@ -38,6 +39,7 @@ struct MainShellView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: page)
+        .simultaneousGesture(backSwipe)
         .sheet(isPresented: $store.pinSheetPresented, onDismiss: { store.cancelPin() }) {
             PinSheet()
                 .presentationDetents([.height(340)])
@@ -55,6 +57,21 @@ struct MainShellView: View {
 
     private func navigate(_ p: ShellPage) {
         withAnimation(.easeInOut(duration: 0.25)) { page = p }
+    }
+
+    /// 苹果原生式右滑返回（Lu v45 要求）：在任意子页从屏幕左缘起手、向右滑过一段就回首页。
+    /// simultaneousGesture 不拦子页滚动与点按；起手必须贴左缘（<28pt）、横向位移够大、
+    /// 纵向漂移小，避免和子页里的横向操作（色盘滑动等）冲突。首页本身不触发。
+    private var backSwipe: some Gesture {
+        DragGesture(minimumDistance: 12, coordinateSpace: .local)
+            .onEnded { v in
+                guard page != .home else { return }
+                if v.startLocation.x < 28, v.translation.width > 70,
+                   abs(v.translation.height) < 60 {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    navigate(.home)
+                }
+            }
     }
 
     private func subpage<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {

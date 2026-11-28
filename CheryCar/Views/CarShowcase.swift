@@ -184,6 +184,14 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
+        // 初始 FOV 在创建时就按屏幕宽高比定死（与 updateUIView 里同一公式）：
+        // 只靠 updateUIView 校正时，从子页返回会重建整个首页视图，可能等不到第二次
+        // 更新，FOV 停在 SCNCamera 默认值上——默认模型大小就变了（Lu 报的 bug，v45 修）
+        let screen = UIScreen.main.bounds
+        if screen.width > 0, screen.height > 0 {
+            let aspect = Float(screen.width / screen.height)
+            camNode.camera?.fieldOfView = CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
+        }
         Coordinator.setCamera(camNode, position: SCNVector3(4.29, 2.70, 4.29),
                               target: SCNVector3(0, -0.8, 0), up: SCNVector3(0, 1, 0))
         scene.rootNode.addChildNode(camNode)
