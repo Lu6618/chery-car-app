@@ -31,12 +31,40 @@ struct CarShowcase: View {
         plateSetting.isEmpty ? (store.session?.plate ?? "苏U·5WX81") : plateSetting
     }
 
+    /// 模型状态快照（v66）：全部来自真实 condition，只驱动展示层动画——
+    /// 车门/车窗/天窗/后备箱的开合与车灯亮灭都跟随车辆实际上报状态，不设手动开关。
+    /// 键与语义与 DetailView/Theme 现行口径一致（doorText / windowStateText / sunroofText）。
+    private var modelState: CarModelState {
+        func door(_ k: String) -> Bool { store.condStr(k) == "1" }
+        func win(_ k: String) -> Float {
+            switch store.condStr(k) {
+            case "1": return 0.26   // 通风：下滑玻璃高 × 0.26
+            case "3": return 0.78   // 打开：下滑玻璃高 × 0.78
+            default: return 0       // "2" 关闭、"5"/"6" 运动中按关、缺失按关
+            }
+        }
+        let sr: Int
+        switch store.condStr("sunroofOperateState") {
+        case "1", "8": sr = 1       // 翘起
+        case "6": sr = 2            // 打开（后滑）
+        default: sr = 0             // "2" 关闭 / 缺失按关
+        }
+        return CarModelState(
+            doors: [door("frontLeftDoor"), door("frontRightDoor"),
+                    door("backLeftDoor"), door("backRightDoor")],
+            windows: [win("frontLeftWindowState"), win("frontRightWindowState"),
+                      win("backLeftWindowState"), win("backRightWindowState")],
+            sunroof: sr,
+            trunkOpen: store.condStr("trunkDoor") == "1",
+            lightsOn: store.condStr("doorLock") == "1")
+    }
+
     var body: some View {
         ZStack {
             if let url = Self.modelURL {
                 SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
                              paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
-                             plate: effectivePlate, isActive: isActive) { top in
+                             plate: effectivePlate, isActive: isActive, modelState: modelState) { top in
                     topView = top
                     showTires = top
                     onTopModeChange?(top)
@@ -158,12 +186,23 @@ struct CarShowcase: View {
 
 // MARK: - SceneKit 视图（仅当模型文件在包内时才会实例化）
 
+/// 模型状态快照（v66）：CarShowcase 从真实 condition 打包，Coordinator 据此驱动
+/// 车门/车窗/天窗/后备箱/车灯的展示动画。数组顺序统一为 左前/右前/左后/右后。
+struct CarModelState: Equatable {
+    var doors: [Bool]       // true = 开
+    var windows: [Float]    // 玻璃下滑比例（0 = 升满，相对玻璃自身高度）
+    var sunroof: Int        // 0 = 关，1 = 翘起，2 = 打开（后滑）
+    var trunkOpen: Bool
+    var lightsOn: Bool      // 未锁 = 点亮
+}
+
 private struct SceneCarView: UIViewRepresentable {
     let modelURL: URL
     let bg: UIColor
     let paint: UIColor
     let plate: String
     var isActive: Bool = true
+    let modelState: CarModelState
     let onTopViewChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
@@ -264,6 +303,8 @@ private struct SceneCarView: UIViewRepresentable {
             context.coordinator.setCarPivot(pivot)
             context.coordinator.plateMaterials = Self.applyPlateTexture(to: pivot, text: plate)
             context.coordinator.currentPlate = plate
+            // v66：玻璃加深 / 车灯材质 / 车门·天窗·后备箱 pivot 骨架（状态动画的地基）
+            context.coordinator.setupModelState(pivot)
             context.coordinator.armIntro(pivot)
         }
         return view
@@ -304,6 +345,8 @@ private struct SceneCarView: UIViewRepresentable {
             }
             context.coordinator.currentPlate = plate
         }
+        // v66：车辆真实状态 → 模型动画（Coordinator 内部按值去重，同值 no-op）
+        context.coordinator.applyModelState(modelState)
         // 小组件用的本车模型渲染图：车漆/车牌变了才重渲（Coordinator 内部去重）
         context.coordinator.renderWidgetCarIfNeeded(paint: paint, plate: plate)
     }
@@ -904,6 +947,265 @@ private struct SceneCarView: UIViewRepresentable {
             SCNTransaction.commit()
             onTopViewChange(top)
             if !top { startAutoRotate(pivot) }
+        }
+
+        // MARK: 模型状态动画（v66：玻璃加深 / 车灯 / 车门 / 车窗 / 天窗 / 后备箱）
+
+        /// 一扇门的动画骨架：铰链 pivot + 玻璃滑动节点（下标与状态数组对齐，缺失为 nil）
+        private struct DoorRig {
+            let pivot: SCNNode
+            let openAngle: Float          // 开门目标 yaw（左 −55° / 右 +55°，符号已验算）
+            let glass: SCNNode?           // 该门玻璃顶层节点（已在 pivot 内）
+            let glassHomeY: Float         // 玻璃节点初始 local y（下滑只做相对偏移）
+            let glassHeight: Float        // 玻璃高（pivot 空间），下滑量 = 比例 × 此值
+        }
+
+        private var doorRigs: [DoorRig?] = []   // 顺序：左前 / 右前 / 左后 / 右后
+        private var sunroofPivot: SCNNode?
+        private var sunroofHome = SCNVector3(0, 0, 0)
+        private var sunroofSlide: Float = 0
+        private var trunkPivot: SCNNode?
+        private var headlightMats: [SCNMaterial] = []
+        private var taillightMats: [SCNMaterial] = []
+        private var lastModelState: CarModelState?
+
+        // MARK: 节点查找小工具（状态动画专用）
+
+        /// 名字命中 pred、且祖先（到 root 为止）都没命中的最顶层节点
+        private func topmostNodes(_ root: SCNNode, matching pred: (String) -> Bool) -> [SCNNode] {
+            var out: [SCNNode] = []
+            func walk(_ node: SCNNode, ancestorMatched: Bool) {
+                for child in node.childNodes {
+                    let hit = pred((child.name ?? "").lowercased())
+                    if hit && !ancestorMatched { out.append(child) }
+                    walk(child, ancestorMatched: ancestorMatched || hit)
+                }
+            }
+            walk(root, ancestorMatched: false)
+            return out
+        }
+
+        /// root 子树内全部带几何体的节点（含 root 本身）
+        private func geometryNodes(_ root: SCNNode) -> [SCNNode] {
+            var out: [SCNNode] = []
+            if root.geometry != nil { out.append(root) }
+            root.enumerateChildNodes { n, _ in
+                if n.geometry != nil { out.append(n) }
+            }
+            return out
+        }
+
+        /// 一组几何节点在 space 空间里的并集包围盒（铰链/滑程运行时求，不写死数值）
+        private func unionBBox(_ nodes: [SCNNode], in space: SCNNode) -> (min: SCNVector3, max: SCNVector3) {
+            var mn = SCNVector3(Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude, Float.greatestFiniteMagnitude)
+            var mx = SCNVector3(-Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude, -Float.greatestFiniteMagnitude)
+            for node in nodes {
+                let (bmn, bmx) = node.boundingBox
+                for cx in [bmn.x, bmx.x] {
+                    for cy in [bmn.y, bmx.y] {
+                        for cz in [bmn.z, bmx.z] {
+                            let world = node.convertPosition(SCNVector3(cx, cy, cz), to: nil)
+                            let p = space.convertPosition(world, from: nil)
+                            mn = SCNVector3(min(mn.x, p.x), min(mn.y, p.y), min(mn.z, p.z))
+                            mx = SCNVector3(max(mx.x, p.x), max(mx.y, p.y), max(mx.z, p.z))
+                        }
+                    }
+                }
+            }
+            return (mn, mx)
+        }
+
+        /// 建 pivot 并把 nodes 保世界变换地挂到它下面（铰链旋转的地基）
+        private func makePivot(parent: SCNNode, at hinge: SCNVector3, nodes: [SCNNode]) -> SCNNode {
+            let pivot = SCNNode()
+            pivot.position = hinge
+            parent.addChildNode(pivot)
+            for node in nodes {
+                let world = node.worldTransform
+                pivot.addChildNode(node)
+                node.transform = pivot.convertTransform(world, from: nil)
+            }
+            return pivot
+        }
+
+        /// 模型状态动画地基（模型加载完成后调一次）：玻璃加深、车灯材质克隆、
+        /// 车门 / 天窗 / 后备箱 pivot 化。只动展示层；凡要改的材质先 clone 再改，
+        /// 不污染共享材质（车漆 atlas、light_glass 都是多处共享的）。
+        func setupModelState(_ carRoot: SCNNode) {
+            // —— 1. 玻璃加深（Lu 投诉：玻璃太透，看不出有车玻璃）——
+            // 车身玻璃 + 天窗前后片 + 四门玻璃：clone 后换深烟灰、降透光、双面渲染。
+            // 灯玻璃不在此列（只走车灯那条，见 lampMaterials）。
+            let tintTokens = ["car_body_top_glass_1", "car_body_top_glass", "car_body_glass",
+                              "lf_door_glass", "rf_door_glass", "lr_door_glass", "rr_door_glass"]
+            for node in geometryNodes(carRoot) {
+                let name = (node.name ?? "").lowercased()
+                guard tintTokens.contains(where: { name.contains($0) }),
+                      let geo = node.geometry else { continue }
+                geo.materials = geo.materials.map { src in
+                    let m = src.copy() as! SCNMaterial
+                    m.diffuse.contents = UIColor(red: 0.05, green: 0.06, blue: 0.07, alpha: 1)
+                    m.transparency = 0.62
+                    m.roughness.contents = 0.06
+                    m.metalness.contents = 0.9
+                    m.isDoubleSided = true
+                    return m
+                }
+            }
+
+            // —— 2. 车灯材质（emission 强度由 applyModelState 按锁状态驱动）——
+            headlightMats = lampMaterials(carRoot,
+                tokens: ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"],
+                emission: UIColor(red: 1.0, green: 0.93, blue: 0.78, alpha: 1))
+            taillightMats = lampMaterials(carRoot,
+                tokens: ["weideng_glass", "weideng_red_plastic", "weideng_map_c"],
+                emission: UIColor(red: 1.0, green: 0.08, blue: 0.05, alpha: 1))
+
+            // —— 3. 四门 pivot（铰链按门组 bbox 运行时求）——
+            doorRigs = ["lf_door_", "rf_door_", "lr_door_", "rr_door_"].map { prefix in
+                makeDoorRig(carRoot, prefix: prefix)
+            }
+
+            // —— 5a. 天窗 pivot（前片 car_body_top_glass；后片 _1 是全景玻璃，不动）——
+            let panelNodes = topmostNodes(carRoot) { name in
+                name.contains("car_body_top_glass") && !name.contains("car_body_top_glass_1")
+            }
+            if let first = panelNodes.first, let parent = first.parent {
+                let bb = unionBBox(panelNodes.flatMap { geometryNodes($0) }, in: parent)
+                let hinge = SCNVector3((bb.min.x + bb.max.x) / 2, (bb.min.y + bb.max.y) / 2, bb.max.z - 0.02)
+                let pivot = makePivot(parent: parent, at: hinge, nodes: panelNodes)
+                sunroofPivot = pivot
+                sunroofHome = pivot.position
+                sunroofSlide = (bb.max.z - bb.min.z) * 0.82
+            }
+
+            // —— 5b. 后备箱 pivot（houbeixiang_* 与 trunk_* 整组跟盖走：盖面、内衬、撑杆、后牌照板）——
+            let trunkNodes = topmostNodes(carRoot) { name in
+                name.contains("houbeixiang_") || name.contains("trunk_")
+            }
+            if let first = trunkNodes.first, let parent = first.parent {
+                let bb = unionBBox(trunkNodes.flatMap { geometryNodes($0) }, in: parent)
+                let hinge = SCNVector3(0, bb.max.y - 0.05, bb.max.z - 0.03)
+                trunkPivot = makePivot(parent: parent, at: hinge, nodes: trunkNodes)
+            }
+        }
+
+        /// 车灯材质克隆收集：命中节点的材质 clone 后设 emission 色、强度归零待驱动
+        private func lampMaterials(_ root: SCNNode, tokens: [String], emission: UIColor) -> [SCNMaterial] {
+            var mats: [SCNMaterial] = []
+            for node in geometryNodes(root) {
+                let name = (node.name ?? "").lowercased()
+                guard tokens.contains(where: { name.contains($0) }),
+                      let geo = node.geometry else { continue }
+                let cloned = geo.materials.map { src -> SCNMaterial in
+                    let m = src.copy() as! SCNMaterial
+                    m.emission.contents = emission
+                    m.emission.intensity = 0
+                    return m
+                }
+                geo.materials = cloned
+                mats.append(contentsOf: cloned)
+            }
+            return mats
+        }
+
+        /// 一扇门的 pivot 骨架：该门全部前缀节点保位姿挂到铰链 pivot 下；
+        /// 玻璃顶层节点单独留引用供升降（在 pivot 内，下滑改 local y，与开门互不冲突）
+        private func makeDoorRig(_ carRoot: SCNNode, prefix: String) -> DoorRig? {
+            let tops = topmostNodes(carRoot) { $0.contains(prefix) }
+            guard let first = tops.first, let parent = first.parent else { return nil }
+            // 铰链按门板件（漆面/骨架/塑料/金属）并集 bbox 求：玻璃、饰条、后视镜不参与
+            // （后视镜外伸会把铰链 x 拉偏），但 reparent 时整门都跟走
+            let allGeos = tops.flatMap { geometryNodes($0) }
+            let panelGeos = allGeos.filter { n in
+                let nm = (n.name ?? "").lowercased()
+                return nm.contains("_map_c") || nm.contains("cheqi")
+                    || nm.contains("plastic") || nm.contains("metal")
+            }
+            let bb = unionBBox(panelGeos.isEmpty ? allGeos : panelGeos, in: parent)
+            let left = (bb.min.x + bb.max.x) / 2 > 0
+            let hinge = SCNVector3((left ? Float(1) : Float(-1)) * (max(abs(bb.min.x), abs(bb.max.x)) - 0.02),
+                                   bb.min.y,
+                                   bb.max.z - 0.05)
+            let pivot = makePivot(parent: parent, at: hinge, nodes: tops)
+            let glass = tops.first { ($0.name ?? "").lowercased().contains("glass") }
+            var glassHeight: Float = 0
+            if let g = glass {
+                let gb = unionBBox(geometryNodes(g), in: pivot)
+                glassHeight = gb.max.y - gb.min.y
+            }
+            return DoorRig(pivot: pivot,
+                           openAngle: (left ? Float(-55) : Float(55)) * .pi / 180,
+                           glass: glass,
+                           glassHomeY: glass?.position.y ?? 0,
+                           glassHeight: glassHeight)
+        }
+
+        /// 状态同步入口：CarShowcase 在 condition 变化时经 updateUIView 转发调用。
+        /// 与上次同值直接 no-op（condition 周期刷新，不能反复重启动画）；
+        /// 首次应用（lastModelState == nil）无动画直接到位。
+        func applyModelState(_ s: CarModelState) {
+            guard s != lastModelState else { return }
+            let first = lastModelState == nil
+            let prev = lastModelState
+            lastModelState = s
+
+            // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变
+            if first || prev?.lightsOn != s.lightsOn {
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = first ? 0 : 0.4
+                SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                let v: CGFloat = s.lightsOn ? 1.0 : 0
+                for m in headlightMats { m.emission.intensity = v }
+                for m in taillightMats { m.emission.intensity = v }
+                SCNTransaction.commit()
+            }
+
+            // 车门开合（0.7 秒）+ 车窗升降（0.6 秒，玻璃 local y 相对偏移）
+            for (i, rigOpt) in doorRigs.enumerated() {
+                guard i < s.doors.count, i < s.windows.count, let rig = rigOpt else { continue }
+                if first || prev?.doors[i] != s.doors[i] {
+                    SCNTransaction.begin()
+                    SCNTransaction.animationDuration = first ? 0 : 0.7
+                    SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    rig.pivot.eulerAngles = SCNVector3(0, s.doors[i] ? rig.openAngle : 0, 0)
+                    SCNTransaction.commit()
+                }
+                if let g = rig.glass, first || prev?.windows[i] != s.windows[i] {
+                    SCNTransaction.begin()
+                    SCNTransaction.animationDuration = first ? 0 : 0.6
+                    SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                    g.position.y = rig.glassHomeY - s.windows[i] * rig.glassHeight
+                    SCNTransaction.commit()
+                }
+            }
+
+            // 天窗：翘起 = 前缘 pivot 绕 X +7°（后缘上翘）；打开 = 后滑 0.82 倍板长 + 微抬 0.02
+            if let pivot = sunroofPivot, first || prev?.sunroof != s.sunroof {
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = first ? 0 : 0.6
+                SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                switch s.sunroof {
+                case 1:
+                    pivot.position = sunroofHome
+                    pivot.eulerAngles = SCNVector3(Float(7) * .pi / 180, 0, 0)
+                case 2:
+                    pivot.position = SCNVector3(sunroofHome.x, sunroofHome.y + 0.02, sunroofHome.z - sunroofSlide)
+                    pivot.eulerAngles = SCNVector3(0, 0, 0)
+                default:
+                    pivot.position = sunroofHome
+                    pivot.eulerAngles = SCNVector3(0, 0, 0)
+                }
+                SCNTransaction.commit()
+            }
+
+            // 后备箱：前上缘 pivot 绕 X +48° 掀盖
+            if let pivot = trunkPivot, first || prev?.trunkOpen != s.trunkOpen {
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = first ? 0 : 0.7
+                SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                pivot.eulerAngles = SCNVector3(s.trunkOpen ? Float(48) * .pi / 180 : 0, 0, 0)
+                SCNTransaction.commit()
+            }
         }
     }
 }
