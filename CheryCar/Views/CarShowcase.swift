@@ -180,7 +180,7 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
-        Coordinator.setCamera(camNode, position: SCNVector3(2.85, 1.18, 2.85),
+        Coordinator.setCamera(camNode, position: SCNVector3(2.22, 1.00, 2.22),
                               target: SCNVector3(0, 0.38, 0), up: SCNVector3(0, 1, 0))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
@@ -497,7 +497,7 @@ private struct SceneCarView: UIViewRepresentable {
         let onTopViewChange: (Bool) -> Void
         private var isTop = false
         /// 当前视角的默认相机位（捏合缩放以此为基准，松手弹回这里）
-        private var restPos = SCNVector3(2.85, 1.18, 2.85)
+        private var restPos = SCNVector3(2.22, 1.00, 2.22)
         private var restTarget = SCNVector3(0, 0.38, 0)
         private var restUp = SCNVector3(0, 1, 0)
         weak var cameraNode: SCNNode?
@@ -619,7 +619,7 @@ private struct SceneCarView: UIViewRepresentable {
                 startAutoRotate(pivot)
                 // 松手恢复固定角度：飞回标准 3/4 视角（rest 基准同步复位，捏合以此为基准）
                 if let cam = cameraNode {
-                    restPos = SCNVector3(2.85, 1.18, 2.85)
+                    restPos = SCNVector3(2.22, 1.00, 2.22)
                     restTarget = SCNVector3(0, 0.38, 0)
                     restUp = SCNVector3(0, 1, 0)
                     SCNTransaction.begin()
@@ -699,13 +699,13 @@ private struct SceneCarView: UIViewRepresentable {
                 let target = Self.topViewYawBase + twoPi * ((yaw - Self.topViewYawBase) / twoPi).rounded()
                 yaw = target
                 pivot.eulerAngles = SCNVector3(0, target, 0)
-                restPos = SCNVector3(0, 5.2, 0.02)
+                restPos = SCNVector3(0, 3.4, 0.02)
                 restTarget = SCNVector3(0, 0.3, 0)
                 restUp = SCNVector3(0, 0, -1)
                 Self.setCamera(cam, position: restPos,
                                target: restTarget, up: restUp)
             } else {
-                restPos = SCNVector3(2.85, 1.18, 2.85)
+                restPos = SCNVector3(2.22, 1.00, 2.22)
                 restTarget = SCNVector3(0, 0.38, 0)
                 restUp = SCNVector3(0, 1, 0)
                 Self.setCamera(cam, position: restPos,
