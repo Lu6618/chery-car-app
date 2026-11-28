@@ -347,9 +347,9 @@ private struct SceneCarView: UIViewRepresentable {
 
     // MARK: 车牌（模型贴图里没有现成牌照，车头/车尾各贴一块按用户所设号牌绘制的面片）
 
-    /// 车牌贴图：蓝牌白字，按真实牌照比例（440×220mm）绘制，文字自动缩放到不溢出
+    /// 车牌贴图：蓝牌白字，按真实牌照比例（440×220mm = 2:1）绘制，文字自动缩放到不溢出
     private static func plateImage(_ text: String) -> UIImage {
-        let size = CGSize(width: 1024, height: 470)
+        let size = CGSize(width: 1024, height: 512)
         let display = text.isEmpty ? "苏U·5WX81" : text
         return UIGraphicsImageRenderer(size: size).image { _ in
             let rect = CGRect(origin: .zero, size: size).insetBy(dx: 8, dy: 8)
@@ -387,7 +387,8 @@ private struct SceneCarView: UIViewRepresentable {
         let cx = (minB.x + maxB.x) / 2
         let img = plateImage(text)
         func makeNode(rear: Bool) -> SCNNode {
-            let geo = SCNPlane(width: 0.42 / s, height: 0.193 / s)
+            // 真实牌照 440×220mm = 2:1；尺寸对齐模型自带的牌照框
+            let geo = SCNPlane(width: 0.44 / s, height: 0.22 / s)
             let mat = SCNMaterial()
             mat.diffuse.contents = img
             mat.lightingModel = .physicallyBased
@@ -397,9 +398,12 @@ private struct SceneCarView: UIViewRepresentable {
             let node = SCNNode(geometry: geo)
             if rear {
                 node.position = SCNVector3(cx, minB.y + 0.60 / sf, minB.z - 0.012 / sf)
-                node.eulerAngles = SCNVector3(0, Float.pi, 0)
+                // 车尾牌照面略向后仰（上沿贴车、下沿外张），与行李厢盖斜面一致
+                node.eulerAngles = SCNVector3(0.15, Float.pi, 0)
             } else {
                 node.position = SCNVector3(cx, minB.y + 0.44 / sf, maxB.z + 0.012 / sf)
+                // 车头格栅面向后倾斜，牌照上沿同样后收，别竖直戳在保险杠外面
+                node.eulerAngles = SCNVector3(-0.15, 0, 0)
             }
             coordinator.plateMaterials.append(mat)
             return node
