@@ -200,6 +200,135 @@ enum PaintChoice: String, CaseIterable {
     }
 }
 
+/// 内饰颜色（v70 车模设置）：作用于座椅/内饰贴图材质的 multiply 染色。
+/// multiply 只能压暗/染色：原色 = 白（不变）；浅色对深色座椅效果有限，深色效果明显。
+enum InteriorTint: String, CaseIterable {
+    case original, cream, wine, brown, obsidian
+
+    var label: String {
+        switch self {
+        case .original: return "原色"
+        case .cream: return "米白"
+        case .wine: return "酒红"
+        case .brown: return "深棕"
+        case .obsidian: return "曜黑"
+        }
+    }
+
+    var hex: UInt32 {
+        switch self {
+        case .original: return 0xFFFFFF
+        case .cream: return 0xE7DCC4
+        case .wine: return 0x7E2434
+        case .brown: return 0x6B4429
+        case .obsidian: return 0x35353C
+        }
+    }
+
+    var uiColor: UIColor { UIColor(hex: hex) }
+    var color: Color { Color(uiColor: uiColor) }
+}
+
+/// 氛围灯颜色（v70 车模设置）：作用于内饰硬饰板材质（Interior_Map_1）的 emission。
+/// off = 不发光；uiColor 是设置页色圈的显示色（关显示深灰圈），发光色走 emissionColor。
+enum AmbientColor: String, CaseIterable {
+    case off, iceBlue, violet, red, orange, cyan, pink
+
+    var label: String {
+        switch self {
+        case .off: return "关"
+        case .iceBlue: return "冰蓝"
+        case .violet: return "紫罗兰"
+        case .red: return "红"
+        case .orange: return "橙"
+        case .cyan: return "青"
+        case .pink: return "粉"
+        }
+    }
+
+    var hex: UInt32 {
+        switch self {
+        case .off: return 0x2A2C30
+        case .iceBlue: return 0x7FD4FF
+        case .violet: return 0x9B7BFF
+        case .red: return 0xFF3B30
+        case .orange: return 0xFF9500
+        case .cyan: return 0x2EE6D6
+        case .pink: return 0xFF7BAC
+        }
+    }
+
+    var uiColor: UIColor { UIColor(hex: hex) }
+    var color: Color { Color(uiColor: uiColor) }
+
+    /// 实际发光色；关 = nil（emission.intensity 归零）
+    var emissionColor: UIColor? { self == .off ? nil : UIColor(hex: hex) }
+}
+
+/// 轮毂颜色（v70 车模设置）：作用于轮毂金属件（hub_metal / hub_black_metal）的 diffuse。
+enum RimColor: String, CaseIterable {
+    case silver, gunmetal, obsidian
+
+    var label: String {
+        switch self {
+        case .silver: return "亮银"
+        case .gunmetal: return "枪灰"
+        case .obsidian: return "曜黑"
+        }
+    }
+
+    var hex: UInt32 {
+        switch self {
+        case .silver: return 0xCCD1DB
+        case .gunmetal: return 0x4C5158
+        case .obsidian: return 0x17181A
+        }
+    }
+
+    var uiColor: UIColor { UIColor(hex: hex) }
+    var color: Color { Color(uiColor: uiColor) }
+}
+
+/// 卡钳颜色（v70 车模设置）：作用于刹车卡钳材质（breaks，带贴图）的 multiply 染色，原色 = 白（不变）。
+enum CaliperColor: String, CaseIterable {
+    case original, red, yellow, blue
+
+    var label: String {
+        switch self {
+        case .original: return "原色"
+        case .red: return "红"
+        case .yellow: return "黄"
+        case .blue: return "蓝"
+        }
+    }
+
+    var hex: UInt32 {
+        switch self {
+        case .original: return 0xFFFFFF
+        case .red: return 0xE62E24
+        case .yellow: return 0xFFC400
+        case .blue: return 0x1E6BFF
+        }
+    }
+
+    var uiColor: UIColor { UIColor(hex: hex) }
+    var color: Color { Color(uiColor: uiColor) }
+}
+
+/// 后视镜模式（v70 车模设置）：follow = 跟随车锁（上锁折叠 / 解锁展开，同真车锁车自动折叠）；
+/// open = 恒展开；folded = 恒折叠。合并层在 Coordinator 里按此算有效折叠状态。
+enum MirrorMode: String, CaseIterable {
+    case follow, open, folded
+
+    var label: String {
+        switch self {
+        case .follow: return "跟随车锁"
+        case .open: return "保持展开"
+        case .folded: return "保持折叠"
+        }
+    }
+}
+
 struct AppBackground: View {
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"

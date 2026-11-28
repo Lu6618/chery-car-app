@@ -3,6 +3,8 @@ import SwiftUI
 /// 设置页（Lu v43 建页 / v44 加车控密码预存 / v45 美化）。
 /// v45 美化：每组收进圆角卡片（与详情页瓷砖、首页状态卡同一套语言），
 /// 选中的色圈加高亮环 + 按底色明暗取色的对勾；密码已保存状态做成徽章。
+/// v70：车漆与模型大小收进「车模设置」组，新增内饰/氛围灯/玻璃膜/轮毂/卡钳，
+/// 另加「模型演示」组（纯展示层手动开关 + 后视镜三档模式）。
 /// 与「我的」页共用同一套 AppStorage，两边改动实时同步；账号与退出登录仍在「我的」，
 /// 本页底部留入口。
 struct SettingsView: View {
@@ -13,6 +15,16 @@ struct SettingsView: View {
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateNumber = ""
     @AppStorage("app.modelScale") private var modelScale = 1.0
+    @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
+    @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
+    @AppStorage("app.glassTint") private var glassTint = 0.92
+    @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
+    @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
+    @AppStorage("app.playDoors") private var playDoors = false
+    @AppStorage("app.playWindows") private var playWindows = false
+    @AppStorage("app.playTrunk") private var playTrunk = false
+    @AppStorage("app.playSunroof") private var playSunroof = false
+    @AppStorage("app.mirrorMode") private var mirrorMode = MirrorMode.follow.rawValue
     @AppStorage("app.amapKey") private var amapKey = ""
     @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
     @State private var pinInput = ""
@@ -22,9 +34,9 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                group("车身颜色") { paintCard }
+                group("车模设置") { modelCard }
                     .entrance(0)
-                group("模型大小") { modelScaleCard }
+                group("模型演示") { demoCard }
                     .entrance(1)
                 group("车牌号码") { plateCard }
                     .entrance(2)
@@ -121,6 +133,150 @@ struct SettingsView: View {
             }
             Slider(value: $modelScale, in: 0.85...1.25, step: 0.05)
             Text("首页 3D 模型的显示大小，100% 为默认")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+        }
+    }
+
+    // MARK: 车模设置（v70：模型大小/车漆从独立分组收进来，再加内饰/氛围灯/玻璃膜/轮毂/卡钳）
+
+    /// 子项小标题 + 内容（车模设置卡内的分块版式，与各卡的 15pt 标签行同一语言）
+    private func modelBlock<Content: View>(_ title: String,
+                                            @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(title)
+                .font(.system(size: 15))
+                .foregroundStyle(Color.softWhite)
+            content()
+        }
+    }
+
+    private var modelCard: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            modelScaleCard
+            Divider().overlay(Color.hairline)
+            modelBlock("车身颜色") { paintCard }
+            Divider().overlay(Color.hairline)
+            modelBlock("内饰颜色") { interiorCard }
+            Divider().overlay(Color.hairline)
+            modelBlock("氛围灯颜色") { ambientCard }
+            Divider().overlay(Color.hairline)
+            glassTintBlock
+            Divider().overlay(Color.hairline)
+            modelBlock("轮毂颜色") { rimCard }
+            Divider().overlay(Color.hairline)
+            modelBlock("卡钳颜色") { caliperCard }
+        }
+    }
+
+    // MARK: 内饰颜色（multiply 染色：原色 = 不变；深色内饰效果更明显）
+
+    private var interiorCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 5), spacing: 8) {
+                ForEach(InteriorTint.allCases, id: \.rawValue) { choice in
+                    swatch(ui: choice.uiColor, label: choice.label, size: 36,
+                           selected: interiorTint == choice.rawValue) {
+                        interiorTint = choice.rawValue
+                    }
+                }
+            }
+            Text("给座椅与内饰贴图染色；深色内饰效果更明显")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+        }
+    }
+
+    // MARK: 氛围灯颜色（内饰硬饰板发光，座椅不发光；默认关）
+
+    private var ambientCard: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 8) {
+            ForEach(AmbientColor.allCases, id: \.rawValue) { choice in
+                swatch(ui: choice.uiColor, label: choice.label, size: 36,
+                       selected: ambientColor == choice.rawValue) {
+                    ambientColor = choice.rawValue
+                }
+            }
+        }
+    }
+
+    // MARK: 玻璃膜深浅（不透明度：越大膜越深；默认 92% 与模型烘焙值一致）
+
+    private var glassTintBlock: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("玻璃膜深浅")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Text("\(Int((glassTint * 100).rounded()))%")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+            }
+            Slider(value: $glassTint, in: 0.55...0.98, step: 0.01)
+            Text("车窗与天窗玻璃的不透明度，数值越大膜越深")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+        }
+    }
+
+    // MARK: 轮毂颜色
+
+    private var rimCard: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 8) {
+            ForEach(RimColor.allCases, id: \.rawValue) { choice in
+                swatch(ui: choice.uiColor, label: choice.label, size: 36,
+                       selected: rimColor == choice.rawValue) {
+                    rimColor = choice.rawValue
+                }
+            }
+        }
+    }
+
+    // MARK: 卡钳颜色（multiply 染色：原色 = 不变）
+
+    private var caliperCard: some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 8) {
+            ForEach(CaliperColor.allCases, id: \.rawValue) { choice in
+                swatch(ui: choice.uiColor, label: choice.label, size: 36,
+                       selected: caliperColor == choice.rawValue) {
+                    caliperColor = choice.rawValue
+                }
+            }
+        }
+    }
+
+    // MARK: 模型演示（v70：纯展示层手动开关，只动模型不控制真车；关 = 回到跟随车辆真实状态）
+
+    private func demoToggle(_ title: String, isOn: Binding<Bool>) -> some View {
+        Toggle(isOn: isOn) {
+            Text(title)
+                .font(.system(size: 15))
+                .foregroundStyle(Color.softWhite)
+        }
+        .tint(Color.mint)
+    }
+
+    private var demoCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            demoToggle("车门打开", isOn: $playDoors)
+            demoToggle("车窗打开", isOn: $playWindows)
+            demoToggle("后备箱打开", isOn: $playTrunk)
+            demoToggle("天窗打开", isOn: $playSunroof)
+            Divider().overlay(Color.hairline)
+            VStack(alignment: .leading, spacing: 8) {
+                Text("后视镜折叠")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Picker("后视镜折叠", selection: $mirrorMode) {
+                    ForEach(MirrorMode.allCases, id: \.rawValue) { mode in
+                        Text(mode.label).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
+            Text("手动演示只动模型，不控制真车；关闭后恢复跟随车辆状态。车灯与后视镜（跟随模式）会随车辆上锁/解锁实时变化")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
         }

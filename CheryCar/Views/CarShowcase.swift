@@ -23,6 +23,28 @@ struct CarShowcase: View {
     @AppStorage("app.plateNumber") private var plateSetting = ""
     /// 默认模型大小系数（设置页可调，0.85–1.25；乘在 normalize 归一化缩放之上）
     @AppStorage("app.modelScale") private var modelScale = 1.0
+    // 车模外观参数（v70 车模设置页）：与车漆同路——任一变化，SceneCarView 整组重跑材质处理
+    @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
+    @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
+    @AppStorage("app.glassTint") private var glassTint = 0.92
+    @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
+    @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
+    // 模型演示开关（v70）：纯展示层手动演示，Coordinator 合并层里优先于真实状态；关 = 跟随真实
+    @AppStorage("app.playDoors") private var playDoors = false
+    @AppStorage("app.playWindows") private var playWindows = false
+    @AppStorage("app.playTrunk") private var playTrunk = false
+    @AppStorage("app.playSunroof") private var playSunroof = false
+    @AppStorage("app.mirrorMode") private var mirrorMode = MirrorMode.follow.rawValue
+
+    /// 车模外观参数组（传给 SceneCarView；Equatable 供 updateUIView 按值检测变化）
+    private var appearance: ModelAppearance {
+        ModelAppearance(
+            glassTint: glassTint,
+            interior: InteriorTint(rawValue: interiorTint) ?? .original,
+            ambient: AmbientColor(rawValue: ambientColor) ?? .off,
+            rim: RimColor(rawValue: rimColor) ?? .silver,
+            caliper: CaliperColor(rawValue: caliperColor) ?? .original)
+    }
 
     @EnvironmentObject private var store: AppStore
     @State private var topView = false
@@ -34,7 +56,8 @@ struct CarShowcase: View {
     }
 
     /// 模型状态快照（v66）：全部来自真实 condition，只驱动展示层动画——
-    /// 车门/车窗/天窗/后备箱的开合与车灯亮灭都跟随车辆实际上报状态，不设手动开关。
+    /// 车门/车窗/天窗/后备箱的开合与车灯亮灭都跟随车辆实际上报状态。
+    /// v70 起另有手动演示开关（车模设置页）：Coordinator 合并层里演示值优先，关掉即回到这里的真实状态。
     /// 键与语义与 DetailView/Theme 现行口径一致（doorText / windowStateText / sunroofText）。
     private var modelState: CarModelState {
         func door(_ k: String) -> Bool { store.condStr(k) == "1" }
@@ -58,7 +81,10 @@ struct CarShowcase: View {
                       win("backLeftWindowState"), win("backRightWindowState")],
             sunroof: sr,
             trunkOpen: store.condStr("trunkDoor") == "1",
-            lightsOn: store.condStr("doorLock") == "1")
+            lightsOn: store.condStr("doorLock") == "1",
+            // 后视镜「跟随车锁」的原始值：上锁（doorLock=0）折叠、解锁展开（真车锁车自动折叠）；
+            // 保持展开/保持折叠两档在 Coordinator 合并层里覆盖它
+            mirrorsFolded: store.condStr("doorLock") == "0")
     }
 
     var body: some View {
@@ -67,6 +93,10 @@ struct CarShowcase: View {
                 SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
                              paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
+                             appearance: appearance,
+                             playDoors: playDoors, playWindows: playWindows,
+                             playTrunk: playTrunk, playSunroof: playSunroof,
+                             mirrorMode: MirrorMode(rawValue: mirrorMode) ?? .follow,
                              modelState: modelState) { top in
                     topView = top
                     showTires = top
@@ -197,6 +227,17 @@ struct CarModelState: Equatable {
     var sunroof: Int        // 0 = 关，1 = 翘起，2 = 打开（后滑）
     var trunkOpen: Bool
     var lightsOn: Bool      // 未锁 = 点亮
+    var mirrorsFolded: Bool // 跟随车锁的原始值：已锁 = 折叠（保持展开/折叠在 Coordinator 合并层覆盖）
+}
+
+/// 车模外观参数组（v70 车模设置页）：玻璃膜深浅 / 内饰染色 / 氛围灯 / 轮毂 / 卡钳。
+/// 与车漆同路：任一变化，SceneCarView 整组重跑 applyMaterials（原地改共享材质）。
+struct ModelAppearance: Equatable {
+    var glassTint: Double = 0.92     // 玻璃不透明度 0.55–0.98，默认与 v69 烘焙值一致
+    var interior: InteriorTint = .original
+    var ambient: AmbientColor = .off
+    var rim: RimColor = .silver
+    var caliper: CaliperColor = .original
 }
 
 private struct SceneCarView: UIViewRepresentable {
@@ -207,6 +248,15 @@ private struct SceneCarView: UIViewRepresentable {
     var isActive: Bool = true
     /// 默认模型大小系数（app.modelScale，0.85–1.25）
     var modelScale: Double = 1.0
+    /// 车模外观参数组（app.glassTint / interiorTint / ambientColor / rimColor / caliperColor）
+    var appearance: ModelAppearance = ModelAppearance()
+    /// 模型演示开关（纯展示层；Coordinator 合并层里优先于真实状态，false = 跟随真实）
+    var playDoors: Bool = false
+    var playWindows: Bool = false
+    var playTrunk: Bool = false
+    var playSunroof: Bool = false
+    /// 后视镜模式（跟随车锁 / 保持展开 / 保持折叠）
+    var mirrorMode: MirrorMode = .follow
     let modelState: CarModelState
     let onTopViewChange: (Bool) -> Void
 
@@ -303,7 +353,9 @@ private struct SceneCarView: UIViewRepresentable {
                 pivot.addChildNode(child)
             }
             Self.normalize(pivot)
-            context.coordinator.paintMaterials = Self.applyMaterials(pivot, paint: paint)
+            context.coordinator.paintMaterials = Self.applyMaterials(pivot, paint: paint, appearance: appearance)
+            context.coordinator.appliedPaint = paint
+            context.coordinator.appliedAppearance = appearance
             scene.rootNode.addChildNode(pivot)
             context.coordinator.setCarPivot(pivot)
             context.coordinator.setModelScale(Float(modelScale))
@@ -311,6 +363,9 @@ private struct SceneCarView: UIViewRepresentable {
             context.coordinator.currentPlate = plate
             // v66：玻璃加深 / 车灯材质 / 车门·天窗·后备箱 pivot 骨架（状态动画的地基）
             context.coordinator.setupModelState(pivot)
+            context.coordinator.setPlayOverrides(doors: playDoors, windows: playWindows,
+                                                 trunk: playTrunk, sunroof: playSunroof,
+                                                 mirror: mirrorMode)
             context.coordinator.armIntro(pivot)
         }
         return view
@@ -339,10 +394,11 @@ private struct SceneCarView: UIViewRepresentable {
         }
         uiView.scene?.lightingEnvironment.intensity =
             Self.envIntensity(bg) * (context.coordinator.isTopView ? 0.35 : 1.0)
-        // 车身颜色被改动时，车漆材质同步换色
-        for mat in context.coordinator.paintMaterials {
-            if Self.hasTexture(mat) { mat.multiply.contents = paint }
-            else { mat.diffuse.contents = paint }
+        // 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）任一变化：
+        // 整组重跑材质处理——原地改共享材质（车漆一直生效的老路子），不 clone 重赋
+        if context.coordinator.appliedAppearance != appearance
+            || context.coordinator.appliedPaint?.isEqual(paint) != true {
+            context.coordinator.reapplyAppearance(paint: paint, appearance: appearance)
         }
         // 车牌号被改动时，前后牌照图集同步重绘
         if context.coordinator.currentPlate != plate {
@@ -353,7 +409,11 @@ private struct SceneCarView: UIViewRepresentable {
         }
         // 模型大小设置变更时同步到 pivot 缩放（Coordinator 内部按值去重）
         context.coordinator.setModelScale(Float(modelScale))
-        // v66：车辆真实状态 → 模型动画（Coordinator 内部按值去重，同值 no-op）
+        // 模型演示开关 / 后视镜模式变更时转发给 Coordinator 合并层（内部按值去重，变了才重算有效状态）
+        context.coordinator.setPlayOverrides(doors: playDoors, windows: playWindows,
+                                             trunk: playTrunk, sunroof: playSunroof,
+                                             mirror: mirrorMode)
+        // v66：车辆真实状态 → 模型动画（Coordinator 合并演示开关后按有效值去重，同值 no-op）
         context.coordinator.applyModelState(modelState)
         // 小组件用的本车模型渲染图：车漆/车牌变了才重渲（Coordinator 内部去重）
         context.coordinator.renderWidgetCarIfNeeded(paint: paint, plate: plate)
@@ -388,21 +448,39 @@ private struct SceneCarView: UIViewRepresentable {
     /// 按件赋材质：分类键 = 节点名 + 材质名（USDZ 的部件名在材质上，如 CarPaint / D_glass / tire / Rim）。
     /// 带贴图的材质不覆盖 diffuse（贴图里有灯组、徽标、轮胎纹理），车漆改用 multiply 染色保留细节。
     /// 返回收集到的车漆材质，供车身颜色变更时同步换色。
-    private static func applyMaterials(_ root: SCNNode, paint: UIColor) -> [SCNMaterial] {
+    /// v70：外观参数组（玻璃膜/内饰/氛围灯/轮毂/卡钳）一并在此落地；全部原地改共享材质，
+    /// 参数变化时由 Coordinator.reapplyAppearance 整组重跑本函数（不 clone 重赋）。
+    private static func applyMaterials(_ root: SCNNode, paint: UIColor,
+                                       appearance: ModelAppearance) -> [SCNMaterial] {
         var paintMats: [SCNMaterial] = []
         root.enumerateChildNodes { node, _ in
             guard let geo = node.geometry else { return }
             let nodeName = (node.name ?? "").lowercased()
+            // 牌照框节点单独走 applyPlateTexture（图集重绘 + multiply 恒白）：
+            // 整组重跑时跳过它，免得车漆分支把牌照 multiply 染回漆色
+            if nodeName.contains("chepai") { return }
             for mat in geo.materials {
                 mat.lightingModel = .physicallyBased
                 let key = nodeName + "|" + (mat.name ?? "").lowercased()
                 if key.contains("glass") || key.contains("window") {
-                    // 太阳膜质感（Lu v68 定）：近黑、近不透、低金属——像贴了深色膜，
-                    // 不再是 0.25 的淡透光（实机看像没玻璃）。与 setupModelState 第二遍口径一致。
+                    // 太阳膜质感（Lu v68 定）：近黑、低金属——像贴了深色膜，
+                    // 不再是 0.25 的淡透光（实机看像没玻璃）。不透明度 = 车模设置「玻璃膜深浅」
+                    //（app.glassTint，默认 0.92 与 v69 烘焙值一致）；原地改，与 setupModelState 口径一致。
                     mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
                     mat.metalness.contents = 0.2
                     mat.roughness.contents = 0.06
-                    mat.transparency = 0.9
+                    mat.transparency = CGFloat(min(max(appearance.glassTint, 0.55), 0.98))
+                } else if key.contains("break") {
+                    // 刹车卡钳（v70）：breaks 材质（带刹车盘贴图），multiply 染色（原色 = 白不变）。
+                    // 必须排在 rim/hub 分支之前——卡钳节点名带 hub（hub_Brake_Disc_*），否则会被轮毂分支抢走
+                    if hasTexture(mat) {
+                        mat.multiply.contents = appearance.caliper.uiColor
+                    } else if appearance.caliper != .original {
+                        mat.diffuse.contents = appearance.caliper.uiColor
+                    }
+                    mat.metalness.contents = 0.35
+                    mat.roughness.contents = 0.45
+                    mat.transparency = 1.0
                 } else if key.contains("tire") || key.contains("tyre") {
                     if !hasTexture(mat) {
                         mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
@@ -411,7 +489,8 @@ private struct SceneCarView: UIViewRepresentable {
                     mat.roughness.contents = 0.95
                     mat.transparency = 1.0
                 } else if key.contains("rim") || key.contains("wheel") || key.contains("hub") {
-                    mat.diffuse.contents = UIColor(red: 0.80, green: 0.82, blue: 0.86, alpha: 1)
+                    // 轮毂金属件（hub_metal / hub_black_metal）：颜色 = 车模设置「轮毂颜色」
+                    mat.diffuse.contents = appearance.rim.uiColor
                     mat.metalness.contents = 1.0
                     mat.roughness.contents = 0.30
                     mat.transparency = 1.0
@@ -423,8 +502,23 @@ private struct SceneCarView: UIViewRepresentable {
                     mat.roughness.contents = 0.55
                     mat.transparency = 1.0
                 } else if key.contains("seat") || key.contains("interior") {
-                    if !hasTexture(mat) {
+                    if hasTexture(mat) {
+                        // 内饰染色（v70）：座椅（seats_map）与内饰贴图（Interior_Map_1）multiply 染色，
+                        // 原色 = 白（不变）；multiply 只能压暗/染色，深色内饰效果更明显
+                        mat.multiply.contents = appearance.interior.uiColor
+                    } else {
                         mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+                    }
+                    // 氛围灯（v70）：只给内饰硬饰板材质（材质名含 interior 且不含 seat，
+                    // 实测即 Interior_Map_1：仪表台/门板/中控整张内饰贴图）发光，座椅不发光
+                    let matName = (mat.name ?? "").lowercased()
+                    if matName.contains("interior") && !matName.contains("seat") {
+                        if let amb = appearance.ambient.emissionColor {
+                            mat.emission.contents = amb
+                            mat.emission.intensity = 0.35
+                        } else {
+                            mat.emission.intensity = 0
+                        }
                     }
                     mat.metalness.contents = 0.0
                     mat.roughness.contents = 0.9
@@ -722,6 +816,19 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.scale = SCNVector3(v, v, v)
         }
 
+        /// 已应用到场景的外观参数（updateUIView 按值对比，变了才整组重跑材质处理）
+        var appliedPaint: UIColor?
+        var appliedAppearance: ModelAppearance?
+
+        /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重应用：
+        /// 原地改共享材质（车漆一直生效的老路子），不 clone 重赋
+        func reapplyAppearance(paint: UIColor, appearance: ModelAppearance) {
+            guard let pivot = carPivot else { return }
+            paintMaterials = SceneCarView.applyMaterials(pivot, paint: paint, appearance: appearance)
+            appliedPaint = paint
+            appliedAppearance = appearance
+        }
+
         /// 横向 360° 自动旋转（32 秒一圈，只转 yaw，永远看不到车底）
         func startAutoRotate(_ pivot: SCNNode) {
             let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 32)
@@ -996,14 +1103,29 @@ private struct SceneCarView: UIViewRepresentable {
             let glassHeight: Float        // 玻璃高（pivot 空间），下滑量 = 比例 × 此值
         }
 
+        /// 一面后视镜的动画骨架：内侧下缘子 pivot + 折叠目标 yaw（符号验算见 makeMirrorRig）
+        private struct MirrorRig {
+            let pivot: SCNNode
+            let foldedAngle: Float        // 左 +75° / 右 −75°
+        }
+
         private var doorRigs: [DoorRig?] = []   // 顺序：左前 / 右前 / 左后 / 右后
+        private var mirrorRigs: [MirrorRig] = []  // 左 / 右（在门 pivot 内，随门走）
         private var sunroofPivot: SCNNode?
         private var sunroofHome = SCNVector3(0, 0, 0)
         private var sunroofSlide: Float = 0
         private var trunkPivot: SCNNode?
         private var headlightMats: [SCNMaterial] = []
         private var taillightMats: [SCNMaterial] = []
-        private var lastModelState: CarModelState?
+        /// 真实状态（applyModelState 收到的原样）与合并演示开关后的有效状态（实际驱动动画的）
+        private var lastRawState: CarModelState?
+        private var lastEffectiveState: CarModelState?
+        // 模型演示开关（v70，纯展示层）：true = 手动打开演示；false = 跟随真实状态
+        private var playDoors = false
+        private var playWindows = false
+        private var playTrunk = false
+        private var playSunroof = false
+        private var mirrorMode: MirrorMode = .follow
 
         // MARK: 节点查找小工具（状态动画专用）
 
@@ -1074,6 +1196,10 @@ private struct SceneCarView: UIViewRepresentable {
             // 灯玻璃不在此列（只走车灯那条，见 lampMaterials）。
             let tintTokens = ["car_body_top_glass_1", "car_body_top_glass", "car_body_glass",
                               "lf_door_glass", "rf_door_glass", "lr_door_glass", "rr_door_glass"]
+            // 不透明度与 applyMaterials 同口径：读车模设置「玻璃膜深浅」（app.glassTint，未设 = 0.92）
+            let tintRaw = UserDefaults.standard.object(forKey: "app.glassTint") != nil
+                ? UserDefaults.standard.double(forKey: "app.glassTint") : 0.92
+            let tintValue = CGFloat(min(max(tintRaw, 0.55), 0.98))
             for node in geometryNodes(carRoot) {
                 let name = (node.name ?? "").lowercased()
                 guard tintTokens.contains(where: { name.contains($0) }),
@@ -1081,7 +1207,7 @@ private struct SceneCarView: UIViewRepresentable {
                 geo.materials = geo.materials.map { src in
                     let m = src.copy() as! SCNMaterial
                     m.diffuse.contents = UIColor(red: 0.02, green: 0.025, blue: 0.035, alpha: 1)
-                    m.transparency = 0.9
+                    m.transparency = tintValue
                     m.roughness.contents = 0.08
                     m.metalness.contents = 0.2
                     m.transparent.contents = nil
@@ -1101,6 +1227,12 @@ private struct SceneCarView: UIViewRepresentable {
             // —— 3. 四门 pivot（铰链按门组 bbox 运行时求）——
             doorRigs = ["lf_door_", "rf_door_", "lr_door_", "rr_door_"].map { prefix in
                 makeDoorRig(carRoot, prefix: prefix)
+            }
+
+            // —— 3b. 后视镜 pivot（v70 新 rig：镜子已随门组进了门 pivot，这里再给它
+            // 套一层自己的子 pivot 供折叠旋转；门开合与镜折是父子两层，互不干扰）——
+            mirrorRigs = ["lf_door_daochejing", "rf_door_daochejing"].compactMap { token in
+                makeMirrorRig(carRoot, token: token)
             }
 
             // —— 5a. 天窗 pivot（前片 car_body_top_glass；后片 _1 是全景玻璃，不动）——
@@ -1178,14 +1310,68 @@ private struct SceneCarView: UIViewRepresentable {
                            glassHeight: glassHeight)
         }
 
+        /// 一面后视镜的折叠骨架（v70）：镜子顶层节点（lf/rf_door_daochejing，此时已在门 pivot 内）
+        /// 保世界变换挂到一个子 pivot 下，折叠 = 子 pivot 绕竖轴（Y）旋转。
+        /// 铰链点取镜子 bbox 的内侧下缘：x = 靠车身中线的一侧（左镜 min.x / 右镜 max.x）、
+        /// y = min.y、z = 前后中点——贴着镜座根部转，收拢轨迹最像真车电动折叠。
+        /// 折叠符号验算（模型车头 +Z、右手系绕 +Y 旋转 (x,z) → (x·cosθ + z·sinθ, −x·sinθ + z·cosθ)）：
+        /// 左镜（+x 侧）外端相对铰链位移 (+d, 0)，θ = +75° 时外端 z 分量 = −d·sin75° < 0，
+        /// 即向车尾（−Z）收拢贴向车门 → 左镜 +75°；右镜镜像对称 → −75°。
+        private func makeMirrorRig(_ carRoot: SCNNode, token: String) -> MirrorRig? {
+            guard let node = topmostNodes(carRoot, matching: { $0.contains(token) }).first,
+                  let parent = node.parent else { return nil }
+            let geos = geometryNodes(node)
+            guard !geos.isEmpty else { return nil }
+            let bb = unionBBox(geos, in: parent)
+            let left = (bb.min.x + bb.max.x) / 2 > 0   // 与门 rig 同口径：+x = 左
+            let hinge = SCNVector3(left ? bb.min.x : bb.max.x,
+                                   bb.min.y,
+                                   (bb.min.z + bb.max.z) / 2)
+            let pivot = makePivot(parent: parent, at: hinge, nodes: [node])
+            return MirrorRig(pivot: pivot,
+                             foldedAngle: (left ? Float(75) : Float(-75)) * .pi / 180)
+        }
+
+        /// 演示开关 / 后视镜模式转发入口（照 setModelScale 的模式）：值变了才重算有效状态
+        func setPlayOverrides(doors: Bool, windows: Bool, trunk: Bool, sunroof: Bool,
+                              mirror: MirrorMode) {
+            guard doors != playDoors || windows != playWindows || trunk != playTrunk
+                || sunroof != playSunroof || mirror != mirrorMode else { return }
+            playDoors = doors
+            playWindows = windows
+            playTrunk = trunk
+            playSunroof = sunroof
+            mirrorMode = mirror
+            applyEffectiveState()
+        }
+
         /// 状态同步入口：CarShowcase 在 condition 变化时经 updateUIView 转发调用。
-        /// 与上次同值直接 no-op（condition 周期刷新，不能反复重启动画）；
-        /// 首次应用（lastModelState == nil）无动画直接到位。
+        /// 只存原始真实状态，实际动画走合并层 applyEffectiveState。
         func applyModelState(_ s: CarModelState) {
-            guard s != lastModelState else { return }
-            let first = lastModelState == nil
-            let prev = lastModelState
-            lastModelState = s
+            lastRawState = s
+            applyEffectiveState()
+        }
+
+        /// 合并层：有效状态 = 真实状态，被演示开关覆盖（开 = 手动打开演示，关 = 跟随真实）；
+        /// 后视镜按 mirrorMode 算（follow 用真实的跟随车锁值，open 恒展开，folded 恒折叠）。
+        /// 与上次有效值同值直接 no-op（condition 周期刷新，不能反复重启动画）；
+        /// 首次应用（lastEffectiveState == nil）无动画直接到位。
+        private func applyEffectiveState() {
+            guard let raw = lastRawState else { return }
+            var s = raw
+            if playDoors { s.doors = [true, true, true, true] }
+            if playWindows { s.windows = [0.78, 0.78, 0.78, 0.78] }
+            if playTrunk { s.trunkOpen = true }
+            if playSunroof { s.sunroof = 2 }
+            switch mirrorMode {
+            case .folded: s.mirrorsFolded = true
+            case .open: s.mirrorsFolded = false
+            case .follow: break   // raw.mirrorsFolded 已是跟随车锁值（doorLock=0 折叠）
+            }
+            guard s != lastEffectiveState else { return }
+            let first = lastEffectiveState == nil
+            let prev = lastEffectiveState
+            lastEffectiveState = s
 
             // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变
             if first || prev?.lightsOn != s.lightsOn {
@@ -1242,6 +1428,19 @@ private struct SceneCarView: UIViewRepresentable {
                 SCNTransaction.animationDuration = first ? 0 : 0.7
                 SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
                 pivot.eulerAngles = SCNVector3(s.trunkOpen ? Float(48) * .pi / 180 : 0, 0, 0)
+                SCNTransaction.commit()
+            }
+
+            // 后视镜折叠（v70）：有效值已在合并层按 mirrorMode 算好
+            //（follow = 跟随车锁：doorLock 变化经 raw.mirrorsFolded 触发，与车灯联动同路）；
+            //子 pivot 绕内侧竖轴收拢/展开，0.6 秒
+            if first || prev?.mirrorsFolded != s.mirrorsFolded {
+                SCNTransaction.begin()
+                SCNTransaction.animationDuration = first ? 0 : 0.6
+                SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                for rig in mirrorRigs {
+                    rig.pivot.eulerAngles = SCNVector3(0, s.mirrorsFolded ? rig.foldedAngle : 0, 0)
+                }
                 SCNTransaction.commit()
             }
         }
