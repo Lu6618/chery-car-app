@@ -226,6 +226,10 @@ struct CarModelState: Equatable {
     var trunkOpen: Bool
     var lightsOn: Bool      // 未锁 = 点亮
     var mirrorsFolded: Bool // 跟随车锁：已锁 = 折叠、未锁 = 展开
+    /// 演示氛围灯覆盖（v72 追加）：nil = 不覆盖（真实快照恒 nil，模型按设置色发光）；
+    /// 非 nil 仅出现在演示手动快照里（true/false = 演示开关）。默认 nil，
+    /// CarShowcase.modelState 不设它——氛围灯不是车辆状态，不进 applyEffectiveState
+    var ambientOn: Bool? = nil
 }
 
 /// 车模外观参数组（v70 车模设置页）：玻璃膜深浅 / 内饰染色 / 氛围灯 / 轮毂 / 卡钳。
@@ -449,8 +453,11 @@ private struct SceneCarView: UIViewRepresentable {
     /// 分支顺序与判定与原 applyMaterials 一字不改（已用 usd-core 对全模型 103 个 mesh 逐个核过）。
     /// 带贴图的材质不覆盖 diffuse（贴图里有灯组、徽标、轮胎纹理），车漆改用 multiply 染色保留细节。
     /// 返回 true = 车漆材质（供 rebuild 收集 paintMaterials）。
+    /// ambientEmission = 有效氛围灯发光色（Coordinator 在 rebuild 时按「演示覆盖 ?? 设置色」
+    /// 算好下发，nil = 不发光）；单拎出来是因为它不只取决于设置，还取决于演示开关。
     private static func applyAppearance(to mat: SCNMaterial, nodeName: String, paint: UIColor,
-                                        appearance: ModelAppearance) -> Bool {
+                                        appearance: ModelAppearance,
+                                        ambientEmission: UIColor?) -> Bool {
         mat.lightingModel = .physicallyBased
         let key = nodeName + "|" + (mat.name ?? "").lowercased()
         if key.contains("glass") || key.contains("window") {
@@ -508,10 +515,11 @@ private struct SceneCarView: UIViewRepresentable {
             }
             // 氛围灯：只给内饰硬饰板材质（材质名含 interior 且不含 seat，
             // 实测即 Interior_Map_1：仪表台/门板/中控整张内饰贴图）发光，座椅不发光。
+            // 发光色/亮灭用 Coordinator 下发的有效值（演示覆盖 ?? 设置色）；
             // v72：强度 0.35 → 1.2（0.35 在深色膜玻璃后实机看不见，Lu 报不生效）
             let matName = (mat.name ?? "").lowercased()
             if matName.contains("interior") && !matName.contains("seat") {
-                if let amb = appearance.ambient.emissionColor {
+                if let amb = ambientEmission {
                     mat.emission.contents = amb
                     mat.emission.intensity = 1.2
                 } else {
@@ -876,6 +884,14 @@ private struct SceneCarView: UIViewRepresentable {
             var paintMats: [SCNMaterial] = []
             var heads: [SCNMaterial] = []
             var tails: [SCNMaterial] = []
+            // 有效氛围灯（v72）：演示开关存在时按它（开且设置色为关 → 冰蓝兜底；
+            // 关 → 不发光，哪怕设置里选了颜色）；不存在时按设置（选了颜色即亮）
+            let ambientEmission: UIColor?
+            if let on = demoAmbientOn {
+                ambientEmission = on ? (appearance.ambient.emissionColor ?? UIColor(hex: 0x7FD4FF)) : nil
+            } else {
+                ambientEmission = appearance.ambient.emissionColor
+            }
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
@@ -884,7 +900,8 @@ private struct SceneCarView: UIViewRepresentable {
                 let fresh = pristine.map { src -> SCNMaterial in
                     let m = src.copy() as! SCNMaterial
                     if SceneCarView.applyAppearance(to: m, nodeName: nodeName,
-                                                    paint: paint, appearance: appearance) {
+                                                    paint: paint, appearance: appearance,
+                                                    ambientEmission: ambientEmission) {
                         paintMats.append(m)
                     }
                     return m
@@ -1391,11 +1408,27 @@ private struct SceneCarView: UIViewRepresentable {
                              foldedAngle: (left ? Float(75) : Float(-75)) * .pi / 180)
         }
 
-        /// 演示覆盖转发入口（照 setModelScale 的模式）：值变了才重算有效状态
+        /// 演示氛围灯覆盖（v72）：由 setDemoState 从演示快照的 ambientOn 同步；
+        /// nil = 无覆盖（未进演示 / 动态跟随开 / 已退出），rebuild 时按设置色发光
+        var demoAmbientOn: Bool? = nil
+
+        /// 演示覆盖转发入口（照 setModelScale 的模式）：值变了才重算有效状态。
+        /// 氛围灯不在 applyEffectiveState 的管辖内（不是车辆状态）：它的覆盖值单独
+        /// 同步到 demoAmbientOn，变化时用最近一次的 paint/appearance（appliedPaint /
+        /// appliedAppearance 即重刷缓存，makeUIView 与 reapplyAppearance 都会更新）
+        /// 触发一次外观重建，让新发光判定立刻落到 Interior_Map_1 的新材质上。
         func setDemoState(_ s: CarModelState?) {
-            guard s != demoOverride else { return }
-            demoOverride = s
-            applyEffectiveState()
+            let newAmbient = s?.ambientOn
+            let ambientChanged = newAmbient != demoAmbientOn
+            demoAmbientOn = newAmbient
+            if s != demoOverride {
+                demoOverride = s
+                applyEffectiveState()
+            }
+            if ambientChanged, let pivot = carPivot,
+               let paint = appliedPaint, let appearance = appliedAppearance {
+                paintMaterials = rebuildAppearance(pivot, paint: paint, appearance: appearance)
+            }
         }
 
         /// 状态同步入口：CarShowcase 在 condition 变化时经 updateUIView 转发调用。
