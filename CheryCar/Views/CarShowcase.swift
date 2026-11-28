@@ -453,11 +453,11 @@ private struct SceneCarView: UIViewRepresentable {
     /// 分支顺序与判定与原 applyMaterials 一字不改（已用 usd-core 对全模型 103 个 mesh 逐个核过）。
     /// 带贴图的材质不覆盖 diffuse（贴图里有灯组、徽标、轮胎纹理），车漆改用 multiply 染色保留细节。
     /// 返回 true = 车漆材质（供 rebuild 收集 paintMaterials）。
-    /// ambientEmission = 有效氛围灯发光色（Coordinator 在 rebuild 时按「演示覆盖 ?? 设置色」
-    /// 算好下发，nil = 不发光）；单拎出来是因为它不只取决于设置，还取决于演示开关。
+    /// v73 起氛围灯不在这里落地：真实艾瑞泽8 是环绕式细光带（仪表台贯穿四门），
+    /// 不是整面内饰发光——光带是独立几何 + 专用材质，由 Coordinator 的
+    /// setupAmbientStrips / updateAmbientStrips 驱动，本函数不碰任何 emission。
     private static func applyAppearance(to mat: SCNMaterial, nodeName: String, paint: UIColor,
-                                        appearance: ModelAppearance,
-                                        ambientEmission: UIColor?) -> Bool {
+                                        appearance: ModelAppearance) -> Bool {
         mat.lightingModel = .physicallyBased
         let key = nodeName + "|" + (mat.name ?? "").lowercased()
         if key.contains("glass") || key.contains("window") {
@@ -513,19 +513,9 @@ private struct SceneCarView: UIViewRepresentable {
             } else {
                 mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
             }
-            // 氛围灯：只给内饰硬饰板材质（材质名含 interior 且不含 seat，
-            // 实测即 Interior_Map_1：仪表台/门板/中控整张内饰贴图）发光，座椅不发光。
-            // 发光色/亮灭用 Coordinator 下发的有效值（演示覆盖 ?? 设置色）；
-            // v72：强度 0.35 → 1.2（0.35 在深色膜玻璃后实机看不见，Lu 报不生效）
-            let matName = (mat.name ?? "").lowercased()
-            if matName.contains("interior") && !matName.contains("seat") {
-                if let amb = ambientEmission {
-                    mat.emission.contents = amb
-                    mat.emission.intensity = 1.2
-                } else {
-                    mat.emission.intensity = 0
-                }
-            }
+            // 氛围灯不在此发光（v73）：v72 曾把 emission 写在 Interior_Map_1 整张
+            // 座舱贴图上，实机整舱红彤彤一片——真实艾瑞泽8 是环绕细光带，
+            // 改由独立光带几何呈现（见 Coordinator.setupAmbientStrips）。
             mat.metalness.contents = 0.0
             mat.roughness.contents = 0.9
             mat.transparency = 1.0
@@ -884,24 +874,19 @@ private struct SceneCarView: UIViewRepresentable {
             var paintMats: [SCNMaterial] = []
             var heads: [SCNMaterial] = []
             var tails: [SCNMaterial] = []
-            // 有效氛围灯（v72）：演示开关存在时按它（开且设置色为关 → 冰蓝兜底；
-            // 关 → 不发光，哪怕设置里选了颜色）；不存在时按设置（选了颜色即亮）
-            let ambientEmission: UIColor?
-            if let on = demoAmbientOn {
-                ambientEmission = on ? (appearance.ambient.emissionColor ?? UIColor(hex: 0x7FD4FF)) : nil
-            } else {
-                ambientEmission = appearance.ambient.emissionColor
-            }
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
                 let nodeName = (node.name ?? "").lowercased()
                 if nodeName.contains("chepai") { continue }
+                // 氛围灯光带（v73）：独立几何 + 专用材质，不走外观重建
+                //（光带建于 setupModelState，晚于 capturePristine，本就没有 pristine
+                // 副本会被上面的 guard 挡下；这里按名显式跳过做双保险）
+                if nodeName.hasPrefix("ambientstrip") { continue }
                 let fresh = pristine.map { src -> SCNMaterial in
                     let m = src.copy() as! SCNMaterial
                     if SceneCarView.applyAppearance(to: m, nodeName: nodeName,
-                                                    paint: paint, appearance: appearance,
-                                                    ambientEmission: ambientEmission) {
+                                                    paint: paint, appearance: appearance) {
                         paintMats.append(m)
                     }
                     return m
@@ -925,6 +910,8 @@ private struct SceneCarView: UIViewRepresentable {
             }
             headlightMats = heads
             taillightMats = tails
+            // 氛围灯光带跟随最新外观/覆盖状态收尾（光带未建时内部 no-op）
+            updateAmbientStrips()
             return paintMats
         }
 
@@ -1210,10 +1197,10 @@ private struct SceneCarView: UIViewRepresentable {
             let glassHeight: Float        // 玻璃高（pivot 空间），下滑量 = 比例 × 此值
         }
 
-        /// 一面后视镜的动画骨架：内侧下缘子 pivot + 折叠目标 yaw（符号验算见 makeMirrorRig）
+        /// 一面后视镜的动画骨架：内侧下缘子 pivot + 折叠目标 yaw（符号见 makeMirrorRig）
         private struct MirrorRig {
             let pivot: SCNNode
-            let foldedAngle: Float        // 左 +75° / 右 −75°
+            let foldedAngle: Float        // 左 −75° / 右 +75°（v73 实机修正）
         }
 
         private var doorRigs: [DoorRig?] = []   // 顺序：左前 / 右前 / 左后 / 右后
@@ -1224,6 +1211,9 @@ private struct SceneCarView: UIViewRepresentable {
         private var trunkPivot: SCNNode?
         private var headlightMats: [SCNMaterial] = []
         private var taillightMats: [SCNMaterial] = []
+        /// 氛围灯光带（v73）：五条光带共用的一个专用材质（发光只动它，
+        /// 与外观重建完全隔离——重建按节点名 ambientStrip 前缀跳过光带节点）
+        private var ambientStripMats: [SCNMaterial] = []
         /// 真实状态（applyModelState 收到的原样）与合并演示覆盖后的有效状态（实际驱动动画的）
         private var lastRawState: CarModelState?
         private var lastEffectiveState: CarModelState?
@@ -1340,6 +1330,79 @@ private struct SceneCarView: UIViewRepresentable {
                 let hinge = SCNVector3(0, bb.max.y - 0.03, bb.max.z - 0.02)
                 trunkPivot = makePivot(parent: parent, at: hinge, nodes: trunkNodes)
             }
+
+            // —— 6. 氛围灯光带（v73：环绕式光带，替代 v72 的整面内饰发光）——
+            setupAmbientStrips(carRoot)
+            updateAmbientStrips()
+        }
+
+        /// 氛围灯光带几何（v73）：真实艾瑞泽8 的氛围灯是一条细光带从仪表台贯穿到
+        /// 四门门板，柔和勾勒轮廓——所以用 5 条薄盒细带（截面 0.014×0.014）贴着
+        /// 饰板走线，而不是给整张内饰贴图发光。坐标为模型原始单位（usd-core 实测
+        /// 包围盒推导位，+Z 车头）：仪表台带沿 X 贯穿挂车身；四门带沿 Z 贴门板上沿，
+        /// 先在 carRoot 空间建好，再保世界变换挂进对应门的 pivot——开门时光带随门走。
+        /// 五带共用一个专用材质，发光由 updateAmbientStrips 统一驱动。
+        private func setupAmbientStrips(_ carRoot: SCNNode) {
+            let mat = SCNMaterial()
+            mat.lightingModel = .physicallyBased
+            mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
+            mat.emission.contents = UIColor(hex: 0x7FD4FF)
+            mat.emission.intensity = 0
+            ambientStripMats = [mat]
+            func strip(_ name: String, size: SCNVector3, pos: SCNVector3) -> SCNNode {
+                let box = SCNBox(width: CGFloat(size.x), height: CGFloat(size.y),
+                                 length: CGFloat(size.z), chamferRadius: 0)
+                box.materials = [mat]
+                let n = SCNNode(geometry: box)
+                n.name = name
+                n.position = pos
+                return n
+            }
+            // 仪表台带：沿 X 贯穿，直接挂车身（不随门动）
+            carRoot.addChildNode(strip("ambientStripDash",
+                                       size: SCNVector3(1.24, 0.014, 0.014),
+                                       pos: SCNVector3(0, 0.97, 0.735)))
+            // 四门带：doorRigs 顺序 左前 / 右前 / 左后 / 右后，x 正负镜像
+            let doorSpecs: [(rig: Int, name: String, x: Float, z: Float)] = [
+                (0, "ambientStripDoorLF", 0.648, 0.43),
+                (1, "ambientStripDoorRF", -0.648, 0.43),
+                (2, "ambientStripDoorLR", 0.648, -0.55),
+                (3, "ambientStripDoorRR", -0.648, -0.55),
+            ]
+            for spec in doorSpecs {
+                let s = strip(spec.name,
+                              size: SCNVector3(0.014, 0.014, 0.80),
+                              pos: SCNVector3(spec.x, 0.98, spec.z))
+                carRoot.addChildNode(s)
+                if spec.rig < doorRigs.count, let rig = doorRigs[spec.rig] {
+                    let world = s.worldTransform
+                    rig.pivot.addChildNode(s)
+                    s.transform = rig.pivot.convertTransform(world, from: nil)
+                }
+            }
+        }
+
+        /// 氛围灯光带驱动（v73）：有效判定沿用 v72——演示覆盖（demoAmbientOn）
+        /// 优先（开且设置色为关 → 冰蓝兜底；关 → 不亮），无覆盖时按设置色
+        ///（选了颜色即亮）。结果只作用于光带共用材质：开 → emission = 有效色、
+        /// intensity 2.0；关 → intensity 0。触发点：setupModelState 建带后、
+        /// rebuildAppearance 收尾、setDemoState 里 ambientOn 变化时。
+        func updateAmbientStrips() {
+            guard !ambientStripMats.isEmpty else { return }
+            let emission: UIColor?
+            if let on = demoAmbientOn {
+                emission = on ? (appliedAppearance?.ambient.emissionColor ?? UIColor(hex: 0x7FD4FF)) : nil
+            } else {
+                emission = appliedAppearance?.ambient.emissionColor
+            }
+            for m in ambientStripMats {
+                if let c = emission {
+                    m.emission.contents = c
+                    m.emission.intensity = 2.0
+                } else {
+                    m.emission.intensity = 0
+                }
+            }
         }
 
         /// 一扇门的 pivot 骨架：该门全部前缀节点保位姿挂到铰链 pivot 下；
@@ -1384,9 +1447,10 @@ private struct SceneCarView: UIViewRepresentable {
         /// 哪件缺失就少收哪件（镜片必在，缺了整面镜 rig 不建）。
         /// 铰链点取三件并集 bbox 的内侧下缘：x = 靠车身中线的一侧（左镜 min.x / 右镜 max.x）、
         /// y = min.y、z = 前后中点——贴着镜座根部转，收拢轨迹最像真车电动折叠。
-        /// 折叠符号验算（模型车头 +Z、右手系绕 +Y 旋转 (x,z) → (x·cosθ + z·sinθ, −x·sinθ + z·cosθ)）：
-        /// 左镜（+x 侧）外端相对铰链位移 (+d, 0)，θ = +75° 时外端 z 分量 = −d·sin75° < 0，
-        /// 即向车尾（−Z）收拢贴向车门 → 左镜 +75°；右镜镜像对称 → −75°。
+        /// 折叠符号（v73 实机修正）：v72 按标准右手系验算取左 +75° / 右 −75°，
+        /// 实机整组朝车头方向翻（俯视截图实证）——本模型父级坐标系的旋转方向与
+        /// 验算假设相反（与后备箱 X 轴同病）。v73 左右互换：左 −75° / 右 +75°，
+        /// 镜体向车尾收拢贴门。
         private func makeMirrorRig(_ carRoot: SCNNode, prefix: String) -> MirrorRig? {
             let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c"]
             // 组合谓词一把收：topmost 语义保证收到的节点互不为祖先/后代
@@ -1405,7 +1469,7 @@ private struct SceneCarView: UIViewRepresentable {
                                    (bb.min.z + bb.max.z) / 2)
             let pivot = makePivot(parent: parent, at: hinge, nodes: nodes)
             return MirrorRig(pivot: pivot,
-                             foldedAngle: (left ? Float(75) : Float(-75)) * .pi / 180)
+                             foldedAngle: (left ? Float(-75) : Float(75)) * .pi / 180)
         }
 
         /// 演示氛围灯覆盖（v72）：由 setDemoState 从演示快照的 ambientOn 同步；
@@ -1416,7 +1480,9 @@ private struct SceneCarView: UIViewRepresentable {
         /// 氛围灯不在 applyEffectiveState 的管辖内（不是车辆状态）：它的覆盖值单独
         /// 同步到 demoAmbientOn，变化时用最近一次的 paint/appearance（appliedPaint /
         /// appliedAppearance 即重刷缓存，makeUIView 与 reapplyAppearance 都会更新）
-        /// 触发一次外观重建，让新发光判定立刻落到 Interior_Map_1 的新材质上。
+        /// 触发一次外观重建（rebuild 收尾会刷光带），并直接再刷一次光带材质——
+        /// 重建被跳过（缓存未就绪）时光带也立刻跟上新判定（v73：发光落在光带上，
+        /// 不再写 Interior_Map_1）。
         func setDemoState(_ s: CarModelState?) {
             let newAmbient = s?.ambientOn
             let ambientChanged = newAmbient != demoAmbientOn
@@ -1425,9 +1491,12 @@ private struct SceneCarView: UIViewRepresentable {
                 demoOverride = s
                 applyEffectiveState()
             }
-            if ambientChanged, let pivot = carPivot,
-               let paint = appliedPaint, let appearance = appliedAppearance {
-                paintMaterials = rebuildAppearance(pivot, paint: paint, appearance: appearance)
+            if ambientChanged {
+                if let pivot = carPivot,
+                   let paint = appliedPaint, let appearance = appliedAppearance {
+                    paintMaterials = rebuildAppearance(pivot, paint: paint, appearance: appearance)
+                }
+                updateAmbientStrips()
             }
         }
 
@@ -1502,12 +1571,13 @@ private struct SceneCarView: UIViewRepresentable {
                 SCNTransaction.commit()
             }
 
-            // 后备箱：前上缘 pivot 绕 X +48° 掀盖
+            // 后备箱：前上缘 pivot 绕 X −48° 掀盖（实机方向以 v73 为准：
+            // 本模型父级坐标系 X 旋转方向与标准帧相反，v72 的 +48° 把盖子转进了箱体内）
             if let pivot = trunkPivot, first || prev?.trunkOpen != s.trunkOpen {
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = first ? 0 : 0.7
                 SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-                pivot.eulerAngles = SCNVector3(s.trunkOpen ? Float(48) * .pi / 180 : 0, 0, 0)
+                pivot.eulerAngles = SCNVector3(s.trunkOpen ? Float(-48) * .pi / 180 : 0, 0, 0)
                 SCNTransaction.commit()
             }
 
