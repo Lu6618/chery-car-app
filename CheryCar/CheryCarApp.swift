@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 @main
 struct CheryCarApp: App {
@@ -8,6 +9,10 @@ struct CheryCarApp: App {
     init() {
         // 后台刷新（v83）：BGTaskScheduler 处理器必须在启动完成前注册
         BackgroundRefresh.register()
+        // 启动秒出（v114）：窗口底色垫成启动图的深石色 #17181A——启动
+        // 屏快照交棒到窗口首帧之间的任何间隙都不是纯黑
+        UIWindow.appearance().backgroundColor =
+            UIColor(red: 0x17 / 255.0, green: 0x18 / 255.0, blue: 0x1A / 255.0, alpha: 1)
     }
 
     var body: some Scene {
@@ -48,13 +53,24 @@ struct RootView: View {
             // 解码慢半拍时，露出的都是这层与图同底的深石色而非纯黑
             Color(hex: 0x17181A)
                 .ignoresSafeArea()
-            AppBackground()
-            if store.session == nil {
-                LoginView()
-                    .transition(.opacity)
-            } else {
-                MainShellView()
-                    .transition(.opacity)
+            // v114 首帧瘦身（Lu 22:01：别的 App 点开直接弹启动页、没有
+            // 黑）：改动前 MainShellView 从第一帧就挂在 ZStack 里，
+            // HomeView 的 SceneKit 场景同步加载 13MB USDZ，窗口首帧
+            // 被模型加载拖住——启动快照交棒给一个还没渲染好的黑
+            // 窗口。改为开场期间只渲染 SplashView（一张图 + 光带，
+            // 极轻）；splash 落下（1.4s 定时或点按跳过）才挂载内容
+            // 层，模型加载藏在 0.4s 淡出动画的掩护下完成，交接
+            // 无缝。开场驶入走 SplashState.done 查询 / 通知的晚创建
+            // 路径（Coordinator.armIntro），延迟挂载不受影响
+            if !splash {
+                AppBackground()
+                if store.session == nil {
+                    LoginView()
+                        .transition(.opacity)
+                } else {
+                    MainShellView()
+                        .transition(.opacity)
+                }
             }
             if splash {
                 SplashView()

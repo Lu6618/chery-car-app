@@ -13,8 +13,8 @@ import SwiftUI
 /// 我们的参数未抓包——样式与真钮同套、带「待开放」角标，点击只弹
 /// 「参数待抓包，暂不可用」，不发任何命令、不改任何状态，等抓包后接真协议。
 /// 空调开时车内视角带出风口气流（展示层，只读 condition 的 airState）。
-/// v111：卡片本体抽成 ACControlCard 与控制页内饰模式浮层共用（Lu 改定
-/// 控制页空调入口：点瓷砖不跳本页、原地钻入内饰 + 本卡上浮）；本页
+/// v111：卡片本体抽成 ACControlCard 与控制页浮层共用；v114 控制页
+/// 改空带面板（点瓷砖相机不动、本卡出现在车模与九宫格之间）；本页
 /// （VehicleControlView 入口）保留不动。
 struct ACView: View {
     @EnvironmentObject private var store: AppStore
@@ -101,8 +101,9 @@ struct ACView: View {
 
 /// 空调控制卡（v109 本体，v111 抽出共用）：「智能空调」+ 电源风扇钮 +
 /// 大温度轮（±0.5 邻值 + ‹ › 步进）+ 前除霜 / 空气净化诚实占位行，
-/// 卡下自带占位提示行。空调页与控制页内饰模式浮层用同一张卡——命令
-/// 全部走 store 既有 requestAirPower / requestAirTemperature，零改动。
+/// 卡下自带占位提示行。空调页与控制页空带面板（v114）用同一张卡——
+/// 命令全部走 store 既有 requestAirPower / requestAirTemperature，
+/// 零改动。onClose 仅控制页注入（卡头多一个 ✕），空调页不传、卡头原样。
 /// v113（Lu 实机反馈）：面板收紧 + 改实——原卡近半屏高、玻璃太透，
 /// 中控台从面板里透出来衬得温度数字与标签读不清；整体尺寸按内容
 /// 压缩（温度轮 62 → 52pt、内边距与行距收紧），背景改近实底
@@ -115,6 +116,8 @@ struct ACControlCard: View {
     @State private var hintTask: Task<Void, Never>?
     /// 电源钮风扇旋转角（开时匀速转，关时无动画归零）
     @State private var fanAngle: Double = 0
+    /// 关闭回调（v114）：控制页空带面板注入时卡头出 ✕；空调页不传
+    var onClose: (() -> Void)? = nil
 
     private var airRunning: Bool {
         // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
@@ -130,6 +133,18 @@ struct ACControlCard: View {
                         .foregroundStyle(Color.softWhite)
                     Spacer()
                     powerButton
+                    if let onClose {
+                        Button { onClose() } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 13, weight: .semibold))
+                                .foregroundStyle(Color.titanium)
+                                .frame(width: 42, height: 42)
+                                .background(Color.softWhite.opacity(0.07), in: Circle())
+                                .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        .padding(.leading, 10)
+                    }
                 }
                 tempWheel
                     .padding(.top, 14)

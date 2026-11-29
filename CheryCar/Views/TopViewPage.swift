@@ -18,16 +18,20 @@ import SwiftUI
 /// v89：瓷砖可长按拖动换位（顺序持久化 app.controlTileOrder），瓷砖整体收小一档。
 /// v109：「空调」瓷砖改跳转空调页（ShellPage.ac）——Lu 指出瓷砖纯开关调不了
 /// 温度；高亮仍按 airState 显示。小组件 / 控制中心 / 快捷指令的空调开关不动。
-/// v111：Lu 改定控制页落点——点「空调」不跳页，改由 HomeView 原地钻入
-/// 内饰模式（镜头飞进座舱 + 本面板下沉 + 空调卡上浮）；onACInterior
-/// 为 nil 时（防御）才回退 v109 的跳页。VehicleControlView 的空调页
-/// 入口不变、仍跳 ShellPage.ac。
+/// v111 曾改原地钻入内饰；v114 再改定（Lu 22:00）：点「空调」相机完全
+/// 不动，空调卡直接出现在车模与九宫格之间的空带里——开合经 onACPanel
+/// 交给 HomeView（再点一次瓷砖收起；另有卡上 ✕ 与点场景空白两种
+/// 收法）；onACPanel 为 nil 时（防御）才回退 v109 的跳页。
+/// VehicleControlView 的空调页入口不变、仍跳 ShellPage.ac。
+/// v114 分布（Lu 22:05）：九宫格在车模下方区域内纵向均匀铺开——行列
+/// 间距统一 12pt、三行等高填满可用高度，不再贴底抱团；空调面板打开
+/// 时可用高度变小，三行顺势均匀压缩让位（动画在 HomeView 侧）。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
     /// 页间导航（MainShellView 的 navigate 经 HomeView 下传）
     let go: (ShellPage) -> Void
-    /// 空调瓷砖的内饰钻入回调（v111，HomeView 注入）：非 nil 时优先于跳页
-    var onACInterior: (() -> Void)? = nil
+    /// 空调瓷砖的空带面板开关回调（v114，HomeView 注入）：非 nil 时优先于跳页
+    var onACPanel: (() -> Void)? = nil
     // 订阅背景色（v53）：主题色变化时本面板直接重绘，前景 token 跟着翻转（同 HomeView 的修复）
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
@@ -82,7 +86,11 @@ struct ControlPanelView: View {
             feedback
             controlGrid
                 .padding(.top, 10)
+                .frame(maxHeight: .infinity)
         }
+        // v114：命令反馈出现/消失时网格高度随之伸缩，与反馈行同拍动画
+        // 不跳变（面板开合引起的高度变化由 HomeView 的 acPanel 动画驱动）
+        .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
     // MARK: 执行反馈（A 线 doorPhase）
@@ -104,24 +112,42 @@ struct ControlPanelView: View {
         .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
-    // MARK: 全部控制项（3 列网格，长按拖动换位）
+    // MARK: 全部控制项（3×3，长按拖动换位）
 
+    /// 九宫格（v114 均匀分布）：手动 3×3 行列栈——三行等高填满可用
+    /// 高度，行间距与列间距统一 12pt，瓷砖纵向随行高伸缩（内容居中
+    /// 不变）。长按拖动换位（v89）的承载从 LazyVGrid 换到行列栈，
+    /// 拖放与点按逻辑零改动
     private var controlGrid: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 3), spacing: 9) {
-            ForEach(orderedTiles) { spec in
-                tile(icon: spec.icon, label: spec.label,
-                     indicator: tileIndicator(spec.id)) {
-                    tileAction(spec.id)
+        VStack(spacing: 12) {
+            ForEach(Array(tileRows.enumerated()), id: \.offset) { _, row in
+                HStack(spacing: 12) {
+                    ForEach(row) { spec in
+                        tile(icon: spec.icon, label: spec.label,
+                             indicator: tileIndicator(spec.id)) {
+                            tileAction(spec.id)
+                        }
+                            .frame(maxHeight: .infinity)
+                            // v89：长按拖起、拖到目标瓷砖上松手即交换位置（顺序持久化）；
+                            // 短按仍是原来的瓷砖点按，动作逻辑零改动
+                            .draggable(spec.id)
+                            .dropDestination(for: String.self) { dropped, _ in
+                                guard let draggedID = dropped.first else { return false }
+                                swapTiles(draggedID, with: spec.id)
+                                return true
+                            } isTargeted: { _ in }
+                    }
                 }
-                    // v89：长按拖起、拖到目标瓷砖上松手即交换位置（顺序持久化）；
-                    // 短按仍是原来的瓷砖点按，动作逻辑零改动
-                    .draggable(spec.id)
-                    .dropDestination(for: String.self) { dropped, _ in
-                        guard let draggedID = dropped.first else { return false }
-                        swapTiles(draggedID, with: spec.id)
-                        return true
-                    } isTargeted: { _ in }
+                .frame(maxHeight: .infinity)
             }
+        }
+    }
+
+    /// 当前顺序按每行 3 块切成三行（瓷砖恒 9 块）
+    private var tileRows: [[TileSpec]] {
+        let tiles = orderedTiles
+        return stride(from: 0, to: tiles.count, by: 3).map {
+            Array(tiles[$0..<min($0 + 3, tiles.count)])
         }
     }
 
@@ -157,8 +183,8 @@ struct ControlPanelView: View {
             // 开车窗：未全开→全开（"3"）；全开→关闭（"0"）
             store.requestWindow(store.windowsFullyOpen ? .close : .open)
         case "ac":
-            // v111：原地钻入内饰模式（HomeView 接管过渡）；无回调才跳页兜底
-            if let onACInterior { onACInterior() } else { go(.ac) }
+            // v114：空带面板开合（HomeView 接管）；无回调才跳页兜底
+            if let onACPanel { onACPanel() } else { go(.ac) }
         case "seatHeat":
             store.requestSeatHeatPair(on: !store.anySeatHeatingOn)
         case "seatVent":
@@ -195,7 +221,8 @@ struct ControlPanelView: View {
     /// 填充加深区分（0.24→0.09 vs 常规 0.10→0.03），不引入新颜色；
     /// 原状态小横条保留。只改样式：网格布局、动作与状态逻辑一律不动。
     /// v89：整体收小一档——竖向内边距 12→9、图标 24→22（框高 28→25）、
-    /// 内距 6→5；网格仍 3 列等宽、间距 9 均匀分布。
+    /// 内距 6→5。v114：瓷砖加纵向拉伸（maxHeight），随九宫格行高填满
+    /// 可用高度、内容居中不变；其余样式口径一字未动。
     private func tile(icon: String, label: String, indicator: Bool = false,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -211,7 +238,7 @@ struct ControlPanelView: View {
                     .fill(indicator ? Color.softWhite : Color.clear)
                     .frame(width: 18, height: 2)
             }
-            .frame(maxWidth: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.vertical, 9)
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)

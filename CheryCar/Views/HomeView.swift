@@ -19,11 +19,12 @@ struct HomeView: View {
     @AppStorage("app.ambientColor") private var ambientColorSetting = AmbientColor.off.rawValue
 
     @State private var topMode = false
-    /// 控制页空调内饰模式（v111）：点控制页「空调」瓷砖原地钻入——相机
-    /// 飞进座舱（CarShowcase → Coordinator 两段过渡）、九宫格下沉淡出、
-    /// 空调卡上浮、页头切「空调」+ 关闭键；关闭全程反向。ACView 页本身
-    /// 保留（VehicleControlView 入口不变）
-    @State private var acInterior = false
+    /// 控制页空调空带面板（v114，Lu 22:00 改定，覆盖 v111 的钻入内饰）：
+    /// 点控制页「空调」瓷砖，相机完全不动，ACControlCard 直接出现在
+    /// 车模与九宫格之间的空带里，俯视车模与九宫格保持原样可见；
+    /// 关闭三法：卡上 ✕、再点一次瓷砖、点场景空白（场景单击经
+    /// CarShowcase 的 onBlankTap 回到这里）。ACView 独立页保留不动
+    @State private var acPanel = false
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
     // 手动值不持久化：冷启动恒 false；进模式时按当前真实状态初始化，模型不跳变
@@ -94,69 +95,85 @@ struct HomeView: View {
                         // 同条件）下把 demoLightsOn 原值直送模型，不经快照/diff
                         demoLights: (demoMode && !demoFollowReal) ? demoLightsOn : nil,
                         onEnterDemo: enterDemo,
-                        interiorRequested: acInterior)
+                        acPanelOpen: acPanel,
+                        onBlankTap: { acPanel = false })
                 .ignoresSafeArea()
                 .entrance(1)
-            VStack(spacing: 0) {
-                // 俯视页不显示顶栏（车辆名称 + 右上角设置按钮都隐藏，Lu v37 定）；
-                // v111 内饰模式例外：页头切「空调」+ 关闭键（退出钻入的唯一出口）
-                if acInterior {
-                    acHeader
-                        .transition(.opacity)
-                } else if !topMode {
-                    header
-                        .entrance(0)
-                        .transition(.opacity)
-                }
-                // 油量/续航只在 3/4 首页显示；俯视模式隐藏
-                if !topMode {
-                    statusStrip
-                        .padding(.top, 22)
-                        .entrance(0)
-                        .transition(.opacity)
-                }
-                Spacer(minLength: 0)
-                if let err = store.refreshError {
-                    Text(err)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.redSoft)
-                        .padding(.bottom, 12)
-                }
-                if topMode {
-                    // 俯视模式：底部换成车控面板（淡入 + 上浮，与相机飞行动画同步）；
-                    // 演示模式与俯视独立：俯视时演示按钮组不渲染，但手动覆盖继续生效。
-                    // v111 内饰模式：九宫格整体下沉淡出（同一 transition 的移除
-                    // 方向天然向下）、空调卡从底部上浮落位——与控制面板入场
-                    // 同族的淡入/位移节奏（Lu 定：沿用 home→控制页过渡语言）
-                    if acInterior {
-                        acOverlay
+            GeometryReader { geo in
+                VStack(spacing: 0) {
+                    // 俯视页不显示顶栏（车辆名称 + 右上角设置按钮都隐藏，Lu v37 定）
+                    if !topMode {
+                        header
+                            .entrance(0)
+                            .transition(.opacity)
+                        // 油量/续航只在 3/4 首页显示；俯视模式隐藏
+                        statusStrip
+                            .padding(.top, 22)
+                            .entrance(0)
+                            .transition(.opacity)
+                    }
+                    if topMode {
+                        // 控制页（v114）：上方留白给俯视车模与胎压标签
+                        //（留白高 = 整高 47%），余下高度 = 空调面板
+                        //（打开时）+ 均匀分布的九宫格。面板打开时留白
+                        // 收到 43%、九宫格三行顺势均匀压缩让位；开合
+                        // 动画由下方 .animation(value: acPanel) 统一
+                        // 驱动（留白高度/面板/行高同拍插值，不跳变）。
+                        // 留白块不吃触摸：点空白收面板走场景层单击
+                        Color.clear
+                            .frame(height: geo.size.height * (acPanel ? 0.43 : 0.47))
+                            .allowsHitTesting(false)
+                        if let err = store.refreshError {
+                            Text(err)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color.redSoft)
+                                .padding(.bottom, 12)
+                        }
+                        if acPanel {
+                            ACControlCard(onClose: { acPanel = false })
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                                .padding(.bottom, 14)
+                        }
+                        ControlPanelView(go: go, onACPanel: { acPanel.toggle() })
+                            .frame(maxHeight: .infinity)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
                     } else {
-                        ControlPanelView(go: go, onACInterior: { acInterior = true })
+                        Spacer(minLength: 0)
+                        if let err = store.refreshError {
+                            Text(err)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Color.redSoft)
+                                .padding(.bottom, 12)
+                        }
+                        if demoMode {
+                            // 演示模式：底部五键（快捷入口两枚 + 浮岛坞三枚）隐藏，换成演示按钮组
+                            demoPanel
+                                .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        } else {
+                            VStack(spacing: 0) {
+                                feedback
+                                quickNavRow
+                                heroControls
+                                    .padding(.top, 12)
+                            }
                             .transition(.opacity.combined(with: .move(edge: .bottom)))
+                        }
                     }
-                } else if demoMode {
-                    // 演示模式：底部五键（快捷入口两枚 + 浮岛坞三枚）隐藏，换成演示按钮组
-                    demoPanel
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
-                } else {
-                    VStack(spacing: 0) {
-                        feedback
-                        quickNavRow
-                        heroControls
-                            .padding(.top, 12)
-                    }
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
                 }
+                .padding(.horizontal, Space.pagePad)
+                .padding(.top, 10)
+                .padding(.bottom, 20)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
-            .padding(.horizontal, Space.pagePad)
-            .padding(.top, 10)
-            .padding(.bottom, 20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .animation(.easeInOut(duration: 0.35), value: topMode)
         .animation(.easeInOut(duration: 0.35), value: demoMode)
-        .animation(.easeInOut(duration: 0.35), value: acInterior)
+        .animation(.easeInOut(duration: 0.35), value: acPanel)
+        .onChange(of: topMode) { _, isTop in
+            // 离开俯视时面板若还开着，一并收起（场景单击已被面板分流，
+            // 这里是防御：任何路径退出俯视都不留悬空面板）
+            if !isTop { acPanel = false }
+        }
         // v98「动态跟随打开后不生效」的修复在数据层：根因不在合并层——跟随开时
         // demoOverride 已为 nil、Coordinator 也确实吃 lastRawState；卡的是全 App
         // 没有前台常驻轮询，condition 自进入演示那刻起冻结，车端实际变化永远到
@@ -186,30 +203,6 @@ struct HomeView: View {
             Spacer()
             // 设置键：液态玻璃圆钮 + 44pt 命中区（v48，治点不准/点空穿透到 3D 视图）
             GlassIconButton(systemName: "gearshape") { go(.settings) }
-        }
-    }
-
-    // MARK: 空调内饰模式（v111）：页头 + 底部浮层
-
-    /// 内饰模式页头：「空调」标题 + 关闭键（点关闭 → acInterior = false，
-    /// 相机/面板/九宫格全程反向过渡回俯视控制页）
-    private var acHeader: some View {
-        HStack(alignment: .center) {
-            Text("空调")
-                .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(Color.softWhite)
-                .padding(.vertical, 8)
-            Spacer()
-            GlassIconButton(systemName: "xmark") { acInterior = false }
-        }
-    }
-
-    /// 内饰模式底部浮层：执行反馈 + 空调卡（与空调页同一张 ACControlCard）
-    private var acOverlay: some View {
-        VStack(spacing: 0) {
-            feedback
-            ACControlCard()
-                .padding(.top, 10)
         }
     }
 
