@@ -463,6 +463,9 @@ extension BleProbe: CBPeripheralDelegate {
 struct BleProbeView: View {
     @StateObject private var probe = BleProbe()
     @State private var copied = false
+    @State private var dkResult: String = ""
+    @State private var dkSending: Bool = false
+    @State private var dkCopied: Bool = false
 
     private var sortedDevices: [BleProbe.Found] {
         probe.devices.sorted {
@@ -587,6 +590,69 @@ struct BleProbeView: View {
                             .padding(14)
                             .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
                             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("DKtrans 实测")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.dimText)
+                        .tracking(1.2)
+                        .padding(.leading, 4)
+                    Text("op 00 只读测试，请求已预置（签名日期 2026-11-29，当天有效）。点发送，把结果复制发我。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.horizontal, 4)
+                    Button {
+                        dkSending = true
+                        dkCopied = false
+                        Task {
+                            let r = await DkTest.send()
+                            dkResult = r
+                            dkSending = false
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text(dkSending ? "发送中…" : "发送测试")
+                                .font(.system(size: 15, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundStyle(Color.softWhite)
+                        .padding(.vertical, 13)
+                        .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(dkSending)
+                    .opacity(dkSending ? 0.45 : 1)
+                    if !dkResult.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(dkResult)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Color.titanium)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
+                                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+                            Button {
+                                UIPasteboard.general.string = dkResult
+                                dkCopied = true
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    Text(dkCopied ? "已复制" : "复制结果")
+                                        .font(.system(size: 15, weight: .semibold))
+                                    Spacer()
+                                }
+                                .foregroundStyle(Color.softWhite)
+                                .padding(.vertical, 13)
+                                .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(PressableButtonStyle())
                         }
                     }
                 }
