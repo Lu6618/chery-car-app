@@ -1,8 +1,9 @@
 import AppIntents
 import Foundation
 
-/// 快捷指令（v97，Lu 拍板「两个都做」之一）：已接通的 13 条车控命令各做一个
-/// AppIntent，在 App 进程内独立于 UI 执行——读钥匙串会话 → PIN 静默验证
+/// 快捷指令（v97，Lu 拍板「两个都做」之一）：已接通的 16 条车控命令各做一个
+/// AppIntent（v122 补后备箱锁、主驾座椅加热开/关 3 条，均走已实证协议），
+/// 在 App 进程内独立于 UI 执行——读钥匙串会话 → PIN 静默验证
 /// （PinVault 预存 PIN → getPublicKey + password/valid）→ CheryAPI 发命令 →
 /// remoteResult/find 轮询确认（寻车不轮询，同官方 App 口径，v96 实证）。
 /// 全程不打开 App（openAppWhenRun = false）。
@@ -159,9 +160,40 @@ enum CarControlExecutor {
             try await confirm(sess, seq: seq)
         }
     }
+
+    /// 后备箱解锁不轮询（官方 App 即发即走、靠刷车况确认，2026-11-29
+    /// 抓包实证）：命令被接受（200 + seq）即完成；非 200 时
+    /// trunkCommand 已把服务端 resultMessage 原样放进 APIError。
+    /// 命令只有「解锁」一向（与九宫格「开后备箱」同一命令）
+    static func openTrunk() async throws {
+        try await run { sess in
+            _ = try await CheryAPI.trunkCommand(sess)
+        }
+    }
+
+    /// 主驾座椅加热开/关：与 App 内 seatOrder 同口径——基础块照
+    /// 当时空调语境带全（空调开 → 开命令 + 当前目标温度；空调关 →
+    /// 关命令 + 温度 "0"），只切座椅、不顺带开关空调；座椅字段
+    /// dSeatHeatingState 开 "2" / 关 "0"，走轮询确认（同空调单）
+    static func driverSeatHeat(on: Bool) async throws {
+        try await run { sess in
+            var acOn = false
+            if let cond = try? await CheryAPI.getCondition(sess) {
+                // 状态枚举：airState 0=开 / 1=关（与命令枚举相反）
+                let state = (cond["airState"] as? String)
+                    ?? (cond["airState"] as? NSNumber)?.stringValue
+                acOn = (state == "0")
+            }
+            let temp = acOn ? await currentAirTemp(sess) : "0"
+            let seq = try await CheryAPI.airCommand(
+                sess, on: acOn, temperature: temp,
+                seat: ("dSeatHeatingState", on ? "2" : "0"))
+            try await confirm(sess, seq: seq)
+        }
+    }
 }
 
-// MARK: - Intents（13 个，与已接通命令一一对应）
+// MARK: - Intents（16 个，与已接通命令一一对应）
 
 struct LockCarIntent: AppIntent {
     static var title: LocalizedStringResource = "锁车"
@@ -293,10 +325,41 @@ struct CloseSunroofIntent: AppIntent {
     }
 }
 
+struct OpenTrunkIntent: AppIntent {
+    static var title: LocalizedStringResource = "打开后备箱锁"
+    static var description = IntentDescription("解锁后备箱")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.openTrunk()
+        return .result(dialog: "后备箱解锁成功")
+    }
+}
+
+struct DriverSeatHeatOnIntent: AppIntent {
+    static var title: LocalizedStringResource = "打开主驾座椅加热"
+    static var description = IntentDescription("开启主驾驶座椅加热")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.driverSeatHeat(on: true)
+        return .result(dialog: "主驾座椅加热开启成功")
+    }
+}
+
+struct DriverSeatHeatOffIntent: AppIntent {
+    static var title: LocalizedStringResource = "关闭主驾座椅加热"
+    static var description = IntentDescription("关闭主驾驶座椅加热")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.driverSeatHeat(on: false)
+        return .result(dialog: "主驾座椅加热关闭成功")
+    }
+}
+
 // MARK: - Siri 短语（App Shortcuts）
 
 /// 系统对 App Shortcuts 的展示上限是 10 条，这里放最常用的 10 个；
-/// 天窗 3 个 Intent 不占短语位，仍可在快捷指令 App 里手动选用。
+/// 天窗 3 个与 v122 新增 3 个（后备箱锁、主驾座椅加热开/关）不占
+/// 短语位，仍可在快捷指令 App 里手动选用。
 /// 每条短语必须含应用名占位（\(.applicationName)），否则系统不收。
 struct CheryCarShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {

@@ -92,7 +92,7 @@ struct SettingsView: View {
                         activeSheet = .notify
                     }
                     toggleRow("控制确认", isOn: $controlConfirm)
-                    menuRow("快捷指令", value: "13 个动作") {
+                    menuRow("快捷指令", value: "16 个动作") {
                         activeSheet = .shortcuts
                     }
                     navRow(title: "账号", value: "账号 / 退出登录") { go(.profile) }
@@ -669,11 +669,12 @@ struct SettingsView: View {
 
     // MARK: 快捷指令（v118 清单 / v121 改纯展示横排模块）
 
-    /// 快捷指令展示目录（v121）：与 CarIntents.swift 的 13 个
-    /// AppIntent 一一对应（名称/图标/短语以 CarIntents 为准，
-    /// 此处只作展示数据，不执行任何动作）。带短语的 10 个是
-    /// AppShortcutsProvider 注册的短语；天窗 3 个受系统上限
-    /// 未占短语位，phrase = nil。
+    /// 快捷指令展示目录（v121 建 / v122 补至 16 个）：与
+    /// CarIntents.swift 的 16 个 AppIntent 一一对应（名称/图标/
+    /// 短语以 CarIntents 为准，此处只作展示数据，不执行任何
+    /// 动作）。带短语的 10 个是 AppShortcutsProvider 注册的
+    /// 短语；其余 6 个（天窗 3 个 + 后备箱锁 + 主驾座椅加热
+    /// 开/关）受系统短语上限未占短语位，phrase = nil。
     private struct ShortcutDisplayItem: Identifiable {
         let id: String
         let name: String
@@ -695,15 +696,18 @@ struct SettingsView: View {
         .init(id: "sunroofOpen", name: "打开天窗", icon: "sun.max.fill", phrase: nil),
         .init(id: "sunroofTilt", name: "天窗翘起", icon: "sun.max.fill", phrase: nil),
         .init(id: "sunroofClose", name: "关闭天窗", icon: "sun.max.fill", phrase: nil),
+        .init(id: "trunk", name: "打开后备箱锁", icon: "car.rear.fill", phrase: nil),
+        .init(id: "seatHeatOn", name: "打开主驾座椅加热", icon: "flame.fill", phrase: nil),
+        .init(id: "seatHeatOff", name: "关闭主驾座椅加热", icon: "flame.fill", phrase: nil),
     ]
 
     /// 快捷指令卡（v121，Lu 定：语音用回原 App Intents 免跳转
-    /// 通道，v120 的逐条添加语音通道整套撤销）：13 个
-    /// 功能项横排模块一览（每行 4 个），纯展示——无添加按钮、
-    /// 不弹 sheet、不跳任何 App。
+    /// 通道，v120 的逐条添加语音通道整套撤销）：16 个
+    /// 功能项横排模块一览（每行 4 个、整四行），纯展示——无
+    /// 添加按钮、不弹 sheet、不跳任何 App。
     private var shortcutsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("以下动作装好 App 即可直接对 Siri 说出短语使用，全程免跳转、后台执行；本页仅作一览。天窗 3 个动作没有预置短语，可在快捷指令 App 中选用。")
+            Text("以下动作装好 App 即可直接对 Siri 说出短语使用，全程免跳转、后台执行；本页仅作一览。标注「无预置短语」的动作可在快捷指令 App 中选用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
             ScrollView {
@@ -734,7 +738,7 @@ struct SettingsView: View {
             Text(item.name)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Color.softWhite)
-                .lineLimit(1)
+                .lineLimit(2)
             if let phrase = item.phrase {
                 Text(phrase)
                     .font(.system(size: 10))
