@@ -2181,7 +2181,7 @@ struct InteriorSceneView: UIViewRepresentable {
 
         let cabin = SCNNode()
         cabin.light = SCNLight()
-        cabin.light?.type = .point
+        cabin.light?.type = .omni
         cabin.light?.intensity = 240
         cabin.light?.attenuationStartDistance = 0.4
         cabin.light?.attenuationEndDistance = 3.4
@@ -2313,7 +2313,7 @@ final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
                 let geo = SCNPlane(width: 0.17, height: 0.030)
                 geo.materials = [mat]
                 let node = SCNNode(geometry: geo)
-                node.eulerAngles.z = CGFloat(vent.angle)
+                node.eulerAngles.z = vent.angle
                 node.opacity = 0
                 scene.rootNode.addChildNode(node)
                 particles.append(Particle(
@@ -2356,8 +2356,8 @@ final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
                 p.origin.z + p.dir.z * d - (p.dir.x) * sway)
             let env = powf(sin(.pi * p.progress), 0.9)
             p.node.opacity = CGFloat(level * 0.30 * env)
-            let s = CGFloat(0.7 + 0.55 * p.progress)
-            p.node.scale = SCNVector3(s, s, 1)
+            let sf = 0.7 + 0.55 * p.progress
+            p.node.scale = SCNVector3(sf, sf, 1)
             particles[i] = p
         }
     }
