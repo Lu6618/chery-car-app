@@ -32,22 +32,6 @@
 	</array>
 	<key>UILaunchStoryboardName</key>
 	<string>LaunchScreen</string>
-	<key>NSUserActivityTypes</key>
-	<array>
-		<string>com.lu6618.cherycar.voice.lock</string>
-		<string>com.lu6618.cherycar.voice.unlock</string>
-		<string>com.lu6618.cherycar.voice.start</string>
-		<string>com.lu6618.cherycar.voice.stop</string>
-		<string>com.lu6618.cherycar.voice.find</string>
-		<string>com.lu6618.cherycar.voice.vent</string>
-		<string>com.lu6618.cherycar.voice.closeWindows</string>
-		<string>com.lu6618.cherycar.voice.openWindows</string>
-		<string>com.lu6618.cherycar.voice.acOn</string>
-		<string>com.lu6618.cherycar.voice.acOff</string>
-		<string>com.lu6618.cherycar.voice.sunroofOpen</string>
-		<string>com.lu6618.cherycar.voice.sunroofTilt</string>
-		<string>com.lu6618.cherycar.voice.sunroofClose</string>
-	</array>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSExceptionDomains</key>
