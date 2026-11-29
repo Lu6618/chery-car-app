@@ -92,7 +92,7 @@ struct SettingsView: View {
                         activeSheet = .notify
                     }
                     toggleRow("控制确认", isOn: $controlConfirm)
-                    menuRow("快捷指令", value: "16 个动作") {
+                    menuRow("快捷指令", value: "22 个动作") {
                         activeSheet = .shortcuts
                     }
                     navRow(title: "账号", value: "账号 / 退出登录") { go(.profile) }
@@ -669,17 +669,20 @@ struct SettingsView: View {
 
     // MARK: 快捷指令（v118 清单 / v121 改纯展示横排模块）
 
-    /// 快捷指令展示目录（v121 建 / v122 补至 16 个）：与
-    /// CarIntents.swift 的 16 个 AppIntent 一一对应（名称/图标/
-    /// 短语以 CarIntents 为准，此处只作展示数据，不执行任何
-    /// 动作）。带短语的 10 个是 AppShortcutsProvider 注册的
-    /// 短语；其余 6 个（天窗 3 个 + 后备箱锁 + 主驾座椅加热
-    /// 开/关）受系统短语上限未占短语位，phrase = nil。
+    /// 快捷指令展示目录（v121 建 / v122 补至 16 个 / v123 补至
+    /// 22 个）：与 CarIntents.swift 的 22 个 AppIntent 一一对应
+    /// （名称/图标/短语以 CarIntents 为准，此处只作展示数据，
+    /// 不执行任何动作）。带短语的 10 个是 AppShortcutsProvider
+    /// 注册的短语；其余真指令 6 个（天窗 3 个 + 后备箱锁 +
+    /// 主驾座椅加热开/关）受系统短语上限未占短语位，
+    /// phrase = nil；v123 占位 6 个（尾门开/关、方向盘加热
+    /// 开/关、一键升温开/关）pending = true，副文案标待开放。
     private struct ShortcutDisplayItem: Identifiable {
         let id: String
         let name: String
         let icon: String
         let phrase: String?
+        var pending: Bool = false
     }
 
     private static let shortcutDisplayItems: [ShortcutDisplayItem] = [
@@ -699,15 +702,23 @@ struct SettingsView: View {
         .init(id: "trunk", name: "打开后备箱锁", icon: "car.rear.fill", phrase: nil),
         .init(id: "seatHeatOn", name: "打开主驾座椅加热", icon: "flame.fill", phrase: nil),
         .init(id: "seatHeatOff", name: "关闭主驾座椅加热", icon: "flame.fill", phrase: nil),
+        .init(id: "tailgateOpen", name: "打开尾门", icon: "car.rear.fill", phrase: nil, pending: true),
+        .init(id: "tailgateClose", name: "关闭尾门", icon: "car.rear.fill", phrase: nil, pending: true),
+        .init(id: "wheelHeatOn", name: "打开方向盘加热", icon: "steeringwheel", phrase: nil, pending: true),
+        .init(id: "wheelHeatOff", name: "关闭方向盘加热", icon: "steeringwheel", phrase: nil, pending: true),
+        .init(id: "oneKeyWarmOn", name: "打开一键升温", icon: "thermometer.sun.fill", phrase: nil, pending: true),
+        .init(id: "oneKeyWarmOff", name: "关闭一键升温", icon: "thermometer.sun.fill", phrase: nil, pending: true),
     ]
 
     /// 快捷指令卡（v121，Lu 定：语音用回原 App Intents 免跳转
-    /// 通道，v120 的逐条添加语音通道整套撤销）：16 个
-    /// 功能项横排模块一览（每行 4 个、整四行），纯展示——无
-    /// 添加按钮、不弹 sheet、不跳任何 App。
+    /// 通道，v120 的逐条添加语音通道整套撤销）：22 个
+    /// 功能项横排模块一览（每行 4 个），纯展示——无
+    /// 添加按钮、不弹 sheet、不跳任何 App。其中 16 个是
+    /// 已接通的真动作；v123 占位 6 个标「待开放」，执行时
+    /// 只回未开放提示、不发任何车辆命令。
     private var shortcutsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("以下动作装好 App 即可直接对 Siri 说出短语使用，全程免跳转、后台执行；本页仅作一览。标注「无预置短语」的动作可在快捷指令 App 中选用。")
+            Text("以下动作装好 App 即可直接对 Siri 说出短语使用，全程免跳转、后台执行；本页仅作一览。标注「无预置短语」的动作可在快捷指令 App 中选用；标注「待开放」的动作参数待抓包，暂不可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
             ScrollView {
@@ -723,7 +734,9 @@ struct SettingsView: View {
 
     /// 一个功能模块（一行 4 个，模块较窄）：图标 + 功能名 +
     /// Siri 短语，小字排版、短语最多两行不挤压变形；无短语的
-    /// 天窗动作如实标注。样式与全页卡片同语言（tile 底 +
+    /// 真动作如实标注；占位动作副文案标「待开放 · 参数待
+    /// 抓包」且整体略降强调（图标/名称降透明度），排版与
+    /// 其它模块一致。样式与全页卡片同语言（tile 底 +
     /// 发丝描边）
     private func shortcutModule(_ item: ShortcutDisplayItem) -> some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -735,11 +748,18 @@ struct SettingsView: View {
                     .font(.system(size: 13, weight: .light))
                     .foregroundStyle(Color.titanium)
             }
+            .opacity(item.pending ? 0.55 : 1)
             Text(item.name)
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Color.softWhite)
+                .opacity(item.pending ? 0.65 : 1)
                 .lineLimit(2)
-            if let phrase = item.phrase {
+            if item.pending {
+                Text("待开放 · 参数待抓包")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+                    .lineLimit(2)
+            } else if let phrase = item.phrase {
                 Text(phrase)
                     .font(.system(size: 10))
                     .foregroundStyle(Color.dimText)

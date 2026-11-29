@@ -2,7 +2,10 @@ import AppIntents
 import Foundation
 
 /// 快捷指令（v97，Lu 拍板「两个都做」之一）：已接通的 16 条车控命令各做一个
-/// AppIntent（v122 补后备箱锁、主驾座椅加热开/关 3 条，均走已实证协议），
+/// AppIntent（v122 补后备箱锁、主驾座椅加热开/关 3 条，均走已实证协议）；
+/// v123 再补官方同名的 6 个诚实占位（尾门开/关、方向盘加热开/关、
+/// 一键升温开/关——协议未抓包，perform 只回「参数待抓包，暂不可用」，
+/// 不发任何命令），共 22 个。
 /// 在 App 进程内独立于 UI 执行——读钥匙串会话 → PIN 静默验证
 /// （PinVault 预存 PIN → getPublicKey + password/valid）→ CheryAPI 发命令 →
 /// remoteResult/find 轮询确认（寻车不轮询，同官方 App 口径，v96 实证）。
@@ -193,7 +196,7 @@ enum CarControlExecutor {
     }
 }
 
-// MARK: - Intents（16 个，与已接通命令一一对应）
+// MARK: - Intents（16 个真指令，与已接通命令一一对应；占位 6 个在下方）
 
 struct LockCarIntent: AppIntent {
     static var title: LocalizedStringResource = "锁车"
@@ -355,11 +358,73 @@ struct DriverSeatHeatOffIntent: AppIntent {
     }
 }
 
+// MARK: - 占位 Intents（6 个，v123，官方同名）
+
+/// 尾门开/关、方向盘加热开/关、一键升温开/关：官方 App 有这 6 个
+/// 动作，但其 A 线命令参数从未抓包——Lu 03:26 定先上诚实占位、
+/// 他随后抓包再接真协议。perform 不调任何 CheryAPI 命令、不走
+/// PIN、不经执行器，只回明确的未开放 dialog，绝不假装成功；
+/// 与空调页前除霜/空气净化占位同一口径。
+
+struct OpenTailgateIntent: AppIntent {
+    static var title: LocalizedStringResource = "打开尾门"
+    static var description = IntentDescription("打开电动尾门（参数待抓包，暂不可用）")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        return .result(dialog: "打开尾门参数待抓包，暂不可用")
+    }
+}
+
+struct CloseTailgateIntent: AppIntent {
+    static var title: LocalizedStringResource = "关闭尾门"
+    static var description = IntentDescription("关闭电动尾门（参数待抓包，暂不可用）")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        return .result(dialog: "关闭尾门参数待抓包，暂不可用")
+    }
+}
+
+struct SteeringWheelHeatOnIntent: AppIntent {
+    static var title: LocalizedStringResource = "打开方向盘加热"
+    static var description = IntentDescription("开启方向盘加热（参数待抓包，暂不可用）")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        return .result(dialog: "打开方向盘加热参数待抓包，暂不可用")
+    }
+}
+
+struct SteeringWheelHeatOffIntent: AppIntent {
+    static var title: LocalizedStringResource = "关闭方向盘加热"
+    static var description = IntentDescription("关闭方向盘加热（参数待抓包，暂不可用）")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        return .result(dialog: "关闭方向盘加热参数待抓包，暂不可用")
+    }
+}
+
+struct OneKeyWarmOnIntent: AppIntent {
+    static var title: LocalizedStringResource = "打开一键升温"
+    static var description = IntentDescription("开启一键升温（参数待抓包，暂不可用）")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        return .result(dialog: "打开一键升温参数待抓包，暂不可用")
+    }
+}
+
+struct OneKeyWarmOffIntent: AppIntent {
+    static var title: LocalizedStringResource = "关闭一键升温"
+    static var description = IntentDescription("关闭一键升温（参数待抓包，暂不可用）")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        return .result(dialog: "关闭一键升温参数待抓包，暂不可用")
+    }
+}
+
 // MARK: - Siri 短语（App Shortcuts）
 
 /// 系统对 App Shortcuts 的展示上限是 10 条，这里放最常用的 10 个；
-/// 天窗 3 个与 v122 新增 3 个（后备箱锁、主驾座椅加热开/关）不占
-/// 短语位，仍可在快捷指令 App 里手动选用。
+/// 天窗 3 个、v122 新增 3 个（后备箱锁、主驾座椅加热开/关）与
+/// v123 占位 6 个不占短语位，仍可在快捷指令 App 里手动选用。
 /// 每条短语必须含应用名占位（\(.applicationName)），否则系统不收。
 struct CheryCarShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
