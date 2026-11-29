@@ -43,6 +43,11 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
+            // v113：最底层垫启动图的深石色（#17181A）——Lu 反馈打开 App
+            // 仍先黑一帧才出启动图；启动屏快照刷新前的间隙帧、首帧图
+            // 解码慢半拍时，露出的都是这层与图同底的深石色而非纯黑
+            Color(hex: 0x17181A)
+                .ignoresSafeArea()
             AppBackground()
             if store.session == nil {
                 LoginView()
@@ -89,6 +94,9 @@ struct RootView: View {
 /// 1.4s 触发 0.4s 整页淡出，总时长 1.8s。点按跳过保留（RootView
 /// 处理）；淡出后 playIntro 驶入不变。v111 的椭圆描边整套已删除。
 /// 驱动走 TimelineView 墙钟（v84 教训），进度按 elapsed 直接算。
+/// v113：原图 1,092,967B 压到 537,649B（同尺寸 1290×2785、JPEG
+/// q85，视觉不变），启动屏与首帧解码都更快；RootView 底层另垫
+/// #17181A 深石色兜底间隙帧（见 RootView）。
 struct SplashView: View {
     @State private var start = Date()
 

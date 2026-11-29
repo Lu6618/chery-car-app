@@ -471,10 +471,11 @@ private struct SceneCarView: UIViewRepresentable {
         context.coordinator.applyBackground(bg: bg, view: uiView)
         // 视角按板块宽高比校正：3/4 视图锁定水平视角 55°（全屏竖板块下车不被左右裁切、
         // 默认大小由相机距离决定），俯视保持 60°（大小与之前带状布局一致）。
-        // v111 内饰模式：phase 2 固定 57（与空调页同口径）；phase 1 是钻入/
-        // 退出过渡中，FOV 与环境强度都归过渡事务管，这里不插手防打架
+        // v111 内饰模式：phase 2 固定 FOV（与空调页同口径）；v113 按 Lu
+        // 「要广角」从 57 开到 75（57 太特写、座舱被裁得局促）；phase 1
+        // 是钻入/退出过渡中，FOV 与环境强度都归过渡事务管，这里不插手防打架
         if context.coordinator.interiorPhase == 2 {
-            context.coordinator.cameraNode?.camera?.fieldOfView = 57
+            context.coordinator.cameraNode?.camera?.fieldOfView = 75
             uiView.scene?.lightingEnvironment.intensity = InteriorSceneView.interiorEnvIntensity
         } else if context.coordinator.interiorPhase == 0 {
             if let cam = context.coordinator.cameraNode?.camera,
@@ -846,7 +847,7 @@ private struct SceneCarView: UIViewRepresentable {
         // MARK: 内饰钻入模式（v111：控制页空调瓷砖原地过渡，覆盖 v109 的跳页落点）
         //
         // Lu 定：点控制页「空调」不跳二级页——本场景相机从俯视位钻进
-        // 座舱（终点 = 与空调页同一构图的内饰机位、FOV 57），九宫格
+        // 座舱（终点 = 与空调页同一构图的内饰机位、FOV 75，v113 广角），九宫格
         // 下沉、空调卡上浮（HomeView 侧）。v112 过渡重做（Lu 看 v111
         // 录屏：「没看懂，很怪异」）：废弃两段式（俯视→车头平视→钻入，
         // 中途停顿 + 模型 scale 0.7→1.0 同步变化，运动不连贯），改
@@ -890,7 +891,10 @@ private struct SceneCarView: UIViewRepresentable {
         /// 低 0.16、靠前 0.15，正卡在靠背顶 (1.13) 与顶棚 (1.26) 之间
         /// 贴着几何——Lu 录屏里的大片黑是近处几何糊脸（穿模），不是
         /// 曝光。本版按换算值落位，与空调页同一构图、留足余量。
-        private static let interiorCamPos = SCNVector3(0, 1.331, -0.468)
+        /// v113：Lu 评 57° 视角太小、要广角开阔感——机位再小幅后退到
+        /// −0.55、FOV 开到 75（主靠 FOV 打开），与空调页同步（其场景
+        /// 空间等值 (0, 1.17, −0.39)，目标不变）。
+        private static let interiorCamPos = SCNVector3(0, 1.331, -0.55)
         private static let interiorCamTarget = SCNVector3(0, 0.908, 1.041)
         /// 贝塞尔控制点（pivot 局部）：风挡外上方、车身之外——弧线从
         /// 俯视位顺滑压向座舱时由此借力，全程不贴任何几何
@@ -932,7 +936,7 @@ private struct SceneCarView: UIViewRepresentable {
             let u1 = toInterior ? SCNVector3(0, 1, 0) : SCNVector3(0, 0, -1)
             let p1 = pivotWorld(Self.interiorArcCtrl)
             let f0 = Float(cam.camera?.fieldOfView ?? 60)
-            let f1: Float = toInterior ? 57 : 60
+            let f1: Float = toInterior ? 75 : 60
             let swapAt: Float = toInterior ? 0.55 : 0.45
             var swapped = false
             let action = SCNAction.customAction(duration: 1.0) { [weak self] _, elapsed in
@@ -2395,6 +2399,9 @@ private struct SceneCarView: UIViewRepresentable {
 /// z ≈ 0.54（主驾侧）–0.75（副驾侧）；方向盘中心 ≈ (0.39, 0.78, 0.62)。
 /// 相机 (0, 1.17, −0.32) → 目标 (0, 0.80, 1.00)：在靠背顶上方 0.04、
 /// 头枕后方约 0.1，既越过靠背又不顶头衬；FOV 57，近平面 0.05 防靠背穿模。
+/// v113：Lu 评视角太小、要广角——FOV 57 → 75，机位同步小幅后退到
+/// (0, 1.17, −0.39)（目标不变），A 柱与整个仪表台宽度进画；控制页
+/// 钻入模式的等值机位（车体局部 (0, 1.331, −0.55)）同步改。
 /// 玻璃在外观重建后整体换成内饰专用浅透材质（新建材质整体替换，沿全 App
 /// 材质纪律）：D_glass 的车外口径是 0.92 深膜，从车内看会把风挡糊成黑墙；
 /// 换浅透后能看穿风挡 / 侧窗，构图才成立。灯组玻璃（light_glass）不碰。
@@ -2460,18 +2467,18 @@ struct InteriorSceneView: UIViewRepresentable {
         // 兜底压高光（渲染器若忽略该属性也无害），视角可一指拖动环视
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
-        camNode.camera?.fieldOfView = 57
+        camNode.camera?.fieldOfView = 75
         camNode.camera?.zNear = 0.05
         camNode.camera?.zFar = 30
         camNode.camera?.exposureOffset = -0.25
         SceneCarView.Coordinator.setCamera(camNode,
-            position: SCNVector3(0, 1.17, -0.32),
+            position: SCNVector3(0, 1.17, -0.39),
             target: SCNVector3(0, 0.80, 1.00),
             up: SCNVector3(0, 1, 0))
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
         context.coordinator.lookAroundEnabled = true
-        context.coordinator.setInteriorBasis(position: SCNVector3(0, 1.17, -0.32),
+        context.coordinator.setInteriorBasis(position: SCNVector3(0, 1.17, -0.39),
                                              target: SCNVector3(0, 0.80, 1.00))
         // 拖动环视只挂这块 3D 视图：ACView 是 VStack 非滚动容器、
         // 底部渐变 overlay 已 allowsHitTesting(false)，无手势冲突
@@ -2612,9 +2619,9 @@ final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
     var lookAroundEnabled = false
     /// 基准机位与朝向（世界空间）：位置全程不动，朝向 = 基准向先绕
     /// 世界 Y 转 yaw、再绕（随 yaw 转过的）屏幕右轴转 pitchOff
-    private var basePos = SCNVector3(0, 1.17, -0.32)
-    private var baseDir = SCNVector3(0, -0.2699, 0.9629)   // (0,−0.37,1.32) 归一化
-    private var basePitch: Float = -0.273                   // atan2(−0.37, 1.32)
+    private var basePos = SCNVector3(0, 1.17, -0.39)
+    private var baseDir = SCNVector3(0, -0.2572, 0.9664)   // (0,−0.37,1.39) 归一化（v113 机位后退）
+    private var basePitch: Float = -0.260                   // atan2(−0.37, 1.39)
     private var yaw: Float = 0
     private var pitchOff: Float = 0
     private var velYaw: Float = 0
@@ -2691,14 +2698,15 @@ final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
             velYaw = 0; velPitch = 0
         case .changed:
             let t = g.translation(in: view)
-            // 拖右 → 视线右转（yaw 负向，见类头注的轴向推导）；pitch
-            // 方向 v112 按 Lu 实机反馈翻转：拖上（ty<0）→ 视线下移
-            yaw = min(max(dragStartYaw - Float(t.x) * 0.0032, -1.0), 1.0)
+            // 方向口径以 Lu 实机反馈为准：pitch 于 v112 翻转（拖上 →
+            // 视线下移），yaw 于 v113 同样翻转——手指拖向哪边、视线
+            // 跟向哪边（实景环视），初版的轴向推导符号两轴都被实机推翻
+            yaw = min(max(dragStartYaw + Float(t.x) * 0.0032, -1.0), 1.0)
             pitchOff = clampedPitchOff(dragStartPitchOff + Float(t.y) * 0.0032)
             applyInteriorCamera()
         case .ended, .cancelled, .failed:
             let v = g.velocity(in: view)
-            velYaw = min(max(-Float(v.x) * 0.0032, -2.2), 2.2)
+            velYaw = min(max(Float(v.x) * 0.0032, -2.2), 2.2)
             velPitch = min(max(Float(v.y) * 0.0032, -2.2), 2.2)
         default:
             break

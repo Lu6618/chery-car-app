@@ -103,6 +103,10 @@ struct ACView: View {
 /// 大温度轮（±0.5 邻值 + ‹ › 步进）+ 前除霜 / 空气净化诚实占位行，
 /// 卡下自带占位提示行。空调页与控制页内饰模式浮层用同一张卡——命令
 /// 全部走 store 既有 requestAirPower / requestAirTemperature，零改动。
+/// v113（Lu 实机反馈）：面板收紧 + 改实——原卡近半屏高、玻璃太透，
+/// 中控台从面板里透出来衬得温度数字与标签读不清；整体尺寸按内容
+/// 压缩（温度轮 62 → 52pt、内边距与行距收紧），背景改近实底
+/// （ultraThinMaterial 打底 + 当前底色 0.88 填充），文字图标全不透明。
 struct ACControlCard: View {
     @EnvironmentObject private var store: AppStore
     /// 占位按钮的本地提示（不走 doorPhase——那是真命令的反馈通道；占位不发
@@ -122,32 +126,34 @@ struct ACControlCard: View {
             VStack(spacing: 0) {
                 HStack(alignment: .center) {
                     Text("智能空调")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Color.softWhite)
                     Spacer()
                     powerButton
                 }
                 tempWheel
-                    .padding(.top, 24)
+                    .padding(.top, 14)
                 Divider()
                     .overlay(Color.hairline)
-                    .padding(.top, 24)
-                HStack(spacing: 30) {
+                    .padding(.top, 14)
+                HStack(spacing: 24) {
                     placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
                     placeholderButton(icon: "leaf", label: "空气净化")
                     Spacer()
                 }
-                .padding(.top, 18)
+                .padding(.top, 12)
             }
-            .padding(20)
+            .padding(16)
             .background(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: [Color.softWhite.opacity(0.10), Color.softWhite.opacity(0.03)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .fill(Color.bg0.opacity(0.88))
+                    .background(
+                        RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .fill(.ultraThinMaterial)
+                    )
             )
             .overlay(
-                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .strokeBorder(Color.hairline, lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.14), radius: 12, y: 5)
@@ -175,10 +181,10 @@ struct ACControlCard: View {
             store.requestAirPower()
         } label: {
             Image(systemName: "fan.fill")
-                .font(.system(size: 19, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(airRunning ? Color.bg0 : Color.softWhite)
                 .rotationEffect(.degrees(fanAngle))
-                .frame(width: 46, height: 46)
+                .frame(width: 42, height: 42)
                 .background(
                     airRunning ? AnyShapeStyle(Color.softWhite)
                                : AnyShapeStyle(Color.softWhite.opacity(0.07)),
@@ -198,9 +204,9 @@ struct ACControlCard: View {
             Spacer(minLength: 4)
             ghostTemp(delta: -0.5)
             Text(String(format: "%.1f°", store.airTemperatureValue))
-                .font(.system(size: 62, weight: .light))
+                .font(.system(size: 52, weight: .light))
                 .foregroundStyle(Color.softWhite)
-                .frame(minWidth: 158)
+                .frame(minWidth: 130)
                 .multilineTextAlignment(.center)
             ghostTemp(delta: 0.5)
             Spacer(minLength: 4)
@@ -215,11 +221,11 @@ struct ACControlCard: View {
         let v = store.airTemperatureValue + delta
         if v >= 16.0, v <= 30.0 {
             Text(String(format: "%.1f°", v))
-                .font(.system(size: 19, weight: .light))
+                .font(.system(size: 16, weight: .light))
                 .foregroundStyle(Color.dimText.opacity(0.5))
-                .frame(width: 54)
+                .frame(width: 46)
         } else {
-            Color.clear.frame(width: 54, height: 1)
+            Color.clear.frame(width: 46, height: 1)
         }
     }
 
@@ -231,9 +237,9 @@ struct ACControlCard: View {
             }
         } label: {
             Image(systemName: systemName)
-                .font(.system(size: 17, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-                .frame(width: 44, height: 44)
+                .frame(width: 40, height: 40)
                 .background(Color.softWhite.opacity(0.08), in: Circle())
         }
         .buttonStyle(PressableButtonStyle())
@@ -248,12 +254,12 @@ struct ACControlCard: View {
         Button {
             showPlaceholderHint()
         } label: {
-            VStack(spacing: 7) {
+            VStack(spacing: 5) {
                 ZStack(alignment: .topTrailing) {
                     Image(systemName: icon)
-                        .font(.system(size: 21, weight: .light))
+                        .font(.system(size: 18, weight: .light))
                         .foregroundStyle(Color.softWhite.opacity(0.70))
-                        .frame(width: 54, height: 54)
+                        .frame(width: 46, height: 46)
                         .background(Color.softWhite.opacity(0.05), in: Circle())
                         .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
                     Text("待开放")
@@ -262,10 +268,10 @@ struct ACControlCard: View {
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1.5)
                         .background(Color.softWhite.opacity(0.10), in: Capsule())
-                        .offset(x: 12, y: -3)
+                        .offset(x: 10, y: -3)
                 }
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.titanium.opacity(0.8))
             }
         }
