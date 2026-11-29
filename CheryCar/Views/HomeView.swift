@@ -31,10 +31,13 @@ struct HomeView: View {
 
     /// 空调面板（v119 新呼出，替换 v115–v118 的常设槽位模式）：点
     /// 「空调」瓷砖 → 三按钮与九宫格整组隐藏，ACControlCard 以瓷砖
-    /// frame 为锚（matchedGeometry acGrow）从瓷砖里长出来占满控制
-    /// 区；收起反向缩回瓷砖、按钮组淡入恢复。关法只剩单击面板以外
-    /// 的区域（场景空白经 CarShowcase 的 onBlankTap、层内空白经
-    /// controlLayer 的兜底点按）。ACView 独立页保留不动
+    /// frame 为锚（matchedGeometry acGrow）从瓷砖里长出来；收起反向
+    /// 缩回瓷砖、按钮组淡入恢复。关法只剩单击面板以外的区域（场景
+    /// 空白经 CarShowcase 的 onBlankTap、层内空白经 controlLayer 的
+    /// 兜底点按）。ACView 独立页保留不动。
+    /// v126 落位改顶部（Lu 定）：面板目标 frame 在控制层顶部（hero
+    /// 行原位）——层高按面板收拢时靠 bottomStack 的层下补偿（154）
+    /// 顶住层顶不下沉，生长动画终点帧静止、只从瓷砖长起落到顶部
     @State private var acPanel = false
     /// 空调面板生长动画的 matchedGeometry 命名空间（本视图持有，
     /// 下传 ControlPanelView 给「空调」瓷砖做源锚点）
@@ -407,6 +410,12 @@ struct HomeView: View {
                 .allowsHitTesting(layerProgress < 0.5)
             controlLayer
                 .padding(.top, 12)
+                // v126：面板态层下补偿——面板呼出时层高按面板收拢（展开
+                // 362 → 面板 208），差值 154 补在层下：层底抬起、层顶
+                // （= 面板落位）保持在 hero 行原位，不再随层高收拢整体
+                // 下沉（Lu 04:02 定：落位在控制层顶部）。补偿随 acPanel
+                // 走呼出/收起的同一弹簧事务动画
+                .padding(.bottom, acPanel ? 154 : 0)
         }
     }
 
@@ -435,7 +444,9 @@ struct HomeView: View {
     /// 空带把容器读成两张卡。演示面板是另一模式、不与本层同屏。
     /// 空调面板（v119 生长式呼出）：acPanel 时按钮组整组淡出卸载，
     /// 面板以「空调」瓷砖 frame 为锚（matchedGeometry acGrow）从瓷砖
-    /// 里长出来占满控制区；收起反向缩回、按钮组淡入恢复
+    /// 里长出来；收起反向缩回、按钮组淡入恢复。v126：面板分支是本
+    /// ZStack（.top 对齐）的唯一子视图、落位即层顶（hero 行原位）；
+    /// 层高收拢的下沉由 bottomStack 的层下补偿抵消（见彼处注释）
     private var controlLayer: some View {
         ZStack(alignment: .top) {
             if !acPanel {
