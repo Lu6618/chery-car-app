@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import UserNotifications
 
 /// v5 主框架：取消底部 tab 条 —— 单页首页 + 子页导航（仿参考视频）。
 /// 子页：车辆详情 / 车辆控制 / 空调 / 位置 / 安全性 / 我的。
@@ -67,6 +68,12 @@ struct MainShellView: View {
         }
         .task {
             WidgetBridge.write(app: store)
+        }
+        // v110：进主界面请求一次通知授权——小组件 / 控制中心按钮在扩展里
+        // 执行后靠本地通知反馈结果（扩展发通知的前提是 App 已授权）。
+        // 系统只弹一次；已决定（允许 / 拒绝）后不再打扰。
+        .task {
+            await NotificationPermission.requestIfNeeded()
         }
         // v98 前台常驻轮询（Lu 报「车辆数据不是实时刷新」）：此前 condition 只在
         // 登录 / 进页 / 命令后拉一次，前台停留再久也是旧快照——这也是演示动态
@@ -137,5 +144,16 @@ struct MainShellView: View {
         default:
             break
         }
+    }
+}
+
+/// v110 通知授权：仅在状态为 .notDetermined（从未问过）时请求，
+/// 已允许 / 已拒绝都直接返回——系统弹窗一生一次，不反复打扰。
+enum NotificationPermission {
+    static func requestIfNeeded() async {
+        let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        guard settings.authorizationStatus == .notDetermined else { return }
+        _ = try? await center.requestAuthorization(options: [.alert, .sound])
     }
 }

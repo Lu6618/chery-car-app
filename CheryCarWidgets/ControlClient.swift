@@ -2,6 +2,7 @@ import AppIntents
 import CryptoKit
 import Foundation
 import Security
+import UserNotifications
 import WidgetKit
 
 /// 控制中心按钮 / 桌面小组件交互按钮的扩展内车控客户端（v97，自包含）。
@@ -354,29 +355,68 @@ enum WidgetCarClient {
 
     // MARK: - 执行入口（控制中心控件与小组件按钮共用同一套）
 
-    private static func run(_ body: (Creds) async throws -> Void) async throws {
-        let creds = try requireCreds()
-        try await authorize(creds)
-        try await body(creds)
-        await refreshSnapshot(creds)
+    /// v110 执行反馈：扩展内 Intent 没有任何系统提示面（Lu 实测点完毫无
+    /// 反应）——成功 / 失败都发一条本地通知送达（App 已获通知授权为前提，
+    /// 未授权时系统静默丢弃、不报错）；同时刷新控制中心四个控件的开关态。
+    /// 失败仍旧原样抛错（控件失败态行为不变），通知只是补上「看得见」这层。
+    private static func run(_ successMessage: String,
+                            _ body: (Creds) async throws -> Void) async throws {
+        do {
+            let creds = try requireCreds()
+            try await authorize(creds)
+            try await body(creds)
+            await refreshSnapshot(creds)
+        } catch let f as Failure {
+            notify(f.message)
+            reloadControls()
+            throw f
+        } catch {
+            notify("执行失败：\(error.localizedDescription)")
+            reloadControls()
+            throw error
+        }
+        notify(successMessage)
+        reloadControls()
+    }
+
+    /// 本地通知（立即投递）：标题恒为 App 名，正文是结果文案 / 失败原文
+    private static func notify(_ text: String) {
+        let content = UNMutableNotificationContent()
+        content.title = "奇瑞车控"
+        content.body = text
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: UUID().uuidString,
+                                        content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    /// 控制中心控件刷新：开关态读快照，动作后逐 kind 通知系统重读
+    /// （reloadAllTimelines 只管小组件时间线，控件要走这个专用口）
+    private static func reloadControls() {
+        for kind in ["com.lu6618.cherycar.controls.lock",
+                     "com.lu6618.cherycar.controls.air",
+                     "com.lu6618.cherycar.controls.start",
+                     "com.lu6618.cherycar.controls.find"] {
+            ControlCenter.shared.reloadControls(ofKind: kind)
+        }
     }
 
     static func performLock() async throws {
-        try await run { c in
+        try await run("已锁车") { c in
             let seq = try await doorCommand(c, lock: true)
             try await confirm(c, seq: seq)
         }
     }
 
     static func performUnlock() async throws {
-        try await run { c in
+        try await run("已解锁") { c in
             let seq = try await doorCommand(c, lock: false)
             try await confirm(c, seq: seq)
         }
     }
 
     static func performEngineStart() async throws {
-        try await run { c in
+        try await run("已远程启动") { c in
             let seq = try await engineCommand(c, start: true)
             try await confirm(c, seq: seq)
         }
@@ -384,13 +424,13 @@ enum WidgetCarClient {
 
     /// 寻车不轮询（官方 App 即发即走）：命令被接受即完成
     static func performFindCar() async throws {
-        try await run { c in
+        try await run("寻车成功") { c in
             try await findCarCommand(c)
         }
     }
 
     static func performAir(on: Bool) async throws {
-        try await run { c in
+        try await run(on ? "空调已开" : "空调已关") { c in
             var temperature = "0"
             if on {
                 // 开空调带当前目标温度：读一次车况取 lAreaTemp，读不到兜底 20.0（同主 App 口径）
@@ -408,9 +448,18 @@ enum WidgetCarClient {
     /// 空调翻转（小组件按钮用）：现读车况定当前开关，再发反向命令
     /// （状态枚举 LdkAirState：0=开 / 1=关，与命令枚举相反）
     static func performAirToggle() async throws {
-        let creds = try requireCreds()
-        let cond = try await getCondition(creds)
-        let isOn = stringify(cond["airState"]) == "0"
+        // 前置读车况不在 run 的通知范围内，失败在这里补发（与 run 同口径）；
+        // performAir 内部的成败由 run 负责，不会重复发
+        let isOn: Bool
+        do {
+            let creds = try requireCreds()
+            let cond = try await getCondition(creds)
+            isOn = stringify(cond["airState"]) == "0"
+        } catch let f as Failure {
+            notify(f.message)
+            reloadControls()
+            throw f
+        }
         try await performAir(on: !isOn)
     }
 
