@@ -24,10 +24,10 @@ enum CarControlExecutor {
 
     private static func requireSession() throws -> Session {
         guard let sess = CheryAPI.loadSession() else {
-            throw Failure(message: "尚未登录，请先打开奇瑞车控 App 登录")
+            throw Failure(message: "尚未登录，请先打开瑞云智行 App 登录")
         }
         if isExpired(sess) {
-            throw Failure(message: "登录已过期，请打开奇瑞车控 App 重新登录")
+            throw Failure(message: "登录已过期，请打开瑞云智行 App 重新登录")
         }
         return sess
     }
@@ -57,14 +57,14 @@ enum CarControlExecutor {
     /// 不清预存。
     private static func authorize(_ sess: Session) async throws {
         guard let pin = PinVault.load() else {
-            throw Failure(message: "未预存车控密码，请先打开奇瑞车控 App，在设置里预存车控密码")
+            throw Failure(message: "未预存车控密码，请先打开瑞云智行 App，在设置里预存车控密码")
         }
         let key = try await CheryAPI.getPublicKey(sess)
         do {
             _ = try await CheryAPI.pinValid(sess, pin: pin, publicKeyB64: key)
         } catch let e as APIError where e.message.contains("password/valid") {
             PinVault.delete()
-            throw Failure(message: "车控密码验证失败（密码可能已修改），已清除预存，请打开奇瑞车控 App 重新输入")
+            throw Failure(message: "车控密码验证失败（密码可能已修改），已清除预存，请打开瑞云智行 App 重新输入")
         }
     }
 

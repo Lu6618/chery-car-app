@@ -61,7 +61,7 @@ enum WidgetCarClient {
 
     private static func requireCreds() throws -> Creds {
         guard let creds = loadCreds() else {
-            throw Failure(message: "未登录或凭据未同步，请先打开奇瑞车控 App")
+            throw Failure(message: "未登录或凭据未同步，请先打开瑞云智行 App")
         }
         return creds
     }
@@ -216,7 +216,7 @@ enum WidgetCarClient {
     /// 下次打开 App 时主链会处理并同步清掉镜像）。
     private static func authorize(_ c: Creds) async throws {
         guard let pin = c.pin, !pin.isEmpty else {
-            throw Failure(message: "未预存车控密码，请先打开奇瑞车控 App 在设置里预存")
+            throw Failure(message: "未预存车控密码，请先打开瑞云智行 App 在设置里预存")
         }
         let body = try await asdPost(c, path: "/password/getPublicKey",
                                      bodyPairs: [("channelCode", "chery")])
@@ -391,7 +391,7 @@ enum WidgetCarClient {
         if let defaults = UserDefaults(suiteName: groupID),
            defaults.object(forKey: notifyEnabledKey) as? Bool == false { return }
         let content = UNMutableNotificationContent()
-        content.title = "奇瑞车控"
+        content.title = "瑞云智行"
         content.body = text
         content.sound = .default
         let req = UNNotificationRequest(identifier: UUID().uuidString,

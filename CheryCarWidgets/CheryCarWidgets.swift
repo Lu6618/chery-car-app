@@ -136,7 +136,7 @@ struct WidgetView: View {
 
     private var carName: String {
         let n = entry.snap?.carName ?? ""
-        return n.isEmpty ? "奇瑞车控" : n
+        return n.isEmpty ? "瑞云智行" : n
     }
 
     /// 车图：优先主 App 渲的本车模型图，回退包内占位图
@@ -186,7 +186,7 @@ struct WidgetView: View {
 
     private var emptyView: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("奇瑞车控")
+            Text("瑞云智行")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(ink)
             Text("打开 App 同步数据")
@@ -438,7 +438,7 @@ struct CarWidget: Widget {
         StaticConfiguration(kind: "CheryCarWidget", provider: Provider()) { entry in
             WidgetView(entry: entry)
         }
-        .configurationDisplayName("奇瑞车控")
+        .configurationDisplayName("瑞云智行")
         .description("车辆状态与快捷控制")
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }

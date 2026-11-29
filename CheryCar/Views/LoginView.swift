@@ -57,7 +57,7 @@ struct LoginView: View {
 
     private var titleBlock: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("奇瑞车控")
+            Text("瑞云智行")
                 .font(.system(size: 26, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
             Text("雄狮智云 · 远程车控")

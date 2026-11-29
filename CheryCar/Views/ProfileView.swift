@@ -30,7 +30,7 @@ struct ProfileView: View {
                 }
                 .entrance(2)
                 section("关于") {
-                    StatusRow(label: "应用", value: "奇瑞车控")
+                    StatusRow(label: "应用", value: "瑞云智行")
                     Divider().overlay(Color.hairline)
                     StatusRow(label: "版本", value: "1.0")
                     Divider().overlay(Color.hairline)

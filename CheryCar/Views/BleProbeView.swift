@@ -333,7 +333,7 @@ extension BleProbe: CBCentralManagerDelegate {
             stateText = "蓝牙已开启"
             if wantScan { beginScan() }
         case .poweredOff: stateText = "蓝牙已关闭（去系统设置打开）"
-        case .unauthorized: stateText = "蓝牙权限被拒（系统设置 → 奇瑞车控 → 蓝牙 打开）"
+        case .unauthorized: stateText = "蓝牙权限被拒（系统设置 → 瑞云智行 → 蓝牙 打开）"
         case .unsupported: stateText = "本机不支持 BLE"
         default: stateText = "蓝牙状态 \(central.state.rawValue)"
         }
