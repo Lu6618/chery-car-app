@@ -466,6 +466,9 @@ struct BleProbeView: View {
     @State private var dkResult: String = ""
     @State private var dkSending: Bool = false
     @State private var dkCopied: Bool = false
+    @State private var dk13Result: String = ""
+    @State private var dk13Sending: Bool = false
+    @State private var dk13Copied: Bool = false
 
     private var sortedDevices: [BleProbe.Found] {
         probe.devices.sorted {
@@ -644,6 +647,69 @@ struct BleProbeView: View {
                                 HStack {
                                     Spacer()
                                     Text(dkCopied ? "已复制" : "复制结果")
+                                        .font(.system(size: 15, weight: .semibold))
+                                    Spacer()
+                                }
+                                .foregroundStyle(Color.softWhite)
+                                .padding(.vertical, 13)
+                                .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("op 13 权限查询")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.dimText)
+                        .tracking(1.2)
+                        .padding(.leading, 4)
+                    Text("只读查询车辆钥匙权限串（op 62 签发的前置数据）。请求已预置，签名日期 2026-11-29，当天有效。点发送，把结果复制发我。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.horizontal, 4)
+                    Button {
+                        dk13Sending = true
+                        dk13Copied = false
+                        Task {
+                            let r = await DkTest13.send()
+                            dk13Result = r
+                            dk13Sending = false
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text(dk13Sending ? "发送中…" : "发送查询")
+                                .font(.system(size: 15, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundStyle(Color.softWhite)
+                        .padding(.vertical, 13)
+                        .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(dk13Sending)
+                    .opacity(dk13Sending ? 0.45 : 1)
+                    if !dk13Result.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(dk13Result)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Color.titanium)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
+                                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+                            Button {
+                                UIPasteboard.general.string = dk13Result
+                                dk13Copied = true
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    Text(dk13Copied ? "已复制" : "复制结果")
                                         .font(.system(size: 15, weight: .semibold))
                                     Spacer()
                                 }
