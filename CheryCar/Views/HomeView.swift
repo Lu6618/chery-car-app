@@ -135,7 +135,7 @@ struct HomeView: View {
         // v98「动态跟随打开后不生效」的修复在数据层：根因不在合并层——跟随开时
         // demoOverride 已为 nil、Coordinator 也确实吃 lastRawState；卡的是全 App
         // 没有前台常驻轮询，condition 自进入演示那刻起冻结，车端实际变化永远到
-        // 不了 App。修法是壳层（MainShellView）前台 10 秒常驻轮询 + 回前台立即
+        // 不了 App。修法是壳层（MainShellView）前台 3 秒常驻轮询 + 回前台立即
         // 补拉，演示跟随直接吃这条数据流：开跟随数秒内镜像真实车况、切开关立即
         // 生效（合并层本来就即时重算），本页不再单独起轮询，免得双路重复拉取。
     }

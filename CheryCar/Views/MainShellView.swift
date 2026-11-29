@@ -71,8 +71,8 @@ struct MainShellView: View {
         // v98 前台常驻轮询（Lu 报「车辆数据不是实时刷新」）：此前 condition 只在
         // 登录 / 进页 / 命令后拉一次，前台停留再久也是旧快照——这也是演示动态
         // 跟随跟不上的底层原因。挂在壳层：首页 / 车控 / 详情 / 演示一律生效；
-        // .task(id:) 绑 scenePhase——进前台（active）立即补拉一次、之后每 10 秒
-        // 一次，退后台 id 翻转自动取消停轮询（后台归 BGAppRefresh，不动）。
+        // .task(id:) 绑 scenePhase——进前台（active）立即补拉一次、之后每 3 秒
+        // 一次（间隔 Lu 2026-11-29 定），退后台 id 翻转自动取消停轮询（后台归 BGAppRefresh，不动）。
         // 轮询走 refresh(silent: true)：失败静默、不弹错、不打断命令流程；
         // 结果照常经 store.condition → 上方 onReceive 回写小组件快照
         // （WidgetBridge 自 v82 起按内容比较防空写，轮询不会反复触发空回写）。
@@ -80,7 +80,7 @@ struct MainShellView: View {
             guard scenePhase == .active, store.session != nil else { return }
             await store.refresh(silent: true)
             while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 10_000_000_000)
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
                 if Task.isCancelled { break }
                 await store.refresh(silent: true)
             }
