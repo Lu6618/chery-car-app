@@ -251,6 +251,20 @@ enum CheryAPI {
         return seq
     }
 
+    /// 车窗通风 / 关闭（参数经 Lu 2026-11-29 08:34 抓包时间线实证：命令前四窗状态全 2（关闭）
+    /// → 发 "1" → 四窗全变 1（通风）→ 发 "0" → 全回 2）。注意命令枚举与状态枚举不同：
+    /// 状态 LdkWindowState 是 1=通风 / 2=关闭，而命令关闭是 "0"，别混。data 顺序照抓包。
+    /// 车窗全开命令未抓到，不在此列（不猜参数）。
+    static func windowCommand(_ sess: Session, ventilate: Bool) async throws -> String {
+        let d = try await cloudrive(sess,
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/windowState",
+                                    dataPairs: [("userId", sess.dtspId), ("vin", sess.vin),
+                                                ("windowState", ventilate ? "1" : "0")])
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
+        return seq
+    }
+
     /// 轮询指令结果，同时带回失败原因 codeMsg（抓包实证：result=1 且 codeMsg 非空 = 终局失败，
     /// 如「车内有钥匙，无法远控」，须原样展示）。resultCode=1008（无数据）= 结果还没出，
     /// cloudrive 会把它当拒绝抛出，这里转成 (-1, nil)，由调用方继续轮询。

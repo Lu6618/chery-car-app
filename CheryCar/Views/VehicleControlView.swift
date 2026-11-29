@@ -1,9 +1,10 @@
 import SwiftUI
 
 /// 车辆控制页 v5：2 列线性图标网格（极简、无卡片盒子感）。
-/// 可用（A 线，PIN 流程）：解锁 / 上锁 / 远程启动-熄火（2026-11-28 抓包接通）；空调跳页查看状态。
+/// 可用（A 线，PIN 流程）：解锁 / 上锁 / 远程启动-熄火（2026-11-28 抓包接通）；
+/// 车窗通风/关闭（2026-11-29 抓包接通，开关语义同车控页）；空调跳页查看状态。
 /// 其余功能已按 Lu 要求「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通
-/// （后备箱 / 车窗通风 / 寻车 / 座椅加热），不做假功能。
+/// （后备箱 / 寻车 / 座椅加热），不做假功能。
 struct VehicleControlView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
@@ -40,7 +41,9 @@ struct VehicleControlView: View {
                 store.requestDoor(lock: true)
             }
             tile(icon: "car.rear.fill", label: "后备箱", sub: "远程控制") {}
-            tile(icon: "wind", label: "车窗通风", sub: "远程控制") {}
+            tile(icon: "wind", label: "车窗通风", sub: ventSub) {
+                store.requestWindow(ventilate: !store.windowsVentilating)
+            }
             tile(icon: "fan.fill", label: "空调", sub: airSub) { go(.ac) }
             tile(icon: "speaker.wave.3.fill", label: "寻车", sub: "远程控制") {}
             tile(icon: "power", label: "远程启动", sub: "远程控制") {
@@ -74,6 +77,11 @@ struct VehicleControlView: View {
             )
         }
         .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 车窗通风副文案：与车控页同口径——任一窗通风中显示「通风中」，点按即关闭
+    private var ventSub: String {
+        store.windowsVentilating ? "通风中 · 点按关闭" : "远程控制"
     }
 
     private var airSub: String {

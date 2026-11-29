@@ -31,6 +31,7 @@ final class AppStore: ObservableObject {
     private var jtwUntil: Date?
     private var pendingLock: Bool?
     private var pendingEngine: Bool?
+    private var pendingWindow: Bool?
 
     init() {
         session = CheryAPI.loadSession()
@@ -168,7 +169,14 @@ final class AppStore: ObservableObject {
         for (key, has) in marks { tripDayMarks[key] = has }
     }
 
-    // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火）
+    // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火 / 车窗通风-关闭）
+
+    /// 四窗是否有任一处于通风（状态 1 = 通风，LdkWindowState）：车窗通风开关语义与瓷砖高亮口径
+    var windowsVentilating: Bool {
+        ["frontLeftWindowState", "frontRightWindowState",
+         "backLeftWindowState", "backRightWindowState"]
+            .contains { condStr($0) == "1" }
+    }
 
     private var pinStillValid: Bool {
         if let until = jtwUntil, Date() < until, jtwToken != nil { return true }
@@ -210,9 +218,27 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// 点车窗通风/关闭（开关语义由调用方按当前状态决定 ventilate）：与 requestEngine 同一套 PIN 门
+    func requestWindow(ventilate: Bool) {
+        guard session != nil else { return }
+        if case .running = doorPhase { return }
+        if pinStillValid {
+            Task { await executeWindow(ventilate: ventilate) }
+        } else if let saved = PinVault.load() {
+            pendingWindow = ventilate
+            doorPhase = .running("正在验证车控密码…")
+            Task { await submitPin(saved, silent: true) }
+        } else {
+            pendingWindow = ventilate
+            pinError = nil
+            pinSheetPresented = true
+        }
+    }
+
     func cancelPin() {
         pendingLock = nil
         pendingEngine = nil
+        pendingWindow = nil
         pinSheetPresented = false
         pinError = nil
     }
@@ -238,11 +264,18 @@ final class AppStore: ObservableObject {
             if let lock = pendingLock {
                 pendingLock = nil
                 pendingEngine = nil
+                pendingWindow = nil
                 await executeDoor(lock: lock)
             } else if let start = pendingEngine {
                 pendingEngine = nil
                 pendingLock = nil
+                pendingWindow = nil
                 await executeEngine(start: start)
+            } else if let ventilate = pendingWindow {
+                pendingWindow = nil
+                pendingLock = nil
+                pendingEngine = nil
+                await executeWindow(ventilate: ventilate)
             }
         } catch {
             if silent {
@@ -287,6 +320,37 @@ final class AppStore: ObservableObject {
         doorPhase = .running("\(name)指令已下发，等待车辆执行…")
         do {
             let seq = try await CheryAPI.engineCommand(sess, start: start)
+            var confirmed = false
+            var failureMsg: String?
+            for _ in 0..<10 {
+                await CheryAPI.sleep(ms: 2000)
+                let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
+                if detail.result == 0 { confirmed = true; break }
+                if detail.result == 1, let msg = detail.codeMsg {
+                    failureMsg = msg
+                    break
+                }
+            }
+            if confirmed {
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+                await refresh()
+            } else if let failureMsg {
+                setTerminalPhase(.failed(failureMsg), clearAfter: 4)
+            } else {
+                setTerminalPhase(.failed("执行结果未确认"), clearAfter: 4)
+            }
+        } catch {
+            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+        }
+    }
+
+    /// 车窗通风/关闭执行：轮询与失败呈现与 executeEngine 同口径（codeMsg 原样展示、1008 继续轮询）
+    private func executeWindow(ventilate: Bool) async {
+        guard let sess = session else { return }
+        let name = ventilate ? "车窗通风" : "车窗关闭"
+        doorPhase = .running("\(name)指令已下发，等待车辆执行…")
+        do {
+            let seq = try await CheryAPI.windowCommand(sess, ventilate: ventilate)
             var confirmed = false
             var failureMsg: String?
             for _ in 0..<10 {

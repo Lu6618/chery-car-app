@@ -2,9 +2,10 @@ import SwiftUI
 
 /// 车控面板（首页俯视模式下在展示区下方原地切换出来）：执行反馈 + 全部控制项网格。
 /// 解锁 / 上锁 / 启动-熄火已接通（A 线，PIN 流程），但入口只留首页——v88 应 Lu 要求
-/// 删掉本页的重复瓷砖。其余功能已按 Lu 要求「点亮」（正常亮度、可按压），A 线参数
-/// 等 Lu 抓包后接通（后备箱 / 空调 / 寻车 / 车窗通风 / 开车窗 / 开天窗 / 天窗翘起 /
-/// 座椅加热 / 座椅通风），不做假功能。
+/// 删掉本页的重复瓷砖。车窗通风/关闭 v93 接通（2026-11-29 抓包实证，开关语义：
+/// 通风中点按 = 关闭，否则 = 通风；高亮按真实通风状态）。其余功能已按 Lu 要求
+/// 「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通（后备箱 / 空调 / 寻车 /
+/// 开车窗 / 开天窗 / 天窗翘起 / 座椅加热 / 座椅通风），不做假功能。
 /// v89：瓷砖可长按拖动换位（顺序持久化 app.controlTileOrder），瓷砖整体收小一档。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
@@ -89,7 +90,13 @@ struct ControlPanelView: View {
     private var controlGrid: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 3), spacing: 9) {
             ForEach(orderedTiles) { spec in
-                tile(icon: spec.icon, label: spec.label) {}
+                tile(icon: spec.icon, label: spec.label,
+                     indicator: spec.id == "vent" && store.windowsVentilating) {
+                    // v93：车窗通风接真动作（开关语义）；其余未抓包瓷砖保持空动作
+                    if spec.id == "vent" {
+                        store.requestWindow(ventilate: !store.windowsVentilating)
+                    }
+                }
                     // v89：长按拖起、拖到目标瓷砖上松手即交换位置（顺序持久化）；
                     // 短按仍是原来的瓷砖点按，动作逻辑零改动
                     .draggable(spec.id)
