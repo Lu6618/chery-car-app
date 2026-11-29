@@ -10,6 +10,9 @@ import CoreLocation
 /// v132（Lu 04:51，最终口径）：直连距离不归按钮管——授权后定位在页面期间常跑
 /// 专供算距离，距离模块一直实时显示（没权限/被拒才显「—」）；定位按钮只管地图
 /// 展示：不点 → 只有车（无蓝点/无路线/不跟随），点了 → 蓝点 + 路线 + 跟随出现。
+/// v133（Lu 04:52）：我的位置带方向——展示激活期间开启 heading 更新，我的位置标记
+/// 改自绘（浅蓝扇形方向锥 + 蓝点），锥体按真北朝向实时旋转（已扣地图相机朝向，
+/// 地图本身保持北向上不旋转）；朝向无效/无数据时隐藏锥体，不乱指。距离不依赖朝向。
 /// v128（Lu 04:24）：路线规划完成时地图自动框住整条路线（包围盒 + 四周 60pt 留白，
 /// 近放大远缩小）；重新框图克制——包围盒明显变化或我的位置接近视野边缘才重框；
 /// 路线清除/关定位后恢复 v127 取景（车居中 + followToken 跟随逻辑不变）。
@@ -39,8 +42,13 @@ struct LocationView: View {
             }
         }
         .onChange(of: follow.isActive) { _, active in
-            if active { followToken += 1 }
+            if active {
+                followToken += 1
+                // v133：展示激活才开 heading（方向锥的数据源）；距离不依赖它
+                follow.startHeading()
+            }
         }
+        .onDisappear { follow.stopHeading() }
         .onChange(of: store.condition?["time"] as? String) { _, _ in
             Task { await updateAddress() }
             // 车辆位置若变化，路线跟着重算（consider 内有目的地变化判定）
@@ -73,6 +81,7 @@ struct LocationView: View {
                     carTitle: store.session?.carName ?? "我的车辆",
                     feedUser: follow.isAuthorized,
                     displayUser: follow.isActive,
+                    headingDegrees: follow.headingDegrees,
                     followToken: followToken,
                     routePolyline: follow.isActive ? router.polyline : nil,
                     routeVersion: router.version,
@@ -342,6 +351,8 @@ final class UserFollowController: NSObject, ObservableObject, CLLocationManagerD
     @Published var isActive = false
     @Published var userCoordinate: CLLocationCoordinate2D?
     @Published var authorization: CLAuthorizationStatus
+    /// v133：设备朝向（真北，度）；无效/无数据 = nil（方向锥隐藏，不乱指）
+    @Published var headingDegrees: Double?
 
     /// 是否已授权——距离 feed 的开关：授权后页面期间定位常跑供算距离，与按钮无关。
     var isAuthorized: Bool {
@@ -378,6 +389,26 @@ final class UserFollowController: NSObject, ObservableObject, CLLocationManagerD
         default:
             break
         }
+    }
+
+    /// v133：展示激活后开启 heading 更新（方向锥数据源）；离开页面/停用时关闭。
+    func startHeading() {
+        guard CLLocationManager.headingAvailable() else { return }
+        manager.startUpdatingHeading()
+    }
+
+    func stopHeading() {
+        manager.stopUpdatingHeading()
+        headingDegrees = nil
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateHeading newHeading: CLHeading) {
+        // 只认真北有效值：精度无效或真北不可用 → nil，锥体隐藏而不是乱指
+        guard newHeading.headingAccuracy >= 0, newHeading.trueHeading >= 0 else {
+            headingDegrees = nil
+            return
+        }
+        headingDegrees = newHeading.trueHeading
     }
 
     func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -474,6 +505,8 @@ private struct LiveCarMap: UIViewRepresentable {
     let feedUser: Bool
     /// v132：地图展示开关（定位按钮：蓝点显隐 + 路线 + 跟随）
     let displayUser: Bool
+    /// v133：设备朝向（真北，度；nil = 锥体隐藏）
+    let headingDegrees: Double?
     let followToken: Int
     let routePolyline: MKPolyline?
     let routeVersion: Int
@@ -526,8 +559,11 @@ private struct LiveCarMap: UIViewRepresentable {
         // v132：蓝点显隐只归按钮（displayUser）管——feed 开着时坐标照常回传算距离，
         // 蓝点视图强制隐藏/显示（didUpdate 里也会持续执行，防止视图晚创建时漏网）
         coord.userDotHidden = !displayUser
+        coord.lastHeading = headingDegrees
         if let uv = mv.view(for: mv.userLocation) {
             uv.isHidden = !displayUser
+            // v133：方向锥跟随最新朝向（扣掉地图相机朝向，地图本身不旋转）
+            (uv as? UserLocationView)?.setHeading(headingDegrees, cameraHeading: mv.camera.heading)
         }
         // followToken 每 +1 才重新进入跟随（用户手动拖图后不被反复拉回）
         if followToken != coord.lastFollowToken {
@@ -568,6 +604,8 @@ private struct LiveCarMap: UIViewRepresentable {
         var framedBoundingRect: MKMapRect?
         /// v132：蓝点是否隐藏（按钮未点时坐标 feed 照常跑算距离，但蓝点不显示）
         var userDotHidden = true
+        /// v133：最新朝向（真北，度），供标记视图创建/更新时套用
+        var lastHeading: Double?
         var onUserLocation: (CLLocationCoordinate2D) -> Void
 
         init(onUserLocation: @escaping (CLLocationCoordinate2D) -> Void) {
@@ -577,7 +615,10 @@ private struct LiveCarMap: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
             let c = userLocation.coordinate
             guard CLLocationCoordinate2DIsValid(c), !(c.latitude == 0 && c.longitude == 0) else { return }
-            mapView.view(for: userLocation)?.isHidden = userDotHidden
+            if let uv = mapView.view(for: userLocation) {
+                uv.isHidden = userDotHidden
+                (uv as? UserLocationView)?.setHeading(lastHeading, cameraHeading: mapView.camera.heading)
+            }
             onUserLocation(c)
         }
 
@@ -635,7 +676,16 @@ private struct LiveCarMap: UIViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
-            if annotation is MKUserLocation { return nil } // 系统蓝点
+            if annotation is MKUserLocation {
+                // v133：自绘我的位置标记（方向锥 + 蓝点）；初始显隐/朝向与当前状态对齐
+                let id = "userLocation"
+                let view = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? UserLocationView)
+                    ?? UserLocationView(annotation: annotation, reuseIdentifier: id)
+                view.annotation = annotation
+                view.isHidden = userDotHidden
+                view.setHeading(lastHeading, cameraHeading: mapView.camera.heading)
+                return view
+            }
             let id = "carMarker"
             let view = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView)
                 ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: id)
@@ -662,6 +712,89 @@ private struct LiveCarMap: UIViewRepresentable {
                 renderer.lineWidth = 5
             }
             return renderer
+        }
+    }
+}
+
+// MARK: - 我的位置标记（v133：方向锥 + 蓝点，自绘）
+
+/// 浅蓝扇形方向锥（绕中心旋转）+ 光晕 + 蓝点一体。锥体只在有有效真北朝向时出现，
+/// 无效/无数据时淡出隐藏，不乱指；旋转已扣地图相机朝向，地图保持北向上。
+private final class UserLocationView: MKAnnotationView {
+    private let coneView = UIImageView(image: UserLocationView.makeConeImage())
+    private let haloView = UIView()
+    private let dotView = UIView()
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        frame = CGRect(x: 0, y: 0, width: 76, height: 76)
+        canShowCallout = false
+        displayPriority = .required
+        backgroundColor = .clear
+
+        haloView.frame = CGRect(x: 18, y: 18, width: 40, height: 40)
+        haloView.backgroundColor = UIColor.systemBlue.withAlphaComponent(0.15)
+        haloView.layer.cornerRadius = 20
+        addSubview(haloView)
+
+        coneView.frame = bounds
+        coneView.alpha = 0
+        addSubview(coneView)
+
+        dotView.frame = CGRect(x: 28, y: 28, width: 20, height: 20)
+        dotView.backgroundColor = .systemBlue
+        dotView.layer.cornerRadius = 10
+        dotView.layer.borderWidth = 3
+        dotView.layer.borderColor = UIColor.white.cgColor
+        dotView.layer.shadowColor = UIColor.black.cgColor
+        dotView.layer.shadowOpacity = 0.3
+        dotView.layer.shadowRadius = 3
+        dotView.layer.shadowOffset = CGSize(width: 0, height: 1)
+        addSubview(dotView)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// 朝向（真北，度）→ 锥体旋转；先扣地图相机朝向，剩余即屏幕上的指向。
+    /// 朝向为 nil（无效/无数据）时淡出锥体。
+    func setHeading(_ heading: Double?, cameraHeading: Double) {
+        guard let heading else {
+            if coneView.alpha != 0 {
+                UIView.animate(withDuration: 0.25) { self.coneView.alpha = 0 }
+            }
+            return
+        }
+        if coneView.alpha != 1 {
+            UIView.animate(withDuration: 0.25) { self.coneView.alpha = 1 }
+        }
+        let rad = CGFloat((heading - cameraHeading) * .pi / 180)
+        coneView.transform = CGAffineTransform(rotationAngle: rad)
+    }
+
+    /// 方向锥图：以中心为原点、指向上（北）的 60° 扇形，浅蓝径向渐变（中心浓、边缘透明）。
+    private static func makeConeImage() -> UIImage {
+        let size: CGFloat = 76
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            let center = CGPoint(x: size / 2, y: size / 2)
+            let radius: CGFloat = 36
+            let path = UIBezierPath()
+            path.move(to: center)
+            path.addArc(withCenter: center, radius: radius,
+                        startAngle: -.pi / 2 - .pi / 6, endAngle: -.pi / 2 + .pi / 6,
+                        clockwise: true)
+            path.close()
+            cg.addPath(path.cgPath)
+            cg.clip()
+            let colors = [UIColor.systemBlue.withAlphaComponent(0.40).cgColor,
+                          UIColor.systemBlue.withAlphaComponent(0.0).cgColor] as CFArray
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                     colors: colors, locations: [0, 1]) {
+                cg.drawRadialGradient(grad, startCenter: center, startRadius: 4,
+                                      endCenter: center, endRadius: radius, options: [])
+            }
         }
     }
 }
