@@ -4,11 +4,14 @@ import UIKit
 import CoreLocation
 
 /// 位置页 v127（Lu 04:14 定版）：地图（车辆标注 + 按钮触发的我的位置蓝点/实时跟随）
-/// + 底部六模块（2 列 × 3 行：停放地址 / 距离您 / 经纬度 / 车辆状态 / 导航到车 / 鸣笛闪灯）。
+/// + 底部六模块（2 列 × 3 行：停放地址 / 直连距离 / 经纬度 / 车辆状态 / 导航到车 / 鸣笛闪灯）。
 /// 我的位置默认不取：点地图右下角定位按钮才申请权限、亮蓝点并跟随（Lu 04:15 修正）。
 /// v128（Lu 04:24）：路线规划完成时地图自动框住整条路线（包围盒 + 四周 60pt 留白，
 /// 近放大远缩小）；重新框图克制——包围盒明显变化或我的位置接近视野边缘才重框；
 /// 路线清除/关定位后恢复 v127 取景（车居中 + followToken 跟随逻辑不变）。
+/// v130（Lu 04:47）：「距离您」改名「直连距离」——主值恒为直线距离（路线算出后也不再
+/// 切换成路线距离）；副文案只留路线预计时间并标注方式（步行约/驾车约 X 分钟），
+/// 无路线/兜底时副文案为空。
 /// 距离同帧口径：车辆坐标是接口原值（GCJ 口径、原值直绘 MapKit），我的位置取
 /// MKMapView.userLocation.coordinate —— MapKit 显示帧坐标（国内已做 GCJ 偏移），
 /// 与车辆标注同帧计算；绝不拿 CLLocationManager 的 WGS-84 原始 GPS 混算。
@@ -82,7 +85,7 @@ struct LocationView: View {
 
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
                 infoModule(label: "停放地址", value: addressText ?? coordText(coord), lineLimit: 2)
-                infoModule(label: "距离您", value: distanceText, sub: distanceSubText)
+                infoModule(label: "直连距离", value: distanceText, sub: distanceSubText)
                 infoModule(label: "经纬度", value: coordText(coord), fontSize: 13, lineLimit: 2)
                 infoModule(label: "车辆状态", value: vehicleStatusText)
                 actionModule(icon: "arrow.triangle.turn.up.right.diamond.fill",
@@ -195,24 +198,27 @@ struct LocationView: View {
     }
 
     /// 距离格式（Lu 定死）：< 1 公里用米、≥ 1 公里用公里（1 位小数）。
-    /// 口径：未激活 / 无定位结果 / 被拒 → 「—」；激活后路线未算出前先显直线距离；
-    /// 路线算出后显路线距离（副文案带预计时间）；路线失败兜底 = 直线距离（副文案标注）。
+    /// 口径（v130，Lu 04:47）：主值恒为直线距离（同帧：显示帧 userLocation 对车辆原值
+    /// 坐标），随我移动实时更新，路线算出后也不切换成路线距离；
+    /// 未激活 / 无定位结果 / 被拒 → 「—」。
     private var distanceText: String {
         guard follow.isActive, let me = follow.userCoordinate, let car = store.coordinate else { return "—" }
-        if let rd = router.distanceMeters { return formatDistance(rd) }
         let d = CLLocation(latitude: me.latitude, longitude: me.longitude)
             .distance(from: CLLocation(latitude: car.latitude, longitude: car.longitude))
         return formatDistance(d)
     }
 
+    /// 副文案（v130）：只留当前路线的预计时间并标注方式（步行约/驾车约）；
+    /// 无路线、路线未算出或失败兜底时为空。
     private var distanceSubText: String? {
         guard follow.isActive, follow.userCoordinate != nil else { return nil }
-        if router.isFallback, router.distanceMeters != nil { return "直线距离" }
-        guard let eta = router.etaSeconds, eta > 0 else { return nil }
+        guard !router.isFallback, let walking = router.isWalkingRoute,
+              let eta = router.etaSeconds, eta > 0 else { return nil }
+        let mode = walking ? "步行" : "驾车"
         let mins = Int((eta / 60).rounded())
-        if mins < 60 { return "预计 \(max(mins, 1)) 分钟" }
+        if mins < 60 { return "\(mode)约 \(max(mins, 1)) 分钟" }
         let h = mins / 60, m = mins % 60
-        return m == 0 ? "预计 \(h) 小时" : "预计 \(h) 小时 \(m) 分钟"
+        return m == 0 ? "\(mode)约 \(h) 小时" : "\(mode)约 \(h) 小时 \(m) 分钟"
     }
 
     private func formatDistance(_ meters: Double) -> String {
@@ -374,6 +380,8 @@ final class RoutePlanner: ObservableObject {
     /// 路线距离（成功 = 路线实际距离；兜底 = 直线距离；未算出 = nil）
     @Published var distanceMeters: Double?
     @Published var etaSeconds: TimeInterval?
+    /// 当前成功路线的方式（true = 步行、false = 驾车；无成功路线 = nil），供副文案标注
+    @Published var isWalkingRoute: Bool?
     @Published var version = 0
 
     private var lastOrigin: CLLocationCoordinate2D?
@@ -402,7 +410,8 @@ final class RoutePlanner: ObservableObject {
         let req = MKDirections.Request()
         req.source = MKMapItem(placemark: MKPlacemark(coordinate: origin))
         req.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination))
-        req.transportType = straight < 1500 ? .walking : .automobile
+        let walking = straight < 1500
+        req.transportType = walking ? .walking : .automobile
         let dir = MKDirections(request: req)
         current = dir
         dir.calculate { [weak self] resp, _ in
@@ -415,11 +424,13 @@ final class RoutePlanner: ObservableObject {
                 self.isFallback = false
                 self.distanceMeters = route.distance
                 self.etaSeconds = route.expectedTravelTime
+                self.isWalkingRoute = walking
             } else {
                 self.polyline = MKPolyline(coordinates: [origin, destination], count: 2)
                 self.isFallback = true
                 self.distanceMeters = straight
                 self.etaSeconds = nil
+                self.isWalkingRoute = nil
             }
             self.version += 1
         }
