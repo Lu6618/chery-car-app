@@ -6,9 +6,10 @@ import CoreLocation
 /// 位置页 v127（Lu 04:14 定版）：地图（车辆标注 + 按钮触发的我的位置蓝点/实时跟随）
 /// + 底部六模块（2 列 × 3 行：停放地址 / 直连距离 / 经纬度 / 车辆状态 / 导航到车 / 鸣笛闪灯）。
 /// 我的位置默认不显示：点地图右下角定位按钮才亮蓝点并跟随（Lu 04:15 修正）。
-/// v131（Lu 04:50 修正）：权限申请提前到进页面——未决定时进页面就弹系统申请，
-/// 但显示仍归按钮门控：不点按钮就只有车、距离显「—」；点按钮后才出蓝点 + 跟随 +
-/// 路线 + 直连距离（推翻 04:49 一度说的进页面自动显示）。
+/// v131（Lu 04:50）：权限申请提前到进页面——未决定时进页面就弹系统申请。
+/// v132（Lu 04:51，最终口径）：直连距离不归按钮管——授权后定位在页面期间常跑
+/// 专供算距离，距离模块一直实时显示（没权限/被拒才显「—」）；定位按钮只管地图
+/// 展示：不点 → 只有车（无蓝点/无路线/不跟随），点了 → 蓝点 + 路线 + 跟随出现。
 /// v128（Lu 04:24）：路线规划完成时地图自动框住整条路线（包围盒 + 四周 60pt 留白，
 /// 近放大远缩小）；重新框图克制——包围盒明显变化或我的位置接近视野边缘才重框；
 /// 路线清除/关定位后恢复 v127 取景（车居中 + followToken 跟随逻辑不变）。
@@ -70,9 +71,10 @@ struct LocationView: View {
                 LiveCarMap(
                     car: coord,
                     carTitle: store.session?.carName ?? "我的车辆",
-                    showsUser: follow.isActive,
+                    feedUser: follow.isAuthorized,
+                    displayUser: follow.isActive,
                     followToken: followToken,
-                    routePolyline: router.polyline,
+                    routePolyline: follow.isActive ? router.polyline : nil,
                     routeVersion: router.version,
                     routeIsFallback: router.isFallback,
                     onUserLocation: { c in
@@ -205,20 +207,21 @@ struct LocationView: View {
     }
 
     /// 距离格式（Lu 定死）：< 1 公里用米、≥ 1 公里用公里（1 位小数）。
-    /// 口径（v130，Lu 04:47）：主值恒为直线距离（同帧：显示帧 userLocation 对车辆原值
-    /// 坐标），随我移动实时更新，路线算出后也不切换成路线距离；
-    /// 未激活 / 无定位结果 / 被拒 → 「—」。
+    /// 口径（v130 主值 + v132 门控，Lu 04:47/04:51）：主值恒为直线距离（同帧：显示帧
+    /// userLocation 对车辆原值坐标），随我移动实时更新，路线算出后也不切换成路线距离；
+    /// 进页面授权后定位常跑专供算距离，数值一直显示、不依赖定位按钮；
+    /// 没权限 / 被拒 / 尚无坐标 → 「—」。
     private var distanceText: String {
-        guard follow.isActive, let me = follow.userCoordinate, let car = store.coordinate else { return "—" }
+        guard let me = follow.userCoordinate, let car = store.coordinate else { return "—" }
         let d = CLLocation(latitude: me.latitude, longitude: me.longitude)
             .distance(from: CLLocation(latitude: car.latitude, longitude: car.longitude))
         return formatDistance(d)
     }
 
     /// 副文案（v130）：只留当前路线的预计时间并标注方式（步行约/驾车约）；
-    /// 无路线、路线未算出或失败兜底时为空。
+    /// 路线归定位按钮门控——无路线、路线未算出或失败兜底时为空。
     private var distanceSubText: String? {
-        guard follow.isActive, follow.userCoordinate != nil else { return nil }
+        guard follow.userCoordinate != nil else { return nil }
         guard !router.isFallback, let walking = router.isWalkingRoute,
               let eta = router.etaSeconds, eta > 0 else { return nil }
         let mode = walking ? "步行" : "驾车"
@@ -330,13 +333,20 @@ private struct NavOption: Identifiable {
     }
 }
 
-// MARK: - 我的位置（进页面申请权限、按钮门控显示：激活状态 + 显示帧坐标）
+// MARK: - 我的位置（进页面申请权限；距离 feed 常开、地图展示归按钮门控）
 
 /// 只负责授权与激活状态；蓝点与坐标由 MKMapView 提供（显示帧），本类不取原始 GPS。
+/// v132 拆分：isAuthorized 管距离 feed（授权后坐标常供算距离），isActive 管地图展示
+/// （蓝点/路线/跟随，归定位按钮），两者互不绑死。
 final class UserFollowController: NSObject, ObservableObject, CLLocationManagerDelegate {
     @Published var isActive = false
     @Published var userCoordinate: CLLocationCoordinate2D?
     @Published var authorization: CLAuthorizationStatus
+
+    /// 是否已授权——距离 feed 的开关：授权后页面期间定位常跑供算距离，与按钮无关。
+    var isAuthorized: Bool {
+        authorization == .authorizedWhenInUse || authorization == .authorizedAlways
+    }
 
     private let manager = CLLocationManager()
     private var wantsActivation = false
@@ -460,7 +470,10 @@ final class RoutePlanner: ObservableObject {
 private struct LiveCarMap: UIViewRepresentable {
     let car: CLLocationCoordinate2D
     let carTitle: String
-    let showsUser: Bool
+    /// v132：坐标 feed 开关（已授权即开，showsUserLocation 常开供算直连距离）
+    let feedUser: Bool
+    /// v132：地图展示开关（定位按钮：蓝点显隐 + 路线 + 跟随）
+    let displayUser: Bool
     let followToken: Int
     let routePolyline: MKPolyline?
     let routeVersion: Int
@@ -507,17 +520,21 @@ private struct LiveCarMap: UIViewRepresentable {
             }
             if ann.title != carTitle { ann.title = carTitle }
         }
-        if mv.showsUserLocation != showsUser {
-            mv.showsUserLocation = showsUser
-            // v128：关掉定位 → 清框图记忆，取景恢复 v127 口径
-            if !showsUser { coord.framedBoundingRect = nil }
+        if mv.showsUserLocation != feedUser {
+            mv.showsUserLocation = feedUser
+        }
+        // v132：蓝点显隐只归按钮（displayUser）管——feed 开着时坐标照常回传算距离，
+        // 蓝点视图强制隐藏/显示（didUpdate 里也会持续执行，防止视图晚创建时漏网）
+        coord.userDotHidden = !displayUser
+        if let uv = mv.view(for: mv.userLocation) {
+            uv.isHidden = !displayUser
         }
         // followToken 每 +1 才重新进入跟随（用户手动拖图后不被反复拉回）
         if followToken != coord.lastFollowToken {
             coord.lastFollowToken = followToken
             // v128：重新跟随 → 清框图记忆，下一次路线结果按首次规划重新框图
             coord.framedBoundingRect = nil
-            if showsUser {
+            if displayUser {
                 mv.setUserTrackingMode(.follow, animated: true)
             }
         }
@@ -533,7 +550,7 @@ private struct LiveCarMap: UIViewRepresentable {
                 coord.routeIsFallback = routeIsFallback
                 mv.addOverlay(line)
                 // v128：新路线结果到达才框图（规划中不动镜头，不提前乱跳）
-                coord.frameRouteIfNeeded(mv, line: line, showsUser: showsUser)
+                coord.frameRouteIfNeeded(mv, line: line, showsUser: displayUser)
             } else {
                 // v128：路线清除 → 清框图记忆，取景恢复 v127 口径
                 coord.framedBoundingRect = nil
@@ -549,6 +566,8 @@ private struct LiveCarMap: UIViewRepresentable {
         var routeIsFallback = false
         /// v128：上一次框图所用的路线包围盒（已做最小尺寸扩张），供重框判据比对；nil = 尚未框过图
         var framedBoundingRect: MKMapRect?
+        /// v132：蓝点是否隐藏（按钮未点时坐标 feed 照常跑算距离，但蓝点不显示）
+        var userDotHidden = true
         var onUserLocation: (CLLocationCoordinate2D) -> Void
 
         init(onUserLocation: @escaping (CLLocationCoordinate2D) -> Void) {
@@ -558,6 +577,7 @@ private struct LiveCarMap: UIViewRepresentable {
         func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
             let c = userLocation.coordinate
             guard CLLocationCoordinate2DIsValid(c), !(c.latitude == 0 && c.longitude == 0) else { return }
+            mapView.view(for: userLocation)?.isHidden = userDotHidden
             onUserLocation(c)
         }
 
