@@ -481,6 +481,9 @@ struct BleProbeView: View {
     @State private var dk01Result: String = ""
     @State private var dk01Sending: Bool = false
     @State private var dk01Copied: Bool = false
+    @State private var dk01fResult: String = ""
+    @State private var dk01fSending: Bool = false
+    @State private var dk01fCopied: Bool = false
 
     private var sortedDevices: [BleProbe.Found] {
         probe.devices.sorted {
@@ -974,6 +977,69 @@ struct BleProbeView: View {
                                 HStack {
                                     Spacer()
                                     Text(dk01Copied ? "已复制" : "复制结果")
+                                        .font(.system(size: 15, weight: .semibold))
+                                    Spacer()
+                                }
+                                .foregroundStyle(Color.softWhite)
+                                .padding(.vertical, 13)
+                                .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("op 01 启用钥匙记录（新设备身份）")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.dimText)
+                        .tracking(1.2)
+                        .padding(.leading, 4)
+                    Text("同一 op 01，但 deviceId 与 teeUUID（TA 密钥）全部换成新生成的，其余参数与上一段逐字相同——测服务端对「车辆已绑定」的判定是否按设备身份走。请求已预置，签名日期 2026-11-29，当天有效。点发送，把结果复制发我。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.horizontal, 4)
+                    Button {
+                        dk01fSending = true
+                        dk01fCopied = false
+                        Task {
+                            let r = await DkTest01f.send()
+                            dk01fResult = r
+                            dk01fSending = false
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text(dk01fSending ? "发送中…" : "发送启用（新设备）")
+                                .font(.system(size: 15, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundStyle(Color.softWhite)
+                        .padding(.vertical, 13)
+                        .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(dk01fSending)
+                    .opacity(dk01fSending ? 0.45 : 1)
+                    if !dk01fResult.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(dk01fResult)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Color.titanium)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
+                                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+                            Button {
+                                UIPasteboard.general.string = dk01fResult
+                                dk01fCopied = true
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    Text(dk01fCopied ? "已复制" : "复制结果")
                                         .font(.system(size: 15, weight: .semibold))
                                     Spacer()
                                 }
