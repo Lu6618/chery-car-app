@@ -27,7 +27,11 @@ enum WidgetBridge {
                           "backLeftWindowState", "backRightWindowState"]
         let windowsClosed = windowKeys.allSatisfy { app.condStr($0) == "2" }
         let snap: [String: Any] = [
-            "carName": app.session?.carName ?? "",
+            // v118：快照车名走统一展示名出口（自定义车名优先，与首页/
+            // 详情页同口径）；@AppStorage 与 UserDefaults.standard 同步
+            "carName": CarNameDisplay.resolve(
+                custom: UserDefaults.standard.string(forKey: "app.customCarName") ?? "",
+                real: app.session?.carName),
             "plate": app.session?.plate ?? "",
             "oilSurplus": s("oilSurplus"),
             "averageFuel": s("averageFuel"),

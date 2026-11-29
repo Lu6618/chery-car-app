@@ -38,6 +38,20 @@ func fullModelName(_ raw: String) -> String {
     raw == "艾瑞泽8 2.0T" ? "艾瑞泽8高能版2.0T" : raw
 }
 
+/// 展示车名统一出口（v118）：设置里的「自定义车名」（app.customCarName）
+/// 非空 → 全 App 显示自定义名；留空 → 车辆真实车名（接口 carName，
+/// 经 fullModelName 补全）；真实名也缺 → 兜底全称。首页车名模块 /
+/// 详情页页头 / 小组件快照三处都走这里，别各写各的。与「驾驶员名」
+///（app.driverName）是两回事，别混。
+enum CarNameDisplay {
+    static func resolve(custom: String, real: String?) -> String {
+        let trimmed = custom.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trimmed.isEmpty { return trimmed }
+        if let real, !real.isEmpty { return fullModelName(real) }
+        return "艾瑞泽8高能版2.0T"
+    }
+}
+
 enum Space {
     static let xs: CGFloat = 4
     static let s: CGFloat = 8

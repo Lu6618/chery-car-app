@@ -3,11 +3,12 @@ import UIKit
 import UserNotifications
 
 /// v5 主框架：取消底部 tab 条 —— 单页首页 + 子页导航（仿参考视频）。
-/// 子页：车辆详情 / 车辆控制 / 空调 / 位置 / 安全性 / 我的。
+/// 子页：车辆详情 / 空调 / 位置 / 安全性 / 我的（v118 起车辆控制并入
+/// 首页控制层，原 .control 独立页取消）。
 /// PIN sheet 在壳层全局呈现（首页与各子页触发 A 线回退时都能弹出）。
 /// 深链接 cherycar://unlock|lock|status|location|refresh（桌面小组件按钮）在此路由。
 enum ShellPage {
-    case home, detail, control, ac, location, security, profile, settings, ble, trips
+    case home, detail, ac, location, security, profile, settings, ble, trips
 }
 
 struct MainShellView: View {
@@ -31,8 +32,6 @@ struct MainShellView: View {
                     switch page {
                     case .detail:
                         subpage("车辆详情") { DetailView(go: navigate) }
-                    case .control:
-                        subpage("车辆控制") { VehicleControlView(go: navigate) }
                     case .ac:
                         subpage("空调") { ACView() }
                     case .location:
@@ -61,6 +60,19 @@ struct MainShellView: View {
                 .presentationDetents([.height(340)])
                 .presentationDragIndicator(.visible)
                 .presentationBackground(Color.bg1)
+        }
+        // v118 控制确认（设置开关 app.controlConfirm）：AppStore 的
+        // request* 入口拦截后把待执行命令暂存到 pendingConfirm，
+        // 这里全局呈现确认弹窗——确认才原样续跑（PIN 门在确认之后），
+        // 取消什么都不发。标题与小字照 Lu 给的样例格式
+        .alert("确认\(store.pendingConfirm?.name ?? "")",
+               isPresented: Binding(
+                   get: { store.pendingConfirm != nil },
+                   set: { if !$0 { store.cancelConfirm() } })) {
+            Button("取消", role: .cancel) { store.cancelConfirm() }
+            Button("确认") { store.approveConfirm() }
+        } message: {
+            Text("指令将下发到车辆，请确认车辆处于安全状态")
         }
         .onOpenURL { handleDeepLink($0) }
         .onReceive(store.$condition) { _ in

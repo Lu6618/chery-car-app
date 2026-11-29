@@ -6,15 +6,25 @@ import WidgetKit
 ///
 /// 真实 3D 路线：若 bundle 内存在艾瑞泽 8 模型文件（arrizo8.usdz/.obj/.stl/.scn，
 /// 放 CheryCar/Models/ 或资源根目录），用 SceneKit 呈现——真实光照/材质、
-/// 缓慢自转（交互暂停、3 秒后恢复）、拖动 360°、捏合缩放、单击切换俯视图
-/// （俯视时四角叠加真实胎压标签）、双指双击进入演示模式（v71 隐藏入口）。
+/// 缓慢自转（交互暂停、3 秒后恢复）、拖动 360°、捏合缩放、双指双击进入
+/// 演示模式（v71 隐藏入口）。
+///
+/// v118（UI 大改）：俯视模式整套取消——单击车模不再切俯视，改回调
+/// HomeView 展开/收起首页控制层；展开进度经 liftProgress 下发，模型
+/// 随之平移上移 + 缩小（相机平移 + scale 插值，见 Coordinator.setLift）。
+/// 胎压不再在本视图叠加标签（改走首页顶部状态条，HomeView 绘制）。
 ///
 /// 现状（本版）：三路公开来源均需账号登录才能下载模型（Sketchfab 401 /
 /// Cults 需登录 / GitHub 无模型文件），模型未取得 → 回退现有羽化银车图占位，
 /// 点图可展开四轮胎压面板（真实数据）。模型文件到位后放入包内即自动启用 3D。
 struct CarShowcase: View {
-    /// 俯视模式变化回调：首页据此在「图标行+信息行」与「车控面板」间原地切换（不跳页）
-    var onTopModeChange: ((Bool) -> Void)? = nil
+    /// 控制层展开进度（v118）：0 = 收起（首页常态）、1 = 展开。
+    /// HomeView 拖动黑条 / 吸附动画写它，本视图逐帧透传给 Coordinator，
+    /// 模型平移缩放与 UI 进度严格同拍
+    var liftProgress: Double = 0
+    /// 单击车模（v118）：俯视取消后，单击 = 请 HomeView 切换控制层
+    /// 展开/收起（空调面板打开时单击先被面板关闭逻辑消费，不到这里）
+    var onModelTap: (() -> Void)? = nil
     /// 首页是否在最前（v50）：被子页盖住时暂停 3D 渲染，常驻不重建但不白烧 GPU
     var isActive: Bool = true
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
@@ -40,8 +50,8 @@ struct CarShowcase: View {
     var demoLights: Bool? = nil
     /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式
     var onEnterDemo: (() -> Void)? = nil
-    /// 控制页空调面板开合（v114）：面板打开时场景单击 = 点空白收起
-    /// 面板（HomeView 注入 onBlankTap），不再切换俯视；关闭时照旧
+    /// 空调面板开合（v114 面板落位 / v118 迁入首页控制层）：面板打开时
+    /// 场景单击 = 点空白收起面板（HomeView 注入 onBlankTap），不切换控制层
     var acPanelOpen: Bool = false
     var onBlankTap: (() -> Void)? = nil
 
@@ -57,13 +67,7 @@ struct CarShowcase: View {
     }
 
     @EnvironmentObject private var store: AppStore
-    @State private var topView = false
     @State private var showTires = false
-    /// 俯视胎压标签锚点（v89）：Coordinator 按当前系数下的真实轮位投影回传
-    ///（[左前, 右前, 左后, 右后] 屏幕点 + 轮胎屏幕半径），nil = 尚未投影到，
-    /// 回退旧四角版式
-    @State private var wheelAnchors: [CGPoint]?
-    @State private var wheelRadiusPt: CGFloat = 0
 
     /// 模型车牌：用户在「我的」自设优先，留空用账号车牌
     private var effectivePlate: String {
@@ -113,22 +117,11 @@ struct CarShowcase: View {
                              demoState: demoState,
                              demoLights: demoLights,
                              onTwoFingerDoubleTap: onEnterDemo,
+                             liftProgress: liftProgress,
+                             onModelTap: onModelTap,
                              acPanelOpen: acPanelOpen,
                              onBlankTap: onBlankTap,
-                             onWheelAnchors: { pts, r in
-                                 wheelAnchors = pts
-                                 wheelRadiusPt = r
-                             },
-                             modelState: modelState) { top in
-                    topView = top
-                    showTires = top
-                    onTopModeChange?(top)
-                }
-                if topView {
-                    // v114：空调面板改为 HomeView 侧浮层（车模与九宫格
-                    // 之间的空带），不再钻入内饰，胎压标签常显
-                    tireCorners
-                }
+                             modelState: modelState)
             } else {
                 Image("HeroCar")
                     .resizable()
@@ -203,59 +196,6 @@ struct CarShowcase: View {
             .strokeBorder(Color.hairline, lineWidth: 1))
     }
 
-    /// 俯视图四角标签（车头朝上：左前 / 右前 / 左后 / 右后）。
-    /// v89 改按轮位定位：Coordinator 按当前有效系数（俯视 0.7）下的模型
-    /// 实际轮位投影出四轮屏幕点，标签贴各自轮胎外上方/外下方——前后轴距、
-    /// 左右轮距随 scale 同步缩放，标签自动跟随；同轴两轮投影 y 相同，
-    /// 前对 / 后对天然同一高度基准。投影未到时回退旧四角版式。
-    @ViewBuilder
-    private var tireCorners: some View {
-        if let a = wheelAnchors, a.count == 4, wheelRadiusPt > 0 {
-            GeometryReader { geo in
-                let w = geo.size.width, h = geo.size.height
-                let r = wheelRadiusPt
-                // 标签中心：轮心向外（左右）r + 40、向车头/车尾方向 r + 30，
-                // 再钳进板块内（顶部留出顶栏带，底部避开车控面板区）
-                let cx: (CGFloat, CGFloat) -> CGFloat = { x, d in
-                    min(max(x + d, 48), max(48, w - 48))
-                }
-                let cy: (CGFloat, CGFloat) -> CGFloat = { y, d in
-                    min(max(y + d, 104), max(104, h - 40))
-                }
-                ZStack {
-                    tireLabel("左前", lf, alignment: .leading)
-                        .position(x: cx(a[0].x, -(r + 40)), y: cy(a[0].y, -(r + 30)))
-                    tireLabel("右前", rf, alignment: .trailing)
-                        .position(x: cx(a[1].x, r + 40), y: cy(a[1].y, -(r + 30)))
-                    tireLabel("左后", lr, alignment: .leading)
-                        .position(x: cx(a[2].x, -(r + 40)), y: cy(a[2].y, r + 30))
-                    tireLabel("右后", rr, alignment: .trailing)
-                        .position(x: cx(a[3].x, r + 40), y: cy(a[3].y, r + 30))
-                }
-            }
-            .transition(.opacity)
-        } else {
-            VStack {
-                HStack {
-                    tireLabel("左前", lf, alignment: .leading)
-                    Spacer()
-                    tireLabel("右前", rf, alignment: .trailing)
-                }
-                Spacer()
-                HStack {
-                    tireLabel("左后", lr, alignment: .leading)
-                    Spacer()
-                    tireLabel("右后", rr, alignment: .trailing)
-                }
-            }
-            // 全屏板块下：上排标签贴近车头，下排标签贴近车尾（避开底部车控面板），环绕俯视车身
-            .padding(.horizontal, 14)
-            .padding(.top, 128)
-            .padding(.bottom, 420)
-            .transition(.opacity)
-        }
-    }
-
     /// 占位图模式的胎压面板（2×2）
     private var tireGrid: some View {
         HStack(spacing: 8) {
@@ -321,18 +261,18 @@ private struct SceneCarView: UIViewRepresentable {
     var demoLights: Bool? = nil
     /// 双指双击车模 → 进入演示模式（Coordinator 手势回调）
     var onTwoFingerDoubleTap: (() -> Void)? = nil
-    /// 控制页空调面板开合（v114）：true 时场景单击 = 点空白收面板
-    /// （走 onBlankTap），不切俯视；false 时单击照旧切俯视
+    /// 控制层展开进度（v118）：透传 Coordinator.setLift，驱动模型平移缩放
+    var liftProgress: Double = 0
+    /// 单击车模（v118）：请 HomeView 切换控制层展开/收起
+    var onModelTap: (() -> Void)? = nil
+    /// 空调面板开合（v114 / v118 迁入首页控制层）：true 时场景单击 =
+    /// 点空白收面板（走 onBlankTap），不切换控制层
     var acPanelOpen: Bool = false
     var onBlankTap: (() -> Void)? = nil
-    /// 俯视胎压标签锚点（v89）：Coordinator 每帧按当前有效 scale 下的真实
-    /// 轮位投影出 [左前, 右前, 左后, 右后] 屏幕点 + 轮胎屏幕半径，标签据此贴轮
-    var onWheelAnchors: (([CGPoint], CGFloat) -> Void)? = nil
     let modelState: CarModelState
-    let onTopViewChange: (Bool) -> Void
 
     func makeCoordinator() -> Coordinator {
-        Coordinator(onTopViewChange: onTopViewChange)
+        Coordinator()
     }
 
     func makeUIView(context: Context) -> SCNView {
@@ -351,7 +291,7 @@ private struct SceneCarView: UIViewRepresentable {
         view.scene = scene
         context.coordinator.attach(view: view)
         context.coordinator.onDemoRequest = onTwoFingerDoubleTap
-        context.coordinator.onWheelAnchors = onWheelAnchors
+        context.coordinator.onModelTap = onModelTap
 
         // 环境反射（PBR 金属漆面需要）：代码生成的暗色渐变环境图
         scene.lightingEnvironment.contents = Self.environmentImage()
@@ -435,31 +375,31 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
-        context.coordinator.onWheelAnchors = onWheelAnchors
+        context.coordinator.onModelTap = onModelTap
         // 首页被子页盖住时暂停渲染（v50）：首页常驻省掉重建开销，但不白烧 GPU；
         // 旋转等场景动画随 isPlaying 一起冻结，回到首页从原位继续
         uiView.isPlaying = isActive
         uiView.rendersContinuously = isActive
-        // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）；
-        // 俯视中保持压低的环境反射（车顶强反光抑制，见 Coordinator.setTop）
+        // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）
         context.coordinator.baseEnvIntensity = Self.envIntensity(bg)
         // 场景背景与反射地面归 Coordinator.applyBackground 统一管理
         // （内部按 bg 去重）——纯色背景 + 纯色地面（v81 口径）
         context.coordinator.applyBackground(bg: bg, view: uiView)
         // 视角按板块宽高比校正：3/4 视图锁定水平视角 55°（全屏竖板块下车不被左右裁切、
-        // 默认大小由相机距离决定），俯视保持 60°（大小与之前带状布局一致）
+        // 默认大小由相机距离决定）。v118：俯视取消，只剩这一套口径
         if let cam = context.coordinator.cameraNode?.camera,
            uiView.bounds.width > 0, uiView.bounds.height > 0 {
             let aspect = Float(uiView.bounds.width / uiView.bounds.height)
-            cam.fieldOfView = context.coordinator.isTopView ? 60
-                : CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
+            cam.fieldOfView = CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
         }
-        uiView.scene?.lightingEnvironment.intensity =
-            Self.envIntensity(bg) * (context.coordinator.isTopView ? 0.35 : 1.0)
+        uiView.scene?.lightingEnvironment.intensity = Self.envIntensity(bg)
         // 空调面板开合对账（v114）：场景单击的落法由 Coordinator
-        // .handleTap 按此分流（开 = 收面板、关 = 切俯视）
+        // .handleTap 按此分流（开 = 收面板、关 = 切换控制层）
         context.coordinator.acPanelOpen = acPanelOpen
         context.coordinator.onBlankTap = onBlankTap
+        // 控制层展开进度（v118）：模型平移缩放与 UI 同拍（Coordinator
+        // 内部按值去重，无变化 no-op，不打扰拖动旋转/捏合的手势相机）
+        context.coordinator.setLift(Float(liftProgress))
         // 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）任一变化：
         // 整组重建材质（v72：新建材质对象整体替换，不原地改已渲染材质）
         if context.coordinator.appliedAppearance != appearance
@@ -751,15 +691,13 @@ private struct SceneCarView: UIViewRepresentable {
                     edge: UIColor(white: 0, alpha: 0))
     }
 
-    // MARK: Coordinator（横向自转 + 手动横向拖动 + 单击俯视）
+    // MARK: Coordinator（横向自转 + 手动横向拖动 + 单击切换控制层）
 
-    final class Coordinator: NSObject, UIGestureRecognizerDelegate, SCNSceneRendererDelegate {
-        let onTopViewChange: (Bool) -> Void
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        /// 单击车模（v118）→ 请 HomeView 切换控制层展开/收起（updateUIView 注入）
+        var onModelTap: (() -> Void)?
         /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式（makeUIView 注入）
         var onDemoRequest: (() -> Void)?
-        /// 俯视胎压标签锚点（v89）：每帧按真实轮位投影，变化超 0.5pt 才回调
-        var onWheelAnchors: (([CGPoint], CGFloat) -> Void)?
-        private var lastAnchorKey: [CGFloat] = []
         /// 四轮中心（模型局部坐标 = USD 原始世界坐标，usd-core 实测 hub_tire
         /// 合并网格按 x 符号拆半求得；左 = +X——lf_door 在 +X 侧实测；
         /// 顺序 [左前, 右前, 左后, 右后]，前轴 z +1.45 / 后轴 z −1.31）
@@ -769,48 +707,61 @@ private struct SceneCarView: UIViewRepresentable {
         /// 轮胎半径（模型局部坐标，同次实测：直径 ≈ 0.686）
         private static let wheelRadius: Float = 0.343
 
-        /// 俯视时把四轮中心经 pivot 的 presentation 变换（含量级动画中的
-        /// 实时 scale / yaw）投影到屏幕——标签永远贴着当前系数下的实际轮位，
-        /// 系数从 0.8 改 0.7（v89）也自动跟随，不再按旧足迹写死位置
-        func renderer(_ renderer: SCNSceneRenderer, didRenderScene scene: SCNScene,
-                      atTime time: TimeInterval) {
-            guard isTop,
-                  let view = renderer as? SCNView, let pivot = carPivot else { return }
-            let pres = pivot.presentation
-            var pts: [CGPoint] = []
-            for c in Self.wheelCenters {
-                let p = view.projectPoint(pres.convertPosition(c, to: nil))
-                pts.append(CGPoint(x: CGFloat(p.x), y: CGFloat(p.y)))
-            }
-            let c0 = Self.wheelCenters[0]
-            let pa = view.projectPoint(pres.convertPosition(c0, to: nil))
-            let pb = view.projectPoint(pres.convertPosition(
-                SCNVector3(c0.x + Self.wheelRadius, c0.y, c0.z), to: nil))
-            let r = CGFloat(hypot(pb.x - pa.x, pb.y - pa.y))
-            let key = pts.flatMap { [$0.x, $0.y] } + [r]
-            if key.count == lastAnchorKey.count,
-               zip(key, lastAnchorKey).allSatisfy({ abs($0 - $1) < 0.5 }) { return }
-            lastAnchorKey = key
-            DispatchQueue.main.async { [weak self] in self?.onWheelAnchors?(pts, r) }
-        }
-        private var isTop = false
-        /// 当前视角的默认相机位（捏合缩放以此为基准，松手弹回这里）
+        /// 首页静止构图的基准相机位（3/4 视角；控制层展开时在此基础上
+        /// 整体下移取景，见 setLift——pos/target 同步平移、偏移向量不变，
+        /// 俯仰/捏合的既有数学全部不受影响）
+        private static let homeRestPos = SCNVector3(4.29, 2.70, 4.29)
+        private static let homeRestTarget = SCNVector3(0, -0.8, 0)
+        /// 当前视角的默认相机位（捏合缩放以此为基准，松手弹回这里；
+        /// 随控制层展开进度由 setLift 维护为平移后的值）
         private var restPos = SCNVector3(4.29, 2.70, 4.29)
         private var restTarget = SCNVector3(0, -0.8, 0)
         private var restUp = SCNVector3(0, 1, 0)
+        /// 控制层展开进度（v118，0 收起 / 1 展开）：模型 scale 乘
+        /// (1 − 0.15p) 缩小、相机取景下移 0.65p 世界单位（车在画面里
+        /// 上移约 8% 屏高）。updateUIView 逐帧下发，拖动跟手、吸附
+        /// 动画同拍；按值去重，无变化不碰相机（不打扰手势中的相机）
+        private var liftP: Float = 0
+
+        /// 展开进度 p 下的静止相机位：基准位整体下移 0.65p（pos 与
+        /// target 同步平移 = 纯取景平移，车仍贴地、不悬空）
+        private func liftedRest(_ p: Float) -> (pos: SCNVector3, target: SCNVector3) {
+            let dy = -0.65 * p
+            return (SCNVector3(Self.homeRestPos.x, Self.homeRestPos.y + dy, Self.homeRestPos.z),
+                    SCNVector3(Self.homeRestTarget.x, Self.homeRestTarget.y + dy, Self.homeRestTarget.z))
+        }
+
+        /// 控制层展开进度下发（updateUIView 调用）：同步插值三件事——
+        /// 相机取景平移（rest 基准 + 立即落位）、模型 scale（applyModelScale
+        /// 读 liftP）。不在手势进行中被调用（手势不触发 updateUIView），
+        /// 故直接落位不与拖动旋转/捏合抢相机
+        func setLift(_ p: Float) {
+            let v = min(max(p, 0), 1)
+            guard v != liftP else { return }
+            liftP = v
+            let rest = liftedRest(v)
+            restPos = rest.pos
+            restTarget = rest.target
+            if let cam = cameraNode {
+                Self.setCamera(cam, position: rest.pos, target: rest.target, up: restUp)
+            }
+            applyModelScale()
+        }
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
         weak var scnView: SCNView?
 
-        // MARK: 控制页空调面板（v114：控制页钻入内饰整套已拆除）
+        // MARK: 空调面板（v114 面板落位 / v118 迁入首页控制层）
         //
         // v111–v113 的控制页钻入（flyInteriorCamera 单段弧线 + 内饰
         // 玻璃/打光切换 + 本场景 InteriorCoordinator 气流/环视）经 Lu
         // 22:00 改定全部拆除：点「空调」改为面板直接出现在车模与
         // 九宫格之间的空带里（HomeView 布局），相机完全不动。空调页
         // （ACView / InteriorSceneView）的内饰视角是另一套，不受影响。
-        // 本场景只保留单击落法对账：面板打开时场景单击 = 点空白收面板
-        // （面板与九宫格是 SwiftUI 浮层、点不到场景；胎压标签同理）。
+        // v118 控制层合并后，面板随九宫格一起住进首页控制层（槽位在
+        // 九宫格上方），落法不变。本场景只保留单击落法对账：面板打开
+        // 时场景单击 = 点空白收面板（面板与九宫格是 SwiftUI 浮层、
+        // 点不到场景）。
 
         /// 空调面板是否打开（updateUIView 注入，handleTap 据此分流）
         var acPanelOpen = false
@@ -821,9 +772,8 @@ private struct SceneCarView: UIViewRepresentable {
         var paintMaterials: [SCNMaterial] = []
         var plateMaterials: [SCNMaterial] = []
         var currentPlate: String = ""
-        /// 当前背景色对应的环境光基准强度（俯视时在此基础上压低，减弱车顶反光）
+        /// 当前背景色对应的环境光基准强度（updateUIView 据此设环境反射强度）
         var baseEnvIntensity: CGFloat = 0.38
-        var isTopView: Bool { isTop }
         private var yaw: Float = 0
         private var lastPanEnd: Date = .distantPast
         /// 开场驶入（Lu v40）：启动动画结束后车从右侧驶入，停稳才开始自转；只播一次
@@ -833,13 +783,6 @@ private struct SceneCarView: UIViewRepresentable {
         private var homePosition = SCNVector3(0, 0, 0)
         private var lastRenderPaint: UIColor?
         private var lastRenderPlate: String?
-
-        /// 俯视时车头朝上的目标 yaw（模型原始朝向车头 +Z，俯视相机屏幕上 = -Z，故转 π）
-        static let topViewYawBase: Float = .pi
-
-        init(onTopViewChange: @escaping (Bool) -> Void) {
-            self.onTopViewChange = onTopViewChange
-        }
 
         /// 手动设定相机位置与朝向：由 position/target/up 唯一确定旋转矩阵。
         /// 不用 look(at:)——它对相机节点的 localFront 约定在 v9 把相机转得背对场景（看不到车），
@@ -869,7 +812,6 @@ private struct SceneCarView: UIViewRepresentable {
 
         func attach(view: SCNView) {
             scnView = view
-            view.delegate = self   // v89：俯视胎压标签的轮位投影走渲染回调
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
             pan.delegate = self
             view.addGestureRecognizer(pan)
@@ -880,7 +822,7 @@ private struct SceneCarView: UIViewRepresentable {
             view.addGestureRecognizer(pinch)
             // 演示模式隐藏入口（v71）：双指双击车模。cancelsTouchesInView = false +
             // delegate 允许同时识别——识别成败都不吞捏合/拖动；单击识别器只认单指，
-            // 双指落点天然不触发它，单击切俯视的现有行为不动。
+            // 双指落点天然不触发它，单击切换控制层的现有行为不动。
             let demoTap = UITapGestureRecognizer(target: self,
                                                  action: #selector(handleTwoFingerDoubleTap(_:)))
             demoTap.numberOfTouchesRequired = 2
@@ -890,9 +832,9 @@ private struct SceneCarView: UIViewRepresentable {
             view.addGestureRecognizer(demoTap)
         }
 
-        /// 双指双击 → 进入演示模式（仅正视；俯视是车控面板的地盘，不进）
+        /// 双指双击 → 进入演示模式（v118：俯视取消后无地盘之争，恒可进）
         @objc private func handleTwoFingerDoubleTap(_ g: UITapGestureRecognizer) {
-            guard g.state == .recognized, !isTop else { return }
+            guard g.state == .recognized else { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
             onDemoRequest?()
         }
@@ -908,7 +850,7 @@ private struct SceneCarView: UIViewRepresentable {
                 // 侧面只有半宽 0.92，再留 1.0 余量。之前固定 3.0 只够侧面，正对时
                 // 车头离相机只剩 0.8，近平面一切就穿模（Lu v27 实测）。
                 var minDist: Float = 3.0
-                if !isTopView, let pivot = carPivot {
+                if let pivot = carPivot {
                     let rel = pivot.presentation.eulerAngles.y - atan2(dx, dz)
                     minDist = 2.2 * abs(cos(rel)) + 0.92 * abs(sin(rel)) + 1.0
                 }
@@ -940,12 +882,12 @@ private struct SceneCarView: UIViewRepresentable {
         }
 
         /// 模型大小：normalize 归一化系数（baseScale）× 有效系数。用户系数
-        /// （userScale，设置页 app.modelScale，0.85–1.25）只作用于首页；
-        /// 俯视（车控页）时有效系数恒为 0.7（v89，Lu 定：v88 的 0.8 再
-        /// 降一档；v69 时曾定 1.0）。两边互不影响。
-        /// 有效 scale 统一在 applyModelScale() 里按 isTop 计算，setCarPivot /
-        /// setModelScale / setTop 三处都走它。只改 pivot.scale，与驶入动画动的
-        /// position/eulerAngles、俯视与自转的旋转都互不冲突。
+        /// （userScale，设置页 app.modelScale，0.85–1.25）作用于首页；
+        /// v118 起再乘控制层展开系数 (1 − 0.15 × liftP)：展开时模型缩到
+        /// 约 ×0.85（Lu 定）。v118 前的俯视恒 0.7 已随俯视取消作废。
+        /// 有效 scale 统一在 applyModelScale() 里计算，setCarPivot /
+        /// setModelScale / setLift 三处都走它。只改 pivot.scale，与驶入
+        /// 动画动的 position/eulerAngles、自转的旋转都互不冲突。
         private var baseScale: Float = 1
         private var userScale: Float = 1
 
@@ -958,15 +900,12 @@ private struct SceneCarView: UIViewRepresentable {
 
         private func applyModelScale() {
             guard let pivot = carPivot else { return }
-            // v112：内饰模式不再改 scale——钻入全程保持俯视 0.7，机位
-            // 经 pivot 变换同比例换算、构图不变（v111 途中 0.7→1.0 的
-            // 同步缩放让过渡运动读不懂，已取消）
             // v115 姿态（Lu 22:35：低趴一点、整体拉长一点点）：在均匀系数
             // 之上叠非均匀分量——高（Y）×0.93、长（Z）×1.04、宽（X）不动。
-            // rig 全挂同一 pivot 继承此缩放；胎压投影走 pivot.presentation
-            // 全变换（含非均匀 scale）自洽。ACView 的 InteriorSceneView 是
-            // 独立场景、不经此函数，内饰实测机位不受影响。
-            let v = baseScale * (isTop ? 0.7 : userScale)
+            // rig 全挂同一 pivot 继承此缩放，自洽。ACView 的
+            // InteriorSceneView 是独立场景、不经此函数，内饰实测机位
+            // 不受影响。
+            let v = baseScale * userScale * (1 - 0.15 * liftP)
             pivot.scale = SCNVector3(v, v * 0.93, v * 1.04)
         }
 
@@ -1089,7 +1028,7 @@ private struct SceneCarView: UIViewRepresentable {
                 pivot.addChildNode(child)
             }
             SceneCarView.normalize(pivot)
-            let c = Coordinator(onTopViewChange: { _ in })
+            let c = Coordinator()
             c.capturePristine(pivot)
             c.appliedAppearance = appearance
             c.rebuildAppearance(pivot, paint: paint, appearance: appearance)
@@ -1284,7 +1223,7 @@ private struct SceneCarView: UIViewRepresentable {
                 }
                 pivot.position = SCNVector3(0, 0, 0)
                 pivot.eulerAngles = SCNVector3(0, 0, 0)
-                if !isTop { startAutoRotate(pivot) }
+                startAutoRotate(pivot)
                 return
             }
             SplashState.introPlayedThisLaunch = true
@@ -1318,12 +1257,11 @@ private struct SceneCarView: UIViewRepresentable {
                 guard let self else { return }
                 // 收尾把轮角钉在终值（最后一帧 customAction 未及跑时兜底）
                 for w in self.wheelPivots { w.eulerAngles.x = totalAngle }
-                guard !self.isTop else { return }
                 self.startAutoRotate(pivot)
             }
         }
 
-        /// 驶入途中被用户操作（拖动 / 切俯视）：取消驶入，车直接归位
+        /// 驶入途中被用户操作（拖动）：取消驶入，车直接归位
         func cancelIntro(_ pivot: SCNNode) {
             introPlayed = true
             SplashState.introPlayedThisLaunch = true   // 中途取消也算播过，之后不再重播
@@ -1405,7 +1343,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 取消 v32 的无限制 orbit）。俯仰方位固定在 3/4 平面内，up 恒为世界向上。
         /// 拖动时暂停自转；松手时相机平滑恢复到固定 3/4 视角并立即恢复自转（Lu v32 要求）。
         @objc private func handlePan(_ g: UIPanGestureRecognizer) {
-            guard !isTop, let pivot = carPivot, let view = g.view else { return }
+            guard let pivot = carPivot, let view = g.view else { return }
             switch g.state {
             case .began:
                 pivot.removeAction(forKey: "spin")
@@ -1414,10 +1352,13 @@ private struct SceneCarView: UIViewRepresentable {
             case .ended, .cancelled, .failed:
                 lastPanEnd = Date()
                 startAutoRotate(pivot)
-                // 松手恢复固定角度：飞回标准 3/4 视角（rest 基准同步复位，捏合以此为基准）
+                // 松手恢复固定角度：飞回当前展开进度下的标准 3/4 视角
+                //（rest 基准同步复位，捏合以此为基准；v118：基准位经
+                // liftedRest 按 liftP 平移，展开态松手不把车拽回收起构图）
                 if let cam = cameraNode {
-                    restPos = SCNVector3(4.29, 2.70, 4.29)
-                    restTarget = SCNVector3(0, -0.8, 0)
+                    let rest = liftedRest(liftP)
+                    restPos = rest.pos
+                    restTarget = rest.target
                     restUp = SCNVector3(0, 1, 0)
                     SCNTransaction.begin()
                     SCNTransaction.animationDuration = 0.55
@@ -1473,69 +1414,24 @@ private struct SceneCarView: UIViewRepresentable {
                               v.z * c + kxv.z * s + axis.z * kdv * (1 - c))
         }
 
-        /// 单击车辆：在俯视 / 3/4 视角间原地切换（首页下方内容随之换成车控面板 / 常规内容）。
+        /// 单击车辆（v118）：切换首页控制层展开/收起（俯视已取消）。
         /// 刚拖动结束的那一下不触发（防误触）。
         @objc private func handleTap(_ g: UITapGestureRecognizer) {
             if Date().timeIntervalSince(lastPanEnd) < 0.25 { return }
-            // v114：空调面板打开时，单击场景 = 点空白收起面板（第三种
-            // 关闭方式，与卡上 ✕ / 再点空调瓷砖并列），不切俯视。面板
-            // 与九宫格是 SwiftUI 浮层、点不到场景层；胎压标签同理
+            // 空调面板打开时，单击场景 = 点空白收起面板（与再点空调
+            // 瓷砖并列的关闭方式），不切换控制层。面板与九宫格是
+            // SwiftUI 浮层、点不到场景层
             if acPanelOpen {
                 UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 onBlankTap?()
                 return
             }
-            // 顶部顶栏带是浮层 UI（车名 / 设置按钮）：点在那一带落空时不触发视角切换，
-            // 治「点击车辆名称有时会点进俯视图」（Lu v44）
-            if !isTop, let v = scnView, g.location(in: v).y < 120 { return }
+            // 顶部顶栏带是浮层 UI（车名 / 设置按钮）：收起态点在那一带
+            // 落空时不触发切换，治「点击车辆名称有时会误触」（Lu v44）；
+            // 展开态车模上移、构图主体就在上方，不再设此豁免带
+            if liftP < 0.5, let v = scnView, g.location(in: v).y < 120 { return }
             UIImpactFeedbackGenerator(style: .light).impactOccurred()
-            setTop(!isTop)
-        }
-
-        /// 俯视 / 3/4 视角切换（0.5 秒过渡，v44 提速）：进俯视先同步真实 yaw 再就近对齐车头朝上，
-        /// 相机飞到正上方；回 3/4 视角后恢复慢速自转。
-        func setTop(_ top: Bool) {
-            guard let cam = cameraNode, let pivot = carPivot else { return }
-            isTop = top
-            pivot.removeAction(forKey: "spin")
-            cancelIntro(pivot)
-            yaw = pivot.eulerAngles.y
-            SCNTransaction.begin()
-            // 模型大小：进俯视切 0.7、回首页恢复用户系数（v89），
-            // 放在事务里与视角切换一起 0.5 秒过渡、同步插值不跳变
-            applyModelScale()
-            SCNTransaction.animationDuration = 0.5
-            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            // 俯视时压低环境反射：车顶正对环境亮条会拉出强反光，俯视下尤其明显
-            if let scene = scnView?.scene {
-                scene.lightingEnvironment.intensity = baseEnvIntensity * (top ? 0.35 : 1.0)
-            }
-            // 视角同步切换：俯视保持 60°（大小与之前一致），3/4 按板块宽高比锁定水平视角 55°
-            if let bounds = scnView?.bounds, bounds.width > 0, bounds.height > 0 {
-                let aspect = Float(bounds.width / bounds.height)
-                cam.camera?.fieldOfView = top ? 60
-                    : CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
-            }
-            if top {
-                let twoPi: Float = .pi * 2
-                let target = Self.topViewYawBase + twoPi * ((yaw - Self.topViewYawBase) / twoPi).rounded()
-                yaw = target
-                pivot.eulerAngles = SCNVector3(0, target, 0)
-                restPos = SCNVector3(0, 7.9, 1.72)
-                restTarget = SCNVector3(0, 0.3, 1.7)
-                restUp = SCNVector3(0, 0, -1)
-                Self.setCamera(cam, position: restPos,
-                               target: restTarget, up: restUp)
-            } else {
-                restPos = SCNVector3(4.29, 2.70, 4.29)
-                restTarget = SCNVector3(0, -0.8, 0)
-                restUp = SCNVector3(0, 1, 0)
-                Self.setCamera(cam, position: restPos,
-                               target: restTarget, up: restUp)
-            }
-            SCNTransaction.commit()
-            onTopViewChange(top)
-            if !top { startAutoRotate(pivot) }
+            onModelTap?()
         }
 
         // MARK: 模型状态动画（v66：玻璃加深 / 车灯 / 车门 / 车窗 / 天窗 / 后备箱）

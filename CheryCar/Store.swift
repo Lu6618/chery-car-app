@@ -283,8 +283,48 @@ final class AppStore: ObservableObject {
         return false
     }
 
-    /// 点上锁/解锁：PIN 有效期内直接执行；预存了 PIN 就静默自动验证；都没有才弹 PIN 输入
+    // MARK: - 控制确认（v118 设置开关 app.controlConfirm，默认关）
+
+    /// 待确认的离散命令：确认前只暂存、不发任何请求；点「确认」后
+    /// 把暂存动作原样执行（PIN 门等全部在确认之后，与开关关闭时一致）
+    struct PendingConfirm: Identifiable {
+        let id = UUID()
+        let name: String            // 动作名，弹窗标题 =「确认{name}」
+        let run: () -> Void         // 确认后原样执行的原流程
+    }
+
+    @Published var pendingConfirm: PendingConfirm?
+
+    /// 统一拦截点：全部离散命令的 request* 公开入口先过此门——
+    /// 开关开 → 暂存 + 弹确认；关 → 直接执行。例外：空调温度步进
+    /// requestAirTemperature 不经此门（连续调节）；快捷指令 / 控制
+    /// 中心 / 小组件走扩展内执行、不经 AppStore，不受此开关影响
+    private func confirmGate(_ name: String, _ run: @escaping () -> Void) {
+        if UserDefaults.standard.bool(forKey: "app.controlConfirm") {
+            pendingConfirm = PendingConfirm(name: name, run: run)
+        } else {
+            run()
+        }
+    }
+
+    /// 确认弹窗点「确认」：取出待执行动作原样执行
+    func approveConfirm() {
+        let pending = pendingConfirm
+        pendingConfirm = nil
+        pending?.run()
+    }
+
+    /// 确认弹窗点「取消」：什么都不发
+    func cancelConfirm() {
+        pendingConfirm = nil
+    }
+
+    /// 点上锁/解锁（控制确认开时先弹确认）：PIN 有效期内直接执行；预存了 PIN 就静默自动验证；都没有才弹 PIN 输入
     func requestDoor(lock: Bool) {
+        confirmGate(lock ? "上锁" : "解锁") { [weak self] in self?.performDoor(lock: lock) }
+    }
+
+    private func performDoor(lock: Bool) {
         guard session != nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
@@ -300,8 +340,12 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 点启动/熄火：与 requestDoor 完全同一套 PIN 门（有效期内直接执行；预存 PIN 静默验证；都没有才弹 PIN 输入）
+    /// 点启动/熄火（控制确认开时先弹确认）：与 requestDoor 完全同一套 PIN 门（有效期内直接执行；预存 PIN 静默验证；都没有才弹 PIN 输入）
     func requestEngine(start: Bool) {
+        confirmGate(start ? "启动" : "熄火") { [weak self] in self?.performEngine(start: start) }
+    }
+
+    private func performEngine(start: Bool) {
         guard session != nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
@@ -317,8 +361,18 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 点车窗（通风 / 关闭 / 全开，开关语义由调用方按当前状态决定 action）：与 requestEngine 同一套 PIN 门
+    /// 点车窗（通风 / 关闭 / 全开，开关语义由调用方按当前状态决定 action；控制确认开时先弹确认）：与 requestEngine 同一套 PIN 门
     func requestWindow(_ action: WindowAction) {
+        let confirmName: String
+        switch action {
+        case .ventilate: confirmName = "车窗通风"
+        case .close: confirmName = "关闭车窗"
+        case .open: confirmName = "开车窗"
+        }
+        confirmGate(confirmName) { [weak self] in self?.performWindow(action) }
+    }
+
+    private func performWindow(_ action: WindowAction) {
         guard session != nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
@@ -334,9 +388,13 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 点寻车（闪灯鸣笛）：与 requestWindow 同一套 PIN 门；执行不轮询 find，
+    /// 点寻车（闪灯鸣笛，控制确认开时先弹确认）：与 requestWindow 同一套 PIN 门；执行不轮询 find，
     /// 命令被接受即反馈成功（官方 App 即发即走，2026-11-29 09:06 抓包实证）
     func requestFindCar() {
+        confirmGate("寻车") { [weak self] in self?.performFindCar() }
+    }
+
+    private func performFindCar() {
         guard session != nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
@@ -352,9 +410,13 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 点后备箱（解锁）：与 requestFindCar 同一套 PIN 门；执行不轮询 find，
+    /// 点后备箱（解锁，控制确认开时先弹确认）：与 requestFindCar 同一套 PIN 门；执行不轮询 find，
     /// 命令被接受即反馈成功（官方 App 不轮询、靠刷车况确认，2026-11-29 抓包实证）
     func requestTrunk() {
+        confirmGate("开后备箱") { [weak self] in self?.performTrunk() }
+    }
+
+    private func performTrunk() {
         guard session != nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
@@ -370,9 +432,14 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 点天窗（op = 命令值："1" 打开 / "2" 翘起 / "0" 关闭，name 用于反馈文案）：
-    /// 与 requestWindow 同一套 PIN 门
+    /// 点天窗（op = 命令值："1" 打开 / "2" 翘起 / "0" 关闭，name 用于反馈文案；
+    /// 控制确认开时先弹确认，确认名按 op 取）：与 requestWindow 同一套 PIN 门
     func requestSunroof(op: String, name: String) {
+        let confirmName = op == "1" ? "开天窗" : (op == "2" ? "天窗翘起" : "关天窗")
+        confirmGate(confirmName) { [weak self] in self?.performSunroof(op: op, name: name) }
+    }
+
+    private func performSunroof(op: String, name: String) {
         guard session != nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
@@ -403,8 +470,12 @@ final class AppStore: ObservableObject {
                  seatKey: key, seatValue: on ? "2" : "0")
     }
 
-    /// 空调开关（AC 页按钮与车控页瓷砖共用）：开时带当前目标温度，关时温度位传 "0"
+    /// 空调开关（AC 页按钮与车控页瓷砖共用，控制确认开时先弹确认）：开时带当前目标温度，关时温度位传 "0"
     func requestAirPower() {
+        confirmGate(airOn ? "关空调" : "开空调") { [weak self] in self?.performAirPower() }
+    }
+
+    private func performAirPower() {
         if airOn {
             enqueueAir([AirOrder(on: false, temperature: "0")], label: "空调关闭")
         } else {
@@ -418,13 +489,25 @@ final class AppStore: ObservableObject {
         enqueueAir([AirOrder(on: true, temperature: t)], label: "温度调至 \(t)°")
     }
 
-    /// 单个座椅开关（key = 抓包字段名，name 用于反馈文案）
+    /// 单个座椅开关（key = 抓包字段名，name 用于反馈文案；控制确认开时先弹确认）
     func requestSeat(key: String, on: Bool, name: String) {
+        confirmGate(on ? "开\(name)" : "关\(name)") { [weak self] in
+            self?.performSeat(key: key, on: on, name: name)
+        }
+    }
+
+    private func performSeat(key: String, on: Bool, name: String) {
         enqueueAir([seatOrder(key: key, on: on)], label: "\(name)\(on ? "开启" : "关闭")")
     }
 
-    /// 座椅加热（车控页瓷砖）：主+副驾一起开关，照官方顺序先主驾后副驾、两单顺序执行
+    /// 座椅加热（车控页瓷砖，控制确认开时先弹确认）：主+副驾一起开关，照官方顺序先主驾后副驾、两单顺序执行
     func requestSeatHeatPair(on: Bool) {
+        confirmGate(on ? "开座椅加热" : "关座椅加热") { [weak self] in
+            self?.performSeatHeatPair(on: on)
+        }
+    }
+
+    private func performSeatHeatPair(on: Bool) {
         enqueueAir([seatOrder(key: "dSeatHeatingState", on: on),
                     seatOrder(key: "pSeatHeatingState", on: on)],
                    label: "座椅加热\(on ? "开启" : "关闭")")

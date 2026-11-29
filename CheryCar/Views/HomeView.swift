@@ -18,13 +18,22 @@ struct HomeView: View {
     // 只读订阅氛围灯设置色：进演示模式时据此初始化演示氛围灯开关（设置 != 关 = 开）
     @AppStorage("app.ambientColor") private var ambientColorSetting = AmbientColor.off.rawValue
 
-    @State private var topMode = false
-    /// 控制页空调空带面板（v114，Lu 22:00 改定，覆盖 v111 的钻入内饰）：
-    /// 点控制页「空调」瓷砖，相机完全不动，ACControlCard 直接出现在
-    /// 车模与九宫格之间的常设槽位里，俯视车模与九宫格保持原样可见；
-    /// 关闭两法（v115 删卡上 ✕，Lu 22:35 定）：再点一次瓷砖、点场景
-    /// 空白（场景单击经 CarShowcase 的 onBlankTap 回到这里）。
-    /// ACView 独立页保留不动
+    /// 自定义车名（v118 设置项）：非空时全 App 显示它，空则真实车名
+    ///（解析出口 CarNameDisplay.resolve，首页 / 详情页 / 小组件同口径）
+    @AppStorage("app.customCarName") private var customCarName = ""
+
+    /// 首页控制层展开进度（v118 合并一页）：0 = 收起（现首页）、
+    /// 1 = 展开（九宫格升进三按钮的拉长容器、车模上移缩小）。
+    /// 黑条手柄拖动时实时跟手写此值，松手弹簧吸附到 0 / 1
+    @State private var layerProgress: CGFloat = 0
+    /// 拖动起始进度（一次手势内只记一次，进度 = 基准 − 位移换算）
+    @State private var layerDragBase: CGFloat? = nil
+    private var layerOpen: Bool { layerProgress > 0.5 }
+
+    /// 空调面板（控制层内常设槽位，v115 定版沿用）：点「空调」瓷砖，
+    /// 相机完全不动，ACControlCard 出现在九宫格上方的槽位里原地淡入；
+    /// 关闭两法（v115 删卡上 ✕）：再点一次瓷砖、点场景空白（场景单击
+    /// 经 CarShowcase 的 onBlankTap 回到这里）。ACView 独立页保留不动
     @State private var acPanel = false
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
@@ -83,14 +92,21 @@ struct HomeView: View {
         demoAmbientOn = (AmbientColor(rawValue: ambientColorSetting) ?? .off) != .off
         // 动态跟随（v99）：不再强制置关——demoFollowReal 已持久化，进演示
         // 保持上次开关（开则 demoOverride 为 nil，手动值初始化了也不下发）
+        // v118：进演示先收起控制层、关空调面板（演示面板要占底部整块）
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { layerProgress = 0 }
+        acPanel = false
         withAnimation(.easeInOut(duration: 0.35)) { demoMode = true }
     }
 
     var body: some View {
         // 首页固定一屏、不滚动：3D 板块铺满全屏做 App 背景（Lu v36 定版），
-        // 顶栏 / 状态 / 按钮全部浮在板块上；拖动旋转模型时不带页面滑动。
+        // 顶栏 / 状态条 / 控制层全部浮在板块上；拖动旋转模型时不带页面滑动。
+        // v118 合并一页：原独立控制页取消——九宫格迁进首页底部控制层，
+        // 黑条上拖展开（车模同步上移缩小），下拖收起回现首页。
         ZStack {
-            CarShowcase(onTopModeChange: { topMode = $0 }, isActive: isActive,
+            CarShowcase(liftProgress: Double(layerProgress),
+                        onModelTap: { toggleLayer() },
+                        isActive: isActive,
                         demoState: demoOverride,
                         // v79 车灯直连通道：演示手动模式（与 demoOverride 非 nil
                         // 同条件）下把 demoLightsOn 原值直送模型，不经快照/diff
@@ -100,83 +116,41 @@ struct HomeView: View {
                         onBlankTap: { acPanel = false })
                 .ignoresSafeArea()
                 .entrance(1)
-            GeometryReader { geo in
-                VStack(spacing: 0) {
-                    // 俯视页不显示顶栏（车辆名称 + 右上角设置按钮都隐藏，Lu v37 定）
-                    if !topMode {
-                        header
-                            .entrance(0)
-                            .transition(.opacity)
-                        // 油量/续航只在 3/4 首页显示；俯视模式隐藏
-                        statusStrip
-                            .padding(.top, 22)
-                            .entrance(0)
-                            .transition(.opacity)
-                    }
-                    if topMode {
-                        // 控制页（v115 定格，Lu 22:35/22:36）：上方留白恒
-                        // 40%（俯视车模与胎压标签区），其下是常设面板槽位
-                        //（高度恒定：关时空着、开时空调卡原地淡入填上），
-                        // 再下是均匀分布的九宫格。九宫格永久保持 v114 的
-                        // 让位态（行高 ≈70pt 级），开关面板不再有任何布局
-                        // 动画——只有卡自身的淡入淡出。留白与空槽位都不
-                        // 吃触摸：点空白收面板走场景层单击
-                        Color.clear
-                            .frame(height: geo.size.height * 0.40)
-                            .allowsHitTesting(false)
-                        if let err = store.refreshError {
-                            Text(err)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color.redSoft)
-                                .padding(.bottom, 12)
-                        }
-                        ZStack {
-                            if acPanel {
-                                ACControlCard()
-                                    .transition(.opacity)
-                            }
-                        }
-                        .frame(height: 272)
-                        .allowsHitTesting(acPanel)
-                        ControlPanelView(go: go, onACPanel: { acPanel.toggle() })
-                            .frame(maxHeight: .infinity)
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                    } else {
-                        Spacer(minLength: 0)
-                        if let err = store.refreshError {
-                            Text(err)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Color.redSoft)
-                                .padding(.bottom, 12)
-                        }
-                        if demoMode {
-                            // 演示模式：底部五键（快捷入口两枚 + 浮岛坞三枚）隐藏，换成演示按钮组
-                            demoPanel
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                        } else {
-                            VStack(spacing: 0) {
-                                feedback
-                                quickNavRow
-                                heroControls
-                                    .padding(.top, 12)
-                            }
-                            .transition(.opacity.combined(with: .move(edge: .bottom)))
-                        }
-                    }
+            VStack(spacing: 0) {
+                header
+                    .entrance(0)
+                // 顶部胎压条（v118 常驻，两态都在）：四轮胎压 + 胎温
+                tireStrip
+                    .padding(.top, 10)
+                statusStrip
+                    .padding(.top, 12)
+                Spacer(minLength: 0)
+                if let err = store.refreshError {
+                    Text(err)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.redSoft)
+                        .padding(.bottom, 12)
                 }
-                .padding(.horizontal, Space.pagePad)
-                .padding(.top, 10)
-                .padding(.bottom, 20)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                if demoMode {
+                    // 演示模式：底部快捷入口与控制层隐藏，换成演示按钮组
+                    demoPanel
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                } else {
+                    bottomStack
+                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                }
             }
+            .padding(.horizontal, Space.pagePad)
+            .padding(.top, 10)
+            .padding(.bottom, 20)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .animation(.easeInOut(duration: 0.35), value: topMode)
         .animation(.easeInOut(duration: 0.35), value: demoMode)
         .animation(.easeInOut(duration: 0.35), value: acPanel)
-        .onChange(of: topMode) { _, isTop in
-            // 离开俯视时面板若还开着，一并收起（场景单击已被面板分流，
-            // 这里是防御：任何路径退出俯视都不留悬空面板）
-            if !isTop { acPanel = false }
+        .onChange(of: layerOpen) { _, open in
+            // 收起控制层时面板若还开着，一并收起（防御：任何路径收起
+            // 都不留悬空面板）
+            if !open { acPanel = false }
         }
         // v98「动态跟随打开后不生效」的修复在数据层：根因不在合并层——跟随开时
         // demoOverride 已为 nil、Coordinator 也确实吃 lastRawState；卡的是全 App
@@ -190,6 +164,7 @@ struct HomeView: View {
 
     private var header: some View {
         HStack(alignment: .center) {
+            // 车名模块（v118）：裸文字改圆角卡片容器，点按行为不变（进详情页）
             Button { go(.detail) } label: {
                 HStack(spacing: 6) {
                     Text(modelName)
@@ -200,8 +175,11 @@ struct HomeView: View {
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(Color.dimText)
                 }
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .contentShape(Rectangle())
+                .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hairline, lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(PressableButtonStyle())
             Spacer()
@@ -210,10 +188,59 @@ struct HomeView: View {
         }
     }
 
-    /// 完整具体车型号（如「艾瑞泽8高能版2.0T」）
+    /// 展示车名（v118 统一出口）：自定义车名非空优先，否则车辆真实
+    /// 车名（经 fullModelName 补全，如「艾瑞泽8高能版2.0T」）
     private var modelName: String {
-        let raw = store.session?.carName ?? ""
-        return raw.isEmpty ? "艾瑞泽8高能版2.0T" : fullModelName(raw)
+        CarNameDisplay.resolve(custom: customCarName, real: store.session?.carName)
+    }
+
+    // MARK: 顶部胎压条（v118 常驻：状态栏下方细条，两态都在）
+
+    /// 四轮胎压 + 胎温一条横排（数据与详情页同源：胎压全名键 + 胎温
+    /// 短键；缺数据该轮显 —）。样式与状态卡同语言（tile 底 + 发丝描边）
+    private var tireStrip: some View {
+        HStack(spacing: 0) {
+            tireCell("左前", pressureKey: "leftFrontTyrekPa", tempKey: "lFrontTyreTemp")
+            Divider().overlay(Color.hairline).frame(height: 26)
+            tireCell("右前", pressureKey: "rightFrontTyrekPa", tempKey: "rFrontTyreTemp")
+            Divider().overlay(Color.hairline).frame(height: 26)
+            tireCell("左后", pressureKey: "leftRearTyrekPa", tempKey: "lRearTyreTemp")
+            Divider().overlay(Color.hairline).frame(height: 26)
+            tireCell("右后", pressureKey: "rightRearTyrekPa", tempKey: "rRearTyreTemp")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 7)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hairline, lineWidth: 1))
+    }
+
+    private func tireCell(_ label: String, pressureKey: String, tempKey: String) -> some View {
+        let p = store.condStr(pressureKey)
+        let t = store.condStr(tempKey)
+        return HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 9))
+                .foregroundStyle(Color.dimText)
+            if p == "-" {
+                Text("—")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.dimText)
+            } else {
+                Text(p)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                Text("bar")
+                    .font(.system(size: 8))
+                    .foregroundStyle(Color.dimText)
+            }
+            if t != "-" {
+                Text("\(t)°")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+            }
+        }
+        .lineLimit(1)
+        .frame(maxWidth: .infinity)
     }
 
     // MARK: 油量 + 续航状态卡（Lu v44 美化：整块圆角卡——油量带量条 / 续航 / 驻车状态）
@@ -349,6 +376,103 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
+    // MARK: 底部栈（v118：反馈 → 黑条手柄 → 快捷入口（展开挤掉）→ 控制层）
+
+    private var bottomStack: some View {
+        VStack(spacing: 0) {
+            feedback
+            handleBar
+            // 快捷入口行：随展开进度被挤没（高度/间距/透明度同步归零），
+            // 展开态由控制层盖住（sheet 式覆盖），收起恢复
+            quickNavRow
+                .padding(.top, 10 * (1 - layerProgress))
+                .frame(height: 46 * (1 - layerProgress))
+                .opacity(1 - layerProgress)
+                .clipped()
+                .allowsHitTesting(layerProgress < 0.5)
+            controlLayer
+                .padding(.top, 12)
+        }
+    }
+
+    /// 黑条拖动手柄（样式照 iPhone Home Indicator / sheet 抓手：短横条、
+    /// 居中、深色圆角）：上拖展开控制层、下拖收起，拖动跟手、松手弹簧
+    /// 吸附最近态；点按同样切换两态
+    private var handleBar: some View {
+        Capsule()
+            .fill(Color.softWhite.opacity(0.5))
+            .frame(width: 120, height: 5)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+            .gesture(layerDragGesture)
+    }
+
+    private var layerDragGesture: some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { v in
+                // 一次手势只记一次起始进度；300pt 位移 = 全程（跟手换算）
+                if layerDragBase == nil { layerDragBase = layerProgress }
+                let base = layerDragBase ?? layerProgress
+                layerProgress = min(max(base - v.translation.height / 300, 0), 1)
+            }
+            .onEnded { v in
+                let wasTap = abs(v.translation.height) < 6 && abs(v.translation.width) < 6
+                layerDragBase = nil
+                if wasTap {
+                    toggleLayer()
+                } else if v.predictedEndTranslation.height < -120 {
+                    snapLayer(to: 1)
+                } else if v.predictedEndTranslation.height > 120 {
+                    snapLayer(to: 0)
+                } else {
+                    snapLayer(to: layerProgress >= 0.5 ? 1 : 0)
+                }
+            }
+    }
+
+    private func toggleLayer() {
+        snapLayer(to: layerOpen ? 0 : 1)
+    }
+
+    private func snapLayer(to target: CGFloat) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
+            layerProgress = target
+        }
+        if target == 0 { acPanel = false }
+    }
+
+    /// 控制层（v118）：与三按钮浮岛坞同一个容器——展开时容器纵向拉长，
+    /// 三按钮在顶部原位，九宫格从下方升进容器下半部（空调面板槽位在
+    /// 九宫格上方，关时空着、九宫格不位移）。容器背景只此一份，视觉上
+    /// 是「坞被拉长」，不是两块拼接
+    private var controlLayer: some View {
+        VStack(spacing: 0) {
+            heroControls
+            // 空调面板常设槽位：高度只随展开进度（关时空着）
+            ZStack {
+                if acPanel {
+                    ACControlCard()
+                        .transition(.opacity)
+                }
+            }
+            .frame(height: 208 * layerProgress)
+            .clipped()
+            .allowsHitTesting(acPanel && layerProgress > 0.9)
+            // 九宫格（自原控制页整体迁入：9 瓷砖 + 长按换位持久化都在
+            // ControlPanelView 内部，未动）
+            ControlPanelView(go: go, onACPanel: { acPanel.toggle() })
+                .frame(height: 248 * layerProgress)
+                .opacity(layerProgress)
+                .clipped()
+                .allowsHitTesting(layerProgress > 0.9)
+        }
+        .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
+        .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
+    }
+
     // MARK: 快捷入口行（Lu v58 追加：主控制坞上方两枚——车辆位置 / 行程记录）
 
     private var quickNavRow: some View {
@@ -393,10 +517,8 @@ struct HomeView: View {
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 16)
-        // 底座坞（Lu v44 美化）：三键收进一块浮岛面板，填充圆 + 渐变，不再是三个光圈飘着
-        .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
-        .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
+        // v118：底座背景改由外层 controlLayer 容器统一提供（坞与控制层
+        // 是同一个被拉长的容器），这里只留三键本体与内边距
     }
 
     // MARK: 演示按钮组（v71：Lu 定版式；收进与浮岛坞同风格的容器）

@@ -19,6 +19,8 @@ import SwiftUI
 struct DetailView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
+    /// 自定义车名（v118）：页头车名走统一展示名出口（与首页/小组件同口径）
+    @AppStorage("app.customCarName") private var customCarName = ""
 
     var body: some View {
         ScrollView {
@@ -56,7 +58,7 @@ struct DetailView: View {
 
     private var vehicleHead: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(store.session?.carName.isEmpty == false ? store.session!.carName : "艾瑞泽8")
+            Text(CarNameDisplay.resolve(custom: customCarName, real: store.session?.carName))
                 .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
             Text("2024 款奇瑞艾瑞泽 8 高能版 2.0T 自动御+ · 钻石银")

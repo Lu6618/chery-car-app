@@ -23,6 +23,11 @@ struct SettingsView: View {
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
     @AppStorage("app.amapKey") private var amapKey = ""
+    /// 自定义车名（v118）：非空时全 App 显示它（解析出口 CarNameDisplay）
+    @AppStorage("app.customCarName") private var customCarName = ""
+    /// 控制确认（v118，默认关）：开时 App 内离散命令先弹确认再执行；
+    /// AppStore 的 request* 入口直接读此键，扩展内执行不受影响
+    @AppStorage("app.controlConfirm") private var controlConfirm = false
     @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
     @State private var pinInput = ""
     @State private var pinSaved = false
@@ -40,7 +45,7 @@ struct SettingsView: View {
     /// 弹出设置的项（蓝牙钥匙 / 账号是跳转页，不在此列）
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim, caliper
-        case plate, pin, background, amap, notify
+        case plate, pin, background, amap, notify, carName, shortcuts
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -55,6 +60,8 @@ struct SettingsView: View {
             case .background: return "App 背景色"
             case .amap: return "高德地图"
             case .notify: return "通知"
+            case .carName: return "自定义车名"
+            case .shortcuts: return "快捷指令"
             }
         }
     }
@@ -68,20 +75,27 @@ struct SettingsView: View {
                     menuRow("车牌号码", value: plateNumber.isEmpty ? "账号车牌" : plateNumber) {
                         activeSheet = .plate
                     }
+                    menuRow("自定义车名", value: customCarName.isEmpty ? "使用车辆车名" : customCarName) {
+                        activeSheet = .carName
+                    }
                     menuRow("车控密码", value: pinSaved ? "已保存" : "未保存") {
                         activeSheet = .pin
                     }
                     menuRow("App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .graphite).label) {
                         activeSheet = .background
                     }
-                    navRow(icon: "key.fill", title: "蓝牙钥匙", value: "扫描车辆蓝牙") { go(.ble) }
+                    navRow(title: "蓝牙钥匙", value: "扫描车辆蓝牙") { go(.ble) }
                     menuRow("高德地图", value: amapKey.isEmpty ? "未填写" : "已填写") {
                         activeSheet = .amap
                     }
                     menuRow("通知", value: notifySummary) {
                         activeSheet = .notify
                     }
-                    navRow(icon: "person.fill", title: "账号", value: "账号 / 退出登录") { go(.profile) }
+                    toggleRow("控制确认", isOn: $controlConfirm)
+                    menuRow("快捷指令", value: "13 个动作") {
+                        activeSheet = .shortcuts
+                    }
+                    navRow(title: "账号", value: "账号 / 退出登录") { go(.profile) }
                 }
                 .entrance(1)
             }
@@ -182,18 +196,11 @@ struct SettingsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    /// 整行跳转按钮（蓝牙钥匙 / 账号：目标是页面而非弹窗，保持跳转）
-    private func navRow(icon: String, title: String, value: String, action: @escaping () -> Void) -> some View {
+    /// 整行跳转按钮（蓝牙钥匙 / 账号：目标是页面而非弹窗，保持跳转）。
+    /// v118：去掉这两项原有的图标——其他设置项都没有图标，整页统一无图标
+    private func navRow(title: String, value: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                ZStack {
-                    Circle()
-                        .fill(Color.softWhite.opacity(0.10))
-                        .frame(width: 36, height: 36)
-                    Image(systemName: icon)
-                        .font(.system(size: 15, weight: .light))
-                        .foregroundStyle(Color.titanium)
-                }
                 Text(title)
                     .font(.system(size: 15))
                     .foregroundStyle(Color.softWhite)
@@ -201,6 +208,7 @@ struct SettingsView: View {
                 Text(value)
                     .font(.system(size: 12))
                     .foregroundStyle(Color.dimText)
+                    .lineLimit(1)
                 Image(systemName: "chevron.right")
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color.dimText)
@@ -212,6 +220,24 @@ struct SettingsView: View {
             .contentShape(RoundedRectangle(cornerRadius: 20))
         }
         .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 整行开关（v118 控制确认）：与 menuRow 同容器样式，右侧换成开关
+    private func toggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
+        HStack(spacing: 12) {
+            Text(title)
+                .font(.system(size: 15))
+                .foregroundStyle(Color.softWhite)
+            Spacer()
+            Toggle("", isOn: isOn)
+                .labelsHidden()
+                .tint(Color.mint)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 20))
     }
 
     // MARK: 弹出设置（标题栏 + 完成；内容沿用各设置项原有控件与口径）
@@ -241,6 +267,8 @@ struct SettingsView: View {
             case .background: bgCard
             case .amap: amapCard
             case .notify: notifyCard
+            case .carName: carNameCard
+            case .shortcuts: shortcutsCard
             }
             Spacer(minLength: 0)
         }
@@ -615,5 +643,99 @@ struct SettingsView: View {
                 .foregroundStyle(Color.dimText)
         }
         .task { await refreshAuthStatus() }
+    }
+
+    // MARK: 自定义车名（v118：只存本机；留空 = 用车辆真实车名）
+
+    private var carNameCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("显示车名")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                TextField(store.session?.carName ?? "艾瑞泽8高能版2.0T", text: $customCarName)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                    .multilineTextAlignment(.trailing)
+                    .autocorrectionDisabled()
+                    .frame(maxWidth: 170)
+            }
+            Text("自定义后，首页、详情页与桌面小组件都显示这个名字；留空则恢复车辆真实车名（当前：\(store.session?.carName ?? "—")）")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+        }
+    }
+
+    // MARK: 快捷指令（v118：13 个动作清单，与 CarIntents 一一对应）
+
+    /// 动作清单：名称 / 图标 / Siri 短语与 CarIntents.swift 的 13 个
+    /// Intent 严格一致（前 10 个有 AppShortcut 短语；天窗 3 个系统
+    /// 短语位已满、无预置短语，副文案给手动添加路径）
+    private static let shortcutItems: [(name: String, icon: String, phrase: String?)] = [
+        ("锁车", "lock.fill", "用奇瑞车控锁车"),
+        ("解锁", "lock.open.fill", "用奇瑞车控解锁"),
+        ("远程启动", "power", "用奇瑞车控启动车辆"),
+        ("熄火", "power", "用奇瑞车控熄火"),
+        ("寻车", "megaphone.fill", "用奇瑞车控寻车"),
+        ("车窗通风", "wind", "用奇瑞车控车窗通风"),
+        ("关闭车窗", "rectangle.inset.filled", "用奇瑞车控关闭车窗"),
+        ("打开车窗", "rectangle.inset.filled", "用奇瑞车控打开车窗"),
+        ("开空调", "snowflake", "用奇瑞车控开空调"),
+        ("关空调", "snowflake", "用奇瑞车控关空调"),
+        ("打开天窗", "sun.max.fill", nil),
+        ("天窗翘起", "sun.max.fill", nil),
+        ("关闭天窗", "sun.max.fill", nil),
+    ]
+
+    private var shortcutsCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            // 如实说明跳转深度：iOS 没有从 App 内逐条预填动作的深链，
+            // 只能打开快捷指令 App 的新建界面，动作要用户在里面选
+            Text("iOS 不支持从 App 内预填动作：点任意一条会打开快捷指令 App 的新建界面，在动作列表里选「奇瑞车控」、再选对应动作即可添加；添加后也可以对 Siri 说下面的短语直接执行。")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+            ScrollView {
+                VStack(spacing: 10) {
+                    ForEach(Self.shortcutItems, id: \.name) { item in
+                        Button {
+                            if let url = URL(string: "shortcuts://create-shortcut") {
+                                UIApplication.shared.open(url)
+                            }
+                        } label: {
+                            HStack(spacing: 12) {
+                                ZStack {
+                                    Circle()
+                                        .fill(Color.softWhite.opacity(0.10))
+                                        .frame(width: 36, height: 36)
+                                    Image(systemName: item.icon)
+                                        .font(.system(size: 15, weight: .light))
+                                        .foregroundStyle(Color.titanium)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(item.name)
+                                        .font(.system(size: 15))
+                                        .foregroundStyle(Color.softWhite)
+                                    Text(item.phrase ?? "在快捷指令中选「奇瑞车控 → \(item.name)」添加")
+                                        .font(.system(size: 12))
+                                        .foregroundStyle(Color.dimText)
+                                        .lineLimit(1)
+                                }
+                                Spacer()
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundStyle(Color.dimText)
+                            }
+                            .padding(12)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+                            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+                            .contentShape(RoundedRectangle(cornerRadius: 20))
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                    }
+                }
+            }
+        }
     }
 }
