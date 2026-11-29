@@ -21,8 +21,9 @@ struct HomeView: View {
     @State private var topMode = false
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
-    // 内存态不持久化：冷启动恒 false；手动值进模式时按当前真实状态初始化，模型不跳变
-    //（v80 引擎盖无真实状态，恒从关初始化）。
+    // 手动值不持久化：冷启动恒 false；进模式时按当前真实状态初始化，模型不跳变
+    //（v80 引擎盖无真实状态，恒从关初始化）。v99 例外：动态跟随开关持久化
+    //（app.demoFollowReal），退出演示/杀 App 都不丢，进演示保持上次状态。
     @State private var demoMode = false
     @State private var demoWindowsOpen = false
     @State private var demoDoorsOpen = false
@@ -32,7 +33,7 @@ struct HomeView: View {
     @State private var demoHoodOpen = false
     @State private var demoLightsOn = false
     @State private var demoAmbientOn = false
-    @State private var demoFollowReal = false
+    @AppStorage("app.demoFollowReal") private var demoFollowReal = false
 
     /// 下发给模型的演示覆盖：未进演示 / 动态跟随开 = nil（零覆盖，真实状态实时跟随）；
     /// 手动时七项打包成全量快照（车门四门同动、车窗全开 = 下滑 0.78、天窗打开 = 后滑 2）。
@@ -51,8 +52,10 @@ struct HomeView: View {
             ambientOn: demoAmbientOn)
     }
 
-    /// 进入演示模式：六项按当前真实状态初始化（与 CarShowcase.modelState 同口径），
-    /// 动态跟随初始关——进来就是手动玩，进出都不让模型跳变
+    /// 进入演示模式：五项按当前真实状态初始化（与 CarShowcase.modelState 同口径），
+    /// 车灯一律从关开始（v99，Lu 定：不再由 doorLock 推导，解锁进演示也不亮灯）。
+    /// 动态跟随保持上次状态（v99 持久化）：开 = 覆盖为 nil 实时跟随；
+    /// 关 = 用下面初始化的手动值玩，进出都不让模型跳变
     private func enterDemo() {
         guard !demoMode else { return }
         demoDoorsOpen = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"]
@@ -66,10 +69,13 @@ struct HomeView: View {
         demoTrunkOpen = store.condStr("trunkDoor") == "1"
         // 引擎盖（v80）无真实状态可读（真车无此功能/上报），恒从关开始
         demoHoodOpen = false
-        demoLightsOn = store.condStr("doorLock") == "1"
+        // 车灯（v99）一律从关初始化，不再由 doorLock 推导（Lu 截图报：解锁时
+        // 进演示车灯默认开、模型灯亮着，与预期不符）；演示外跟锁联动逻辑不动
+        demoLightsOn = false
         // 氛围灯按当前有效状态初始化：设置里氛围灯颜色 != 关 = 当前亮着 = 开
         demoAmbientOn = (AmbientColor(rawValue: ambientColorSetting) ?? .off) != .off
-        demoFollowReal = false
+        // 动态跟随（v99）：不再强制置关——demoFollowReal 已持久化，进演示
+        // 保持上次开关（开则 demoOverride 为 nil，手动值初始化了也不下发）
         withAnimation(.easeInOut(duration: 0.35)) { demoMode = true }
     }
 
