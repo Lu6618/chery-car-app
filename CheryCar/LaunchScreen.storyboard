@@ -25,7 +25,7 @@
                             </imageView>
                         </subviews>
                         <viewLayoutGuide key="safeArea" id="6Tk-OE-BBY"/>
-                        <color key="backgroundColor" red="0.0" green="0.0" blue="0.0" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <color key="backgroundColor" red="0.20784313725490197" green="0.20784313725490197" blue="0.22745098039215686" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
                         <constraints>
                             <constraint firstItem="EmB-91-lch" firstAttribute="centerX" secondItem="Ze5-6b-2t3" secondAttribute="centerX" id="cXk-17-dPw"/>
                             <constraint firstItem="EmB-91-lch" firstAttribute="centerY" secondItem="Ze5-6b-2t3" secondAttribute="centerY" id="cYn-23-hQs"/>
