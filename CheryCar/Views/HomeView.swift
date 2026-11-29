@@ -89,12 +89,12 @@ struct HomeView: View {
         // 顶栏 / 状态 / 按钮全部浮在板块上；拖动旋转模型时不带页面滑动。
         ZStack {
             CarShowcase(onTopModeChange: { topMode = $0 }, isActive: isActive,
-                        interiorRequested: acInterior,
                         demoState: demoOverride,
                         // v79 车灯直连通道：演示手动模式（与 demoOverride 非 nil
                         // 同条件）下把 demoLightsOn 原值直送模型，不经快照/diff
                         demoLights: (demoMode && !demoFollowReal) ? demoLightsOn : nil,
-                        onEnterDemo: enterDemo)
+                        onEnterDemo: enterDemo,
+                        interiorRequested: acInterior)
                 .ignoresSafeArea()
                 .entrance(1)
             VStack(spacing: 0) {
