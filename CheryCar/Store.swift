@@ -31,7 +31,8 @@ final class AppStore: ObservableObject {
     private var jtwUntil: Date?
     private var pendingLock: Bool?
     private var pendingEngine: Bool?
-    private var pendingWindow: Bool?
+    private var pendingWindow: WindowAction?
+    private var pendingFindCar = false
     private var pendingSunroof: (op: String, name: String)?
     private var pendingAirOrders: [AirOrder]?
     private var pendingAirLabel = ""
@@ -172,13 +173,42 @@ final class AppStore: ObservableObject {
         for (key, has) in marks { tripDayMarks[key] = has }
     }
 
-    // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火 / 车窗通风-关闭 / 空调-座椅 / 天窗）
+    // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火 / 车窗 / 空调-座椅 / 天窗 / 寻车）
+
+    /// 车窗动作：命令 windowState 值与反馈文案成对（抓包实证，见 CheryAPI.windowCommand）。
+    /// 注意命令枚举与状态枚举不同（状态 2=关闭、命令关闭="0"），别混。
+    enum WindowAction {
+        case ventilate  // 命令 "1"，状态 1=通风
+        case close      // 命令 "0"，状态 2=关闭
+        case open       // 命令 "3"，状态 3=打开（全开）
+        var commandValue: String {
+            switch self {
+            case .ventilate: return "1"
+            case .close: return "0"
+            case .open: return "3"
+            }
+        }
+        var name: String {
+            switch self {
+            case .ventilate: return "车窗通风"
+            case .close: return "车窗关闭"
+            case .open: return "车窗全开"
+            }
+        }
+    }
 
     /// 四窗是否有任一处于通风（状态 1 = 通风，LdkWindowState）：车窗通风开关语义与瓷砖高亮口径
     var windowsVentilating: Bool {
         ["frontLeftWindowState", "frontRightWindowState",
          "backLeftWindowState", "backRightWindowState"]
             .contains { condStr($0) == "1" }
+    }
+
+    /// 四窗是否有任一全开（状态 3 = 打开，LdkWindowState）：开车窗开关语义与瓷砖高亮口径
+    var windowsFullyOpen: Bool {
+        ["frontLeftWindowState", "frontRightWindowState",
+         "backLeftWindowState", "backRightWindowState"]
+            .contains { condStr($0) == "3" }
     }
 
     /// 天窗状态（状态 sunroofOperateState 实测枚举：2=关闭、1=翘起、7=已打开、3/5=动作中；
@@ -251,18 +281,36 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 点车窗通风/关闭（开关语义由调用方按当前状态决定 ventilate）：与 requestEngine 同一套 PIN 门
-    func requestWindow(ventilate: Bool) {
+    /// 点车窗（通风 / 关闭 / 全开，开关语义由调用方按当前状态决定 action）：与 requestEngine 同一套 PIN 门
+    func requestWindow(_ action: WindowAction) {
         guard session != nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
-            Task { await executeWindow(ventilate: ventilate) }
+            Task { await executeWindow(action) }
         } else if let saved = PinVault.load() {
-            pendingWindow = ventilate
+            pendingWindow = action
             doorPhase = .running("正在验证车控密码…")
             Task { await submitPin(saved, silent: true) }
         } else {
-            pendingWindow = ventilate
+            pendingWindow = action
+            pinError = nil
+            pinSheetPresented = true
+        }
+    }
+
+    /// 点寻车（闪灯鸣笛）：与 requestWindow 同一套 PIN 门；执行不轮询 find，
+    /// 命令被接受即反馈成功（官方 App 即发即走，2026-11-29 09:06 抓包实证）
+    func requestFindCar() {
+        guard session != nil else { return }
+        if case .running = doorPhase { return }
+        if pinStillValid {
+            Task { await executeFindCar() }
+        } else if let saved = PinVault.load() {
+            pendingFindCar = true
+            doorPhase = .running("正在验证车控密码…")
+            Task { await submitPin(saved, silent: true) }
+        } else {
+            pendingFindCar = true
             pinError = nil
             pinSheetPresented = true
         }
@@ -352,6 +400,7 @@ final class AppStore: ObservableObject {
         pendingLock = nil
         pendingEngine = nil
         pendingWindow = nil
+        pendingFindCar = false
         pendingSunroof = nil
         pendingAirOrders = nil
         pinSheetPresented = false
@@ -380,6 +429,7 @@ final class AppStore: ObservableObject {
                 pendingLock = nil
                 pendingEngine = nil
                 pendingWindow = nil
+                pendingFindCar = false
                 pendingSunroof = nil
                 pendingAirOrders = nil
                 await executeDoor(lock: lock)
@@ -387,21 +437,24 @@ final class AppStore: ObservableObject {
                 pendingEngine = nil
                 pendingLock = nil
                 pendingWindow = nil
+                pendingFindCar = false
                 pendingSunroof = nil
                 pendingAirOrders = nil
                 await executeEngine(start: start)
-            } else if let ventilate = pendingWindow {
+            } else if let action = pendingWindow {
                 pendingWindow = nil
                 pendingLock = nil
                 pendingEngine = nil
+                pendingFindCar = false
                 pendingSunroof = nil
                 pendingAirOrders = nil
-                await executeWindow(ventilate: ventilate)
+                await executeWindow(action)
             } else if let roof = pendingSunroof {
                 pendingSunroof = nil
                 pendingLock = nil
                 pendingEngine = nil
                 pendingWindow = nil
+                pendingFindCar = false
                 pendingAirOrders = nil
                 await executeSunroof(op: roof.op, name: roof.name)
             } else if let orders = pendingAirOrders {
@@ -410,8 +463,17 @@ final class AppStore: ObservableObject {
                 pendingLock = nil
                 pendingEngine = nil
                 pendingWindow = nil
+                pendingFindCar = false
                 pendingSunroof = nil
                 await executeAir(orders, label: label)
+            } else if pendingFindCar {
+                pendingFindCar = false
+                pendingLock = nil
+                pendingEngine = nil
+                pendingWindow = nil
+                pendingSunroof = nil
+                pendingAirOrders = nil
+                await executeFindCar()
             }
         } catch {
             if silent {
@@ -480,13 +542,13 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 车窗通风/关闭执行：轮询与失败呈现与 executeEngine 同口径（codeMsg 原样展示、1008 继续轮询）
-    private func executeWindow(ventilate: Bool) async {
+    /// 车窗通风/关闭/全开执行：轮询与失败呈现与 executeEngine 同口径（codeMsg 原样展示、1008 继续轮询）
+    private func executeWindow(_ action: WindowAction) async {
         guard let sess = session else { return }
-        let name = ventilate ? "车窗通风" : "车窗关闭"
+        let name = action.name
         doorPhase = .running("\(name)指令已下发，等待车辆执行…")
         do {
-            let seq = try await CheryAPI.windowCommand(sess, ventilate: ventilate)
+            let seq = try await CheryAPI.windowCommand(sess, state: action.commandValue)
             var confirmed = false
             var failureMsg: String?
             for _ in 0..<10 {
@@ -506,6 +568,20 @@ final class AppStore: ObservableObject {
             } else {
                 setTerminalPhase(.failed("执行结果未确认"), clearAfter: 4)
             }
+        } catch {
+            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+        }
+    }
+
+    /// 寻车执行：不轮询 find（官方 App 即发即走，抓包实证）——命令被接受
+    /// （200 + seq）即成功反馈；非 200 时 findCarCommand 已把服务端 resultMessage
+    /// 原样放进 APIError（如连发时的「远控正在执行，请稍后重试」），这里直接展示
+    private func executeFindCar() async {
+        guard let sess = session else { return }
+        doorPhase = .running("寻车指令已下发…")
+        do {
+            _ = try await CheryAPI.findCarCommand(sess)
+            setTerminalPhase(.success("寻车成功"), clearAfter: 2.5)
         } catch {
             setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
         }

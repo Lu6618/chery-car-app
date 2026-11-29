@@ -182,8 +182,10 @@ enum CheryAPI {
         return Crypto.sha256Base64Upper(msg)
     }
 
-    private static func cloudrive(_ sess: Session, path: String,
-                                  dataPairs: [(String, Any)]) async throws -> [String: Any] {
+    /// cloudrive 原始信封请求：拼信封 / 签名 / 发请求 / 解析 JSON 信封为止，
+    /// resultCode 校验与 data 解析留给调用方（cloudrive 与 findCarCommand 共用）。
+    private static func cloudriveEnvelope(_ sess: Session, path: String,
+                                          dataPairs: [(String, Any)]) async throws -> [String: Any] {
         let data = orderedJSON(dataPairs)
         let requestId = Crypto.randomHex(32)
         let sign = signOf(appId: appId, data: data, requestId: requestId, version: "0100")
@@ -199,6 +201,12 @@ enum CheryAPI {
         guard let json = r.json else {
             throw APIError(message: "cloudrive HTTP \(r.status): \(short(r.text))")
         }
+        return json
+    }
+
+    private static func cloudrive(_ sess: Session, path: String,
+                                  dataPairs: [(String, Any)]) async throws -> [String: Any] {
+        let json = try await cloudriveEnvelope(sess, path: path, dataPairs: dataPairs)
         guard is200(json["resultCode"]) else {
             throw APIError(message: "cloudrive 拒绝 resultCode=\(stringify(json["resultCode"])) \(stringify(json["resultMessage"]))")
         }
@@ -251,17 +259,44 @@ enum CheryAPI {
         return seq
     }
 
-    /// 车窗通风 / 关闭（参数经 Lu 2026-11-29 08:34 抓包时间线实证：命令前四窗状态全 2（关闭）
-    /// → 发 "1" → 四窗全变 1（通风）→ 发 "0" → 全回 2）。注意命令枚举与状态枚举不同：
-    /// 状态 LdkWindowState 是 1=通风 / 2=关闭，而命令关闭是 "0"，别混。data 顺序照抓包。
-    /// 车窗全开命令未抓到，不在此列（不猜参数）。
-    static func windowCommand(_ sess: Session, ventilate: Bool) async throws -> String {
+    /// 车窗通风 / 关闭 / 全开（参数经 Lu 2026-11-29 两次抓包时间线实证：08:34 包——
+    /// 命令前四窗状态全 2（关闭）→ 发 "1" → 四窗全变 1（通风）→ 发 "0" → 全回 2；
+    /// 09:06 包——发 "3" 后四窗全开）。state = 命令 windowState 值："1"=通风、
+    /// "0"=关闭、"3"=全开。注意命令枚举与状态枚举不同：状态 LdkWindowState 是
+    /// 1=通风 / 2=关闭 / 3=打开，而命令关闭是 "0"，别混。data 顺序照抓包。
+    static func windowCommand(_ sess: Session, state: String) async throws -> String {
         let d = try await cloudrive(sess,
                                     path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/windowState",
                                     dataPairs: [("userId", sess.dtspId), ("vin", sess.vin),
-                                                ("windowState", ventilate ? "1" : "0")])
+                                                ("windowState", state)])
         let seq = stringify(d["seq"])
         if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
+        return seq
+    }
+
+    /// 寻车（闪灯鸣笛）（参数经 Lu 2026-11-29 09:06 抓包实证：data 只有 {userId, vin}，
+    /// 无其他字段；官方 App 即发即走、不轮询 remoteResult/find，命令被接受
+    /// （resultCode 200 + seq）即算下发成功）。连发会被车端拒：1.4 秒后第二单回
+    /// resultCode 628「远控正在执行，请稍后重试」——非 200 时把 resultMessage
+    /// 原样抛出供上层展示，不套 cloudrive 的「拒绝 resultCode=」前缀（原样呈现
+    /// 只加在寻车这条路径上，其他命令的既有错误口径不动）。
+    static func findCarCommand(_ sess: Session) async throws -> String {
+        let json = try await cloudriveEnvelope(sess,
+                                               path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/findCar",
+                                               dataPairs: [("userId", sess.dtspId), ("vin", sess.vin)])
+        guard is200(json["resultCode"]) else {
+            let msg = stringify(json["resultMessage"])
+            throw APIError(message: msg.isEmpty
+                ? "寻车失败 resultCode=\(stringify(json["resultCode"]))" : msg)
+        }
+        var dataDict: [String: Any]?
+        if let s = json["data"] as? String {
+            dataDict = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any]
+        } else {
+            dataDict = json["data"] as? [String: Any]
+        }
+        let seq = stringify(dataDict?["seq"])
+        if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: json["data"] ?? "")))") }
         return seq
     }
 

@@ -9,9 +9,11 @@ import SwiftUI
 /// 座椅通风 = 主驾通风开关、高亮按 dSeatVentilateState>0）。天窗 v95 接通
 /// （2026-11-29 08:59 抓包实证：开天窗 = 关闭→打开 / 已打开→关闭 / 翘起→本地拦截
 /// 提示「请先关闭天窗」；天窗翘起 = 关闭→翘起 / 翘起或已打开→关闭；高亮按状态
-/// sunroofOperateState——开天窗按 7=已打开、天窗翘起按 1=翘起）。其余功能已按
-/// Lu 要求「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通（后备箱 /
-/// 寻车 / 开车窗），不做假功能。
+/// sunroofOperateState——开天窗按 7=已打开、天窗翘起按 1=翘起）。寻车 / 开车窗
+/// v96 接通（2026-11-29 09:06 抓包实证：寻车 = findCar 命令、即发即走不轮询；
+/// 开车窗 = windowState "3" 全开，未全开时发 "3"、全开时发 "0" 关闭，高亮按
+/// 任一窗状态 3=打开）。其余功能已按 Lu 要求「点亮」（正常亮度、可按压），
+/// A 线参数等 Lu 抓包后接通（只剩后备箱），不做假功能。
 /// v89：瓷砖可长按拖动换位（顺序持久化 app.controlTileOrder），瓷砖整体收小一档。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
@@ -112,12 +114,13 @@ struct ControlPanelView: View {
         }
     }
 
-    /// 瓷砖高亮口径：全部按真实状态（vent=任一窗通风、ac=空调开、
+    /// 瓷砖高亮口径：全部按真实状态（vent=任一窗通风、window=任一窗全开、ac=空调开、
     /// seatHeat=任一座椅加热开、seatVent=主驾通风开、sunroof=天窗已打开、
-    /// sunroofTilt=天窗翘起），未接通的瓷砖不高亮
+    /// sunroofTilt=天窗翘起），未接通的瓷砖不高亮（寻车无状态可读，也不高亮）
     private func tileIndicator(_ id: String) -> Bool {
         switch id {
         case "vent": return store.windowsVentilating
+        case "window": return store.windowsFullyOpen
         case "ac": return store.airOn
         case "seatHeat": return store.anySeatHeatingOn
         case "seatVent": return store.driverSeatVentilatingOn
@@ -128,11 +131,16 @@ struct ControlPanelView: View {
     }
 
     /// 瓷砖动作：已抓包实证的接真动作（vent v93、ac/seatHeat/seatVent v94、
-    /// sunroof/sunroofTilt v95），其余未抓包瓷砖保持空动作（不做假功能）
+    /// sunroof/sunroofTilt v95、find/window v96），其余未抓包瓷砖保持空动作（不做假功能）
     private func tileAction(_ id: String) {
         switch id {
+        case "find":
+            store.requestFindCar()
         case "vent":
-            store.requestWindow(ventilate: !store.windowsVentilating)
+            store.requestWindow(store.windowsVentilating ? .close : .ventilate)
+        case "window":
+            // 开车窗：未全开→全开（"3"）；全开→关闭（"0"）
+            store.requestWindow(store.windowsFullyOpen ? .close : .open)
         case "ac":
             store.requestAirPower()
         case "seatHeat":

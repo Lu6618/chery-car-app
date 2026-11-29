@@ -2,9 +2,11 @@ import SwiftUI
 
 /// 车辆控制页 v5：2 列线性图标网格（极简、无卡片盒子感）。
 /// 可用（A 线，PIN 流程）：解锁 / 上锁 / 远程启动-熄火（2026-11-28 抓包接通）；
-/// 车窗通风/关闭（2026-11-29 抓包接通，开关语义同车控页）；空调跳页查看状态。
+/// 车窗通风/关闭（2026-11-29 抓包接通，开关语义同车控页）；寻车（2026-11-29
+/// 09:06 抓包接通，findCar 命令即发即走）；空调跳页查看状态。本页没有
+/// 「开车窗」入口（车窗全开只在车控页瓷砖，v96 接通）。
 /// 其余功能已按 Lu 要求「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通
-/// （后备箱 / 寻车 / 座椅加热），不做假功能。
+/// （后备箱 / 座椅加热），不做假功能。
 struct VehicleControlView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
@@ -42,10 +44,12 @@ struct VehicleControlView: View {
             }
             tile(icon: "car.rear.fill", label: "后备箱", sub: "远程控制") {}
             tile(icon: "wind", label: "车窗通风", sub: ventSub) {
-                store.requestWindow(ventilate: !store.windowsVentilating)
+                store.requestWindow(store.windowsVentilating ? .close : .ventilate)
             }
             tile(icon: "fan.fill", label: "空调", sub: airSub) { go(.ac) }
-            tile(icon: "speaker.wave.3.fill", label: "寻车", sub: "远程控制") {}
+            tile(icon: "speaker.wave.3.fill", label: "寻车", sub: "远程控制") {
+                store.requestFindCar()
+            }
             tile(icon: "power", label: "远程启动", sub: "远程控制") {
                 let es = store.condStr("engineState")
                 store.requestEngine(start: es == "0" || es == "-")

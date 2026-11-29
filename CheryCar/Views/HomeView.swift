@@ -327,12 +327,13 @@ struct HomeView: View {
     }
 
     // MARK: 主控制区（左：闪灯鸣笛 / 中：大圆启动 / 右：解锁-上锁）
-    // 启动已接通（A 线 engineState 命令，2026-11-28 抓包实证，走 PIN 流程）；闪灯鸣笛已按 Lu 要求
-    // 「点亮」（正常亮度、可按压），参数仍待 Lu 抓包后接通，不做假动作。
+    // 启动已接通（A 线 engineState 命令，2026-11-28 抓包实证，走 PIN 流程）；闪灯鸣笛
+    // v96 接通（A 线 findCar 命令，2026-11-29 09:06 抓包实证，走同一套 PIN 流程、
+    // 即发即走不轮询），不再是占位。
 
     private var heroControls: some View {
         HStack(alignment: .center, spacing: 0) {
-            sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛") {}
+            sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛") { store.requestFindCar() }
             Spacer()
             bigStartButton
             Spacer()
