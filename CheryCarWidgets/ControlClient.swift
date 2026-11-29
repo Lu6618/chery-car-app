@@ -35,6 +35,11 @@ enum WidgetCarClient {
     static let groupID = "group.8c6ed0795f944b89.5"
     static let credsKey = "shared.creds.v1"
     static let snapshotKey = "snapshot.v1"
+    /// v111 小组件忙碌标记（App Group）：被点格子的动作标识 + 时间戳，
+    /// Provider 渲染时据此把该格画成转圈「执行中」，>30 秒视为陈旧忽略
+    static let busyKey = "widgetBusy.v1"
+    /// 设置页「执行结果通知」开关（App Group，主 App 写、扩展读，缺省 = 开）
+    static let notifyEnabledKey = "notify.enabled.v1"
     private static let appId = "356309228802482809"
     private static let cloudriveBase = "https://cloudrivechery.mychery.com"
     private static let asdBase = "https://app-lioncloud.mychery.com/asd/v1"
@@ -379,8 +384,12 @@ enum WidgetCarClient {
         reloadControls()
     }
 
-    /// 本地通知（立即投递）：标题恒为 App 名，正文是结果文案 / 失败原文
+    /// 本地通知（立即投递）：标题恒为 App 名，正文是结果文案 / 失败原文。
+    /// v111：发送前先读设置页「执行结果通知」开关（App Group，主 App 写，
+    /// 缺省 = 开）；关了只跳过通知，执行 / 控件刷新 / 忙碌态都不受影响。
     private static func notify(_ text: String) {
+        if let defaults = UserDefaults(suiteName: groupID),
+           defaults.object(forKey: notifyEnabledKey) as? Bool == false { return }
         let content = UNMutableNotificationContent()
         content.title = "奇瑞车控"
         content.body = text
@@ -388,6 +397,26 @@ enum WidgetCarClient {
         let req = UNNotificationRequest(identifier: UUID().uuidString,
                                         content: content, trigger: nil)
         UNUserNotificationCenter.current().add(req)
+    }
+
+    // MARK: - v111 小组件忙碌标记（点下立刻转圈，只走小组件按钮路径）
+
+    /// 写忙碌标记并立刻重载小组件时间线：被点格子随即重渲染成转圈
+    /// 「执行中」。只由小组件按钮的 Intent 在任何网络请求之前调用；
+    /// 控制中心控件用的 Intent 不调这里，行为不受影响。
+    static func markBusy(_ action: String) {
+        guard let defaults = UserDefaults(suiteName: groupID) else { return }
+        defaults.set(["action": action, "ts": Date().timeIntervalSince1970], forKey: busyKey)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// 清忙碌标记并重载。各小组件 Intent 用 defer 收口——成功（快照已由
+    /// run 内 refreshSnapshot 回写，这里再重载一次保证最终渲染读的是
+    /// 清完标记的状态）/ Failure 抛错 / 任务取消都必经此地，不残留。
+    static func clearBusy() {
+        guard let defaults = UserDefaults(suiteName: groupID) else { return }
+        defaults.removeObject(forKey: busyKey)
+        WidgetCenter.shared.reloadAllTimelines()
     }
 
     /// 控制中心控件刷新：开关态读快照，动作后逐 kind 通知系统重读
@@ -538,6 +567,10 @@ struct LockCarWidgetIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "上锁"
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult {
+        // v111：进门先落忙碌标记（锁格与解锁共用同一格，标识同为 "lock"），
+        // defer 保证成功 / 失败 / 取消都清
+        WidgetCarClient.markBusy("lock")
+        defer { WidgetCarClient.clearBusy() }
         try await WidgetCarClient.performLock()
         return .result()
     }
@@ -547,6 +580,8 @@ struct UnlockCarWidgetIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "解锁"
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("lock")
+        defer { WidgetCarClient.clearBusy() }
         try await WidgetCarClient.performUnlock()
         return .result()
     }
@@ -574,7 +609,35 @@ struct AirToggleWidgetIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "空调开关"
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult {
+        // 前置读车况阶段也在标记覆盖内（它失败同样要清，defer 一并收口）
+        WidgetCarClient.markBusy("air")
+        defer { WidgetCarClient.clearBusy() }
         try await WidgetCarClient.performAirToggle()
+        return .result()
+    }
+}
+
+/// 小组件专用启动 Intent（v111）：与控制中心共用的 StartEngineWidgetIntent
+/// 只差进门先写忙碌标记 + defer 清理；控制中心继续用原 Intent，不受影响。
+struct WidgetStartEngineIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "远程启动"
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("start")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performEngineStart()
+        return .result()
+    }
+}
+
+/// 小组件专用寻车 Intent（v111）：同上，只差忙碌标记
+struct WidgetFindCarIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "寻车"
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("find")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performFindCar()
         return .result()
     }
 }

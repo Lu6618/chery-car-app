@@ -40,6 +40,9 @@ struct CarShowcase: View {
     var demoLights: Bool? = nil
     /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式
     var onEnterDemo: (() -> Void)? = nil
+    /// 控制页空调内饰模式（v111）：HomeView 的 acInterior 状态——true 时
+    /// 请 SceneCarView 的 Coordinator 钻入座舱、俯视胎压标签淡出
+    var interiorRequested: Bool = false
 
     /// 车模外观参数组（传给 SceneCarView；Equatable 供 updateUIView 按值检测变化）
     private var appearance: ModelAppearance {
@@ -109,6 +112,8 @@ struct CarShowcase: View {
                              demoState: demoState,
                              demoLights: demoLights,
                              onTwoFingerDoubleTap: onEnterDemo,
+                             interiorRequested: interiorRequested,
+                             airOn: store.airOn,
                              onWheelAnchors: { pts, r in
                                  wheelAnchors = pts
                                  wheelRadiusPt = r
@@ -118,7 +123,9 @@ struct CarShowcase: View {
                     showTires = top
                     onTopModeChange?(top)
                 }
-                if topView {
+                if topView && !interiorRequested {
+                    // v111：钻入内饰模式时俯视胎压标签淡出（仍是俯视页签下，
+                    // 靠 interiorRequested 区分；相机飞回后随状态恢复）
                     tireCorners
                 }
             } else {
@@ -313,6 +320,12 @@ private struct SceneCarView: UIViewRepresentable {
     var demoLights: Bool? = nil
     /// 双指双击车模 → 进入演示模式（Coordinator 手势回调）
     var onTwoFingerDoubleTap: (() -> Void)? = nil
+    /// 控制页空调内饰模式（v111）：true = 请 Coordinator 把相机从俯视
+    /// 钻入座舱（原地过渡，不跳页）；false = 反向飞回俯视。HomeView 的
+    /// acInterior 状态直达这里，Coordinator 内部按 phase 对账执行
+    var interiorRequested: Bool = false
+    /// 空调实时开关（内饰模式下驱动出风口气流；= store.airOn）
+    var airOn: Bool = false
     /// 俯视胎压标签锚点（v89）：Coordinator 每帧按当前有效 scale 下的真实
     /// 轮位投影出 [左前, 右前, 左后, 右后] 屏幕点 + 轮胎屏幕半径，标签据此贴轮
     var onWheelAnchors: (([CGPoint], CGFloat) -> Void)? = nil
@@ -369,6 +382,8 @@ private struct SceneCarView: UIViewRepresentable {
         ambient.light?.type = .ambient
         ambient.light?.intensity = 100
         scene.rootNode.addChildNode(ambient)
+        // v111：内饰钻入模式要单独压这两盏的强度（座舱克制打光），留引用
+        context.coordinator.ambientNode = ambient
 
         let key = SCNNode()
         key.light = SCNLight()
@@ -377,6 +392,7 @@ private struct SceneCarView: UIViewRepresentable {
         key.position = SCNVector3(6, 10, 4)
         key.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(key)
+        context.coordinator.keyNode = key
 
         let spot = SCNNode()
         spot.light = SCNLight()
@@ -424,6 +440,12 @@ private struct SceneCarView: UIViewRepresentable {
             context.coordinator.appliedAppearance = appearance
             scene.rootNode.addChildNode(pivot)
             context.coordinator.setCarPivot(pivot)
+            // v111：内饰模式出风口气流的容器（挂场景根，每帧由 Coordinator
+            // 同步成 pivot 的 presentation 变换，粒子才贴得住带 π yaw 的车）
+            let airflowBox = SCNNode()
+            scene.rootNode.addChildNode(airflowBox)
+            context.coordinator.airflowContainer = airflowBox
+            context.coordinator.interiorFX.buildAirflow(into: airflowBox)
             context.coordinator.setModelScale(Float(modelScale))
             context.coordinator.plateMaterials = Self.applyPlateTexture(to: pivot, text: plate)
             context.coordinator.currentPlate = plate
@@ -448,15 +470,25 @@ private struct SceneCarView: UIViewRepresentable {
         // （内部按 bg 去重）——纯色背景 + 纯色地面（v81 口径）
         context.coordinator.applyBackground(bg: bg, view: uiView)
         // 视角按板块宽高比校正：3/4 视图锁定水平视角 55°（全屏竖板块下车不被左右裁切、
-        // 默认大小由相机距离决定），俯视保持 60°（大小与之前带状布局一致）
-        if let cam = context.coordinator.cameraNode?.camera,
-           uiView.bounds.width > 0, uiView.bounds.height > 0 {
-            let aspect = Float(uiView.bounds.width / uiView.bounds.height)
-            cam.fieldOfView = context.coordinator.isTopView ? 60
-                : CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
+        // 默认大小由相机距离决定），俯视保持 60°（大小与之前带状布局一致）。
+        // v111 内饰模式：phase 2 固定 57（与空调页同口径）；phase 1 是钻入/
+        // 退出过渡中，FOV 与环境强度都归过渡事务管，这里不插手防打架
+        if context.coordinator.interiorPhase == 2 {
+            context.coordinator.cameraNode?.camera?.fieldOfView = 57
+            uiView.scene?.lightingEnvironment.intensity = InteriorSceneView.interiorEnvIntensity
+        } else if context.coordinator.interiorPhase == 0 {
+            if let cam = context.coordinator.cameraNode?.camera,
+               uiView.bounds.width > 0, uiView.bounds.height > 0 {
+                let aspect = Float(uiView.bounds.width / uiView.bounds.height)
+                cam.fieldOfView = context.coordinator.isTopView ? 60
+                    : CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
+            }
+            uiView.scene?.lightingEnvironment.intensity =
+                Self.envIntensity(bg) * (context.coordinator.isTopView ? 0.35 : 1.0)
         }
-        uiView.scene?.lightingEnvironment.intensity =
-            Self.envIntensity(bg) * (context.coordinator.isTopView ? 0.35 : 1.0)
+        // 内饰模式对账（v111）：HomeView 的 acInterior 经 CarShowcase 直达
+        context.coordinator.airOnFlag = airOn
+        context.coordinator.setInteriorRequested(interiorRequested)
         // 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）任一变化：
         // 整组重建材质（v72：新建材质对象整体替换，不原地改已渲染材质）
         if context.coordinator.appliedAppearance != appearance
@@ -771,7 +803,16 @@ private struct SceneCarView: UIViewRepresentable {
         /// 系数从 0.8 改 0.7（v89）也自动跟随，不再按旧足迹写死位置
         func renderer(_ renderer: SCNSceneRenderer, didRenderScene scene: SCNScene,
                       atTime time: TimeInterval) {
-            guard isTop, let view = renderer as? SCNView, let pivot = carPivot else { return }
+            // 内饰模式（v111）：气流容器跟 pivot 的 presentation 变换对齐
+            //（俯视 π yaw + 过渡中的 scale 插值都实时跟随），气流开关
+            // 吃 airOnFlag，环视惯性在 interiorFX 的渲染回调里积分
+            if interiorPhase == 2, let pivot = carPivot {
+                airflowContainer?.transform = pivot.presentation.transform
+                interiorFX.setAirflow(on: airOnFlag, animated: true)
+                interiorFX.renderer(renderer, didRenderScene: scene, atTime: time)
+            }
+            guard isTop, interiorPhase == 0,
+                  let view = renderer as? SCNView, let pivot = carPivot else { return }
             let pres = pivot.presentation
             var pts: [CGPoint] = []
             for c in Self.wheelCenters {
@@ -798,6 +839,189 @@ private struct SceneCarView: UIViewRepresentable {
         private weak var carPivot: SCNNode?
         weak var scnView: SCNView?
         weak var spotNode: SCNNode?
+        /// 环境光 / 主方向光节点（v111：内饰模式单独压强，makeUIView 注入）
+        weak var ambientNode: SCNNode?
+        weak var keyNode: SCNNode?
+
+        // MARK: 内饰钻入模式（v111：控制页空调瓷砖原地过渡，覆盖 v109 的跳页落点）
+        //
+        // Lu 定：点控制页「空调」不跳二级页——本场景相机从俯视位钻进
+        // 座舱（终点 = 空调页同套内饰机位，pivot 局部 (0,1.17,−0.32) →
+        // (0,0.80,1.00)、FOV 57），九宫格下沉、空调卡上浮（HomeView 侧）。
+        // 动画语言与 setTop 同族：单段 SCNTransaction 0.5s easeInEaseOut；
+        // 全程两段（俯视 → 车头前 → 钻入）≈1s，路径从车头方向贴着风挡
+        // 进舱（穿透明玻璃可接受，不穿车顶/立柱实体）；退出严格反向。
+        // 钻入后：内饰玻璃浅透材质、克制打光（与空调页 InteriorSceneView
+        // 同一套数值，防过曝）、模型 scale 回 1.0、出风口气流与拖动
+        // 环视（interiorFX）全部在本场景生效；俯视的点按切视角/捏合/
+        // 轨道拖动在 phase != 0 时全部让位。
+
+        /// 内饰协调器（气流 + 环视，与空调页同类不同实例）
+        let interiorFX = InteriorCoordinator()
+        /// 气流容器（场景根；renderer 里每帧同步 pivot 的 presentation 变换）
+        weak var airflowContainer: SCNNode?
+        /// 0 = 非内饰；1 = 钻入/退出过渡中；2 = 内饰中
+        private(set) var interiorPhase = 0
+        /// 模型 scale 口径开关（applyModelScale 读它：内饰恒 1.0）
+        private var interiorMode = false
+        /// 空调实时开关（updateUIView 注入，驱动内饰气流）
+        var airOnFlag = false
+        /// 内饰玻璃材质（钻入时整体换上，退出靠外观重建从 pristine 恢复）
+        private var interiorGlassMat: SCNMaterial?
+
+        /// HomeView 的 acInterior 对账入口（updateUIView 高频调用，按 phase 去重）
+        func setInteriorRequested(_ requested: Bool) {
+            if requested, interiorPhase == 0, isTop { enterInterior() }
+            if !requested, interiorPhase == 2 { exitInterior() }
+        }
+
+        /// pivot 局部（归一化 carRoot 空间）→ 世界空间：俯视时 pivot 带
+        /// π yaw 且 scale 随模式变，内饰机位必须经它换算才贴得住车
+        private func pivotWorld(_ local: SCNVector3) -> SCNVector3 {
+            carPivot?.convertPosition(local, to: nil) ?? local
+        }
+
+        /// 内饰机位（pivot 局部，与空调页 InteriorSceneView 同值）
+        private static let interiorCamPos = SCNVector3(0, 1.17, -0.32)
+        private static let interiorCamTarget = SCNVector3(0, 0.80, 1.00)
+        /// 中转机位（pivot 局部）：车头正前方外、平视座舱——钻入第一段
+        /// 飞到这里，第二段沿风挡面进舱，全程不碰车顶/立柱实体几何
+        private static let interiorFrontPos = SCNVector3(0, 1.35, 5.4)
+        private static let interiorFrontTarget = SCNVector3(0, 0.75, 0.3)
+
+        private func enterInterior() {
+            guard let cam = cameraNode, let pivot = carPivot else { return }
+            interiorPhase = 1
+            interiorMode = true
+            pivot.removeAction(forKey: "spin")
+            // 第一段（0.5s，setTop 同曲线）：俯视 → 车头前平视；模型 scale
+            // 同事务内 0.7 → 1.0（applyModelScale 读 interiorMode），车在
+            // 镜头前长大，钻入感由此而来；FOV 回 3/4 口径
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.5
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            applyModelScale()
+            if let bounds = scnView?.bounds, bounds.width > 0, bounds.height > 0 {
+                let aspect = Float(bounds.width / bounds.height)
+                cam.camera?.fieldOfView = CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
+            }
+            Self.setCamera(cam, position: pivotWorld(Self.interiorFrontPos),
+                           target: pivotWorld(Self.interiorFrontTarget), up: SCNVector3(0, 1, 0))
+            SCNTransaction.completionBlock = { [weak self] in self?.enterInteriorStageB() }
+            SCNTransaction.commit()
+        }
+
+        private func enterInteriorStageB() {
+            guard interiorPhase == 1, let cam = cameraNode else { return }
+            // 玻璃/打光在第二段开始时切内饰口径：相机还在车外，换浅透
+            // 玻璃后正好透过风挡钻入；打光与空调页同一套克制数值
+            applyInteriorGlassSwap()
+            if let scene = scnView?.scene {
+                scene.lightingEnvironment.intensity = InteriorSceneView.interiorEnvIntensity
+            }
+            ambientNode?.light?.intensity = 60
+            keyNode?.light?.intensity = 320
+            spotNode?.light?.intensity = 60
+            cam.camera?.exposureOffset = -0.25
+            // 环视基准按 pivot 世界变换换算（俯视 π yaw 下车头朝 −Z，
+            // 机位/朝向必须跟着车走）；气流开关同步备好
+            interiorFX.cameraNode = cam
+            interiorFX.setInteriorBasis(position: pivotWorld(Self.interiorCamPos),
+                                        target: pivotWorld(Self.interiorCamTarget),
+                                        apply: false)
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.5
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            cam.camera?.fieldOfView = 57
+            Self.setCamera(cam, position: pivotWorld(Self.interiorCamPos),
+                           target: pivotWorld(Self.interiorCamTarget), up: SCNVector3(0, 1, 0))
+            SCNTransaction.completionBlock = { [weak self] in
+                guard let self, self.interiorPhase == 1 else { return }
+                self.interiorPhase = 2
+                self.interiorFX.lookAroundEnabled = true
+            }
+            SCNTransaction.commit()
+        }
+
+        private func exitInterior() {
+            guard let cam = cameraNode else { return }
+            interiorPhase = 1
+            interiorFX.lookAroundEnabled = false
+            // 第一段反向（0.5s）：座舱 → 车头前平视（玻璃/打光先留内饰
+            // 口径，相机退出路径上仍隔着浅透玻璃看，画面不跳）
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.5
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            cam.camera?.fieldOfView = 60
+            Self.setCamera(cam, position: pivotWorld(Self.interiorFrontPos),
+                           target: pivotWorld(Self.interiorFrontTarget), up: SCNVector3(0, 1, 0))
+            SCNTransaction.completionBlock = { [weak self] in self?.exitInteriorStageB() }
+            SCNTransaction.commit()
+        }
+
+        private func exitInteriorStageB() {
+            guard interiorPhase == 1, let cam = cameraNode else { return }
+            // 相机已出舱：玻璃靠外观重建从 pristine 恢复深膜口径，打光
+            // 回俯视账（环境 ×0.35、spot 120，与 setTop 的俯视值一致）
+            if let paint = appliedPaint, let appearance = appliedAppearance {
+                reapplyAppearance(paint: paint, appearance: appearance)
+            }
+            if let scene = scnView?.scene {
+                scene.lightingEnvironment.intensity = baseEnvIntensity * 0.35
+            }
+            ambientNode?.light?.intensity = 100
+            keyNode?.light?.intensity = 600
+            spotNode?.light?.intensity = 120
+            cam.camera?.exposureOffset = 0
+            interiorFX.setAirflow(on: false, animated: true)
+            interiorMode = false
+            // 第二段（0.5s）：车头前 → 俯视位（与 setTop 进俯视同一落点/
+            // 同 up 口径）；scale 同事务回 0.7
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.5
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            applyModelScale()
+            restPos = SCNVector3(0, 7.9, 1.72)
+            restTarget = SCNVector3(0, 0.3, 1.7)
+            restUp = SCNVector3(0, 0, -1)
+            Self.setCamera(cam, position: restPos, target: restTarget, up: restUp)
+            SCNTransaction.completionBlock = { [weak self] in
+                guard let self, self.interiorPhase == 1 else { return }
+                self.interiorPhase = 0
+            }
+            SCNTransaction.commit()
+        }
+
+        /// 内饰玻璃换装：与 InteriorSceneView.applyInteriorGlass 同口径
+        /// （浅透 0.20、双面；灯组玻璃不碰）。材质新建整体替换，沿全
+        /// App 材质纪律；退出时不单独恢复——reapplyAppearance 从
+        /// pristine 副本整组重建，玻璃自然回深膜口径
+        private func applyInteriorGlassSwap() {
+            guard let pivot = carPivot else { return }
+            let mat: SCNMaterial
+            if let cached = interiorGlassMat {
+                mat = cached
+            } else {
+                let m = SCNMaterial()
+                m.lightingModel = .physicallyBased
+                m.diffuse.contents = UIColor(red: 0.62, green: 0.70, blue: 0.76, alpha: 1)
+                m.metalness.contents = 0.1
+                m.roughness.contents = 0.05
+                m.transparency = 0.20
+                m.transparent.contents = nil
+                m.transparencyMode = .aOne
+                m.isDoubleSided = true
+                interiorGlassMat = m
+                mat = m
+            }
+            for node in geometryNodes(pivot) {
+                let name = (node.name ?? "").lowercased()
+                if name.contains("glass"),
+                   !name.contains("weideng"), !name.contains("qiandadeng") {
+                    node.geometry?.materials = [mat]
+                }
+            }
+        }
         /// 车漆材质（车身颜色变更时同步换色）与前后牌照材质（车牌号变更时同步重绘）
         var paintMaterials: [SCNMaterial] = []
         var plateMaterials: [SCNMaterial] = []
@@ -869,6 +1093,13 @@ private struct SceneCarView: UIViewRepresentable {
             demoTap.cancelsTouchesInView = false
             demoTap.delegate = self
             view.addGestureRecognizer(demoTap)
+            // 内饰环视拖动（v111）：与轨道 pan 并存——主 pan 在内饰
+            // phase != 0 时直接让位，本识别器靠 interiorFX 的
+            // lookAroundEnabled 把关（仅内饰 phase 2 为开），互不打架
+            let interiorPan = UIPanGestureRecognizer(target: interiorFX,
+                action: #selector(InteriorCoordinator.handleInteriorPan(_:)))
+            interiorPan.delegate = self
+            view.addGestureRecognizer(interiorPan)
         }
 
         /// 双指双击 → 进入演示模式（仅正视；俯视是车控面板的地盘，不进）
@@ -880,7 +1111,8 @@ private struct SceneCarView: UIViewRepresentable {
 
         /// 双指捏合缩放：相机沿视线推近/拉远（倍率钳制 0.6–1.7，Lu v39 定上限再收一点），松手平滑弹回默认距离
         @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
-            guard let cam = cameraNode else { return }
+            // v111：内饰模式下捏合不缩放（机位钉死座舱内）
+            guard interiorPhase == 0, let cam = cameraNode else { return }
             switch g.state {
             case .changed:
                 let dx = restPos.x - restTarget.x, dy = restPos.y - restTarget.y, dz = restPos.z - restTarget.z
@@ -939,7 +1171,9 @@ private struct SceneCarView: UIViewRepresentable {
 
         private func applyModelScale() {
             guard let pivot = carPivot else { return }
-            let v = baseScale * (isTop ? 0.7 : userScale)
+            // v111：内饰模式恒 1.0——内饰机位/气流锚点都是归一化空间
+            // 原值，只有系数回到 1.0 时它们才与车体严丝合缝
+            let v = baseScale * (interiorMode ? 1.0 : (isTop ? 0.7 : userScale))
             pivot.scale = SCNVector3(v, v, v)
         }
 
@@ -1352,6 +1586,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 取消 v32 的无限制 orbit）。俯仰方位固定在 3/4 平面内，up 恒为世界向上。
         /// 拖动时暂停自转；松手时相机平滑恢复到固定 3/4 视角并立即恢复自转（Lu v32 要求）。
         @objc private func handlePan(_ g: UIPanGestureRecognizer) {
+            // v111：内饰模式（钻入全程）轨道拖动让位给环视拖动
+            guard interiorPhase == 0 else { return }
             guard !isTop, let pivot = carPivot, let view = g.view else { return }
             switch g.state {
             case .began:
@@ -1423,6 +1659,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 单击车辆：在俯视 / 3/4 视角间原地切换（首页下方内容随之换成车控面板 / 常规内容）。
         /// 刚拖动结束的那一下不触发（防误触）。
         @objc private func handleTap(_ g: UITapGestureRecognizer) {
+            // v111：内饰模式下点按不切视角（钻入/内饰中/退出全程）
+            guard interiorPhase == 0 else { return }
             if Date().timeIntervalSince(lastPanEnd) < 0.25 { return }
             // 顶部顶栏带是浮层 UI（车名 / 设置按钮）：点在那一带落空时不触发视角切换，
             // 治「点击车辆名称有时会点进俯视图」（Lu v44）
@@ -1434,6 +1672,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 俯视 / 3/4 视角切换（0.5 秒过渡，v44 提速）：进俯视先同步真实 yaw 再就近对齐车头朝上，
         /// 相机飞到正上方；回 3/4 视角后恢复慢速自转。
         func setTop(_ top: Bool) {
+            // v111：内饰钻入全程不许切视角（handleTap 已挡，这里双保险）
+            guard interiorPhase == 0 else { return }
             guard let cam = cameraNode, let pivot = carPivot else { return }
             isTop = top
             pivot.removeAction(forKey: "spin")
@@ -2128,6 +2368,14 @@ private struct SceneCarView: UIViewRepresentable {
 /// 出风口气流（展示层）：airflowOn（= condition 的 airState 为开）时从四个
 /// 出风口发出半透明流线粒子，朝座舱缓缓漂移、边走边长、首尾淡入淡出；
 /// 关时整体约 0.8 秒淡出。粒子锚点同为实测值（仪表台朝舱面逐区求得）。
+/// v111 两修（Lu v110 实机截图）：① 过曝——首页口径的环境强度（深底
+/// 0.7 + 亮带环境图）+ 环境光 140 + 座舱点光 240 灌进浅色内饰座舱，
+/// 整个舱糊成一片白、纹理层次全灭；改内饰专用克制打光（环境固定
+/// 0.30、环境光 60、主光 320 塑形、点光 80、曝光 −0.25、背景深色
+/// 兜底），贴图链本身经核查真实生效（与首页同一条外观管线），病根
+/// 纯在光强账。② 视角可拖动环视（InteriorCoordinator 环视段）：一指
+/// 拖动原地转头，yaw ±1.0 rad / 总 pitch [−0.60, +0.30] rad 钳制，
+/// 松手轻惯性、停在当前角度。
 struct InteriorSceneView: UIViewRepresentable {
     let bg: UIColor
     let paint: UIColor
@@ -2135,6 +2383,26 @@ struct InteriorSceneView: UIViewRepresentable {
     let airflowOn: Bool
 
     func makeCoordinator() -> InteriorCoordinator { InteriorCoordinator() }
+
+    /// 内饰场景背景（v111 过曝修复）：与页面背景一致，但浅底兜底回
+    /// 石墨——座舱外的露出区若是纯白/浅色，与压暗后的座舱一对比会
+    /// 显得整片发白（Lu v110 实机截图：3D 区顶部未被座舱覆盖处纯白，
+    /// 而页面本身是石墨底——那截白就是场景背景在跟随浅色环境图 /
+    /// 高环境强度下被冲出来的观感源头之一）
+    static func resolvedBg(_ bg: UIColor) -> UIColor {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard bg.getRed(&r, green: &g, blue: &b, alpha: &a) else { return bg }
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return lum > 0.6 ? UIColor(red: 0.208, green: 0.208, blue: 0.227, alpha: 1) : bg
+    }
+
+    /// 内饰场景专用环境强度（v111 过曝修复）：固定 0.30，不再跟首页
+    /// 的 bg 提亮口径（深底 0.7）走——首页那套环境图带一条 0.80 亮带，
+    /// 0.7 灌进座舱后浅色 PBR 内饰（漫反射贴图本身就亮）直接冲白，
+    /// 纹理与明暗层次全灭（Lu v110 截图实证）。贴图链本身没问题：
+    /// prepareInteriorPivot 与首页同一条管线，Interior_Map_1 的
+    /// diffuse / 预染色贴图都真实生效，病根纯在光强账。
+    static let interiorEnvIntensity: CGFloat = 0.30
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
@@ -2147,34 +2415,48 @@ struct InteriorSceneView: UIViewRepresentable {
         view.delegate = context.coordinator
 
         let scene = SCNScene()
-        scene.background.contents = bg
+        scene.background.contents = Self.resolvedBg(bg)
         scene.lightingEnvironment.contents = Self.environmentImage()
-        scene.lightingEnvironment.intensity = Self.envIntensity(bg)
+        scene.lightingEnvironment.intensity = Self.interiorEnvIntensity
         view.scene = scene
 
-        // 相机：车内定点（参数依据见类型头注）
+        // 相机：车内定点（参数依据见类型头注）；v111 加曝光补偿 −0.25
+        // 兜底压高光（渲染器若忽略该属性也无害），视角可一指拖动环视
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.fieldOfView = 57
         camNode.camera?.zNear = 0.05
         camNode.camera?.zFar = 30
+        camNode.camera?.exposureOffset = -0.25
         SceneCarView.Coordinator.setCamera(camNode,
             position: SCNVector3(0, 1.17, -0.32),
             target: SCNVector3(0, 0.80, 1.00),
             up: SCNVector3(0, 1, 0))
         scene.rootNode.addChildNode(camNode)
+        context.coordinator.cameraNode = camNode
+        context.coordinator.lookAroundEnabled = true
+        context.coordinator.setInteriorBasis(position: SCNVector3(0, 1.17, -0.32),
+                                             target: SCNVector3(0, 0.80, 1.00))
+        // 拖动环视只挂这块 3D 视图：ACView 是 VStack 非滚动容器、
+        // 底部渐变 overlay 已 allowsHitTesting(false)，无手势冲突
+        let pan = UIPanGestureRecognizer(target: context.coordinator,
+                                         action: #selector(InteriorCoordinator.handleInteriorPan(_:)))
+        view.addGestureRecognizer(pan)
 
-        // 灯光：环境 + 主方向光（与首页同路）+ 座舱内一点柔光，提亮仪表台阴影面
+        // 灯光（v111 过曝修复，内饰专用克制打光）：环境 140 → 60、
+        // 主方向光 520 → 320（保留给仪表台/方向盘塑形）、座舱点光
+        // 240 → 80（原值离浅色顶棚/台面只有约 1 m，衰减区内全是
+        // 高光冲白）。目标：浅色内饰仍是浅色，但阴影层次读得出来
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
-        ambient.light?.intensity = 140
+        ambient.light?.intensity = 60
         scene.rootNode.addChildNode(ambient)
 
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
-        key.light?.intensity = 520
+        key.light?.intensity = 320
         key.position = SCNVector3(6, 10, 4)
         key.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(key)
@@ -2182,7 +2464,7 @@ struct InteriorSceneView: UIViewRepresentable {
         let cabin = SCNNode()
         cabin.light = SCNLight()
         cabin.light?.type = .omni
-        cabin.light?.intensity = 240
+        cabin.light?.intensity = 80
         cabin.light?.attenuationStartDistance = 0.4
         cabin.light?.attenuationEndDistance = 3.4
         cabin.position = SCNVector3(0, 1.12, -0.15)
@@ -2196,16 +2478,17 @@ struct InteriorSceneView: UIViewRepresentable {
             Self.applyInteriorGlass(pivot)
             scene.rootNode.addChildNode(pivot)
         }
-        context.coordinator.buildAirflow(in: scene)
+        context.coordinator.buildAirflow(into: scene.rootNode)
         context.coordinator.setAirflow(on: airflowOn, animated: false)
         return view
     }
 
     func updateUIView(_ uiView: SCNView, context: Context) {
+        let resolved = Self.resolvedBg(bg)
         if let scene = uiView.scene,
-           (scene.background.contents as? UIColor)?.isEqual(bg) != true {
-            scene.background.contents = bg
-            scene.lightingEnvironment.intensity = Self.envIntensity(bg)
+           (scene.background.contents as? UIColor)?.isEqual(resolved) != true {
+            scene.background.contents = resolved
+            scene.lightingEnvironment.intensity = Self.interiorEnvIntensity
         }
         context.coordinator.setAirflow(on: airflowOn, animated: true)
     }
@@ -2259,18 +2542,18 @@ struct InteriorSceneView: UIViewRepresentable {
         }
     }
 
-    /// 深色背景下提一点环境光强（与首页 envIntensity 同口径）
-    private static func envIntensity(_ bg: UIColor) -> CGFloat {
-        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
-        guard bg.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 0.38 }
-        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-        return lum < 0.45 ? 0.7 : 0.38
-    }
 }
 
-/// 车内视角的气流协调器（v109）：只管出风口流线粒子。空调开 → 整体约
-/// 0.8 秒淡入、粒子持续循环漂移；空调关 → 淡出后停更（渲染回调里直接
-/// 跳过，零持续开销）。粒子克制：4 个出风口 × 12 条 = 48 条小流线。
+/// 车内视角协调器（v109 气流；v111 追加拖动环视）：出风口流线粒子 +
+/// 内饰相机原地环视。气流：空调开 → 整体约 0.8 秒淡入、粒子持续循环
+/// 漂移；空调关 → 淡出后停更（渲染回调里直接跳过，零持续开销）。
+/// 粒子克制：4 个出风口 × 12 条 = 48 条小流线。
+/// 环视（v111，Lu 定：视角要可以拖动）：一指拖动改相机 yaw/pitch，
+/// 相机位置钉死在基准位（只转头不挪窝，不会穿出座舱）；yaw 钳 ±1.0
+/// rad、总 pitch 钳 [−0.60, +0.30] rad（基准 pitch 约 −0.273）；松手
+/// 带轻微惯性（指数衰减 ≈2.8/s），停在当前角度不回弹。基准位/朝向经
+/// setInteriorBasis 注入：空调页 = 归一化空间原值；控制页钻入模式 =
+/// 主 Coordinator 按 pivot 世界变换换算后的值（俯视时 pivot 带 π yaw）。
 final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
     private struct Particle {
         let node: SCNNode
@@ -2285,6 +2568,106 @@ final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
     private var targetLevel: Float = 0
     private var lastTime: TimeInterval = 0
 
+    // MARK: 环视（v111）
+
+    /// 内饰相机节点（空调页 makeUIView / 控制页钻入 stage B 时注入）
+    weak var cameraNode: SCNNode?
+    /// 环视开关：空调页恒开；控制页仅钻入完成（phase 2）时开
+    var lookAroundEnabled = false
+    /// 基准机位与朝向（世界空间）：位置全程不动，朝向 = 基准向先绕
+    /// 世界 Y 转 yaw、再绕（随 yaw 转过的）屏幕右轴转 pitchOff
+    private var basePos = SCNVector3(0, 1.17, -0.32)
+    private var baseDir = SCNVector3(0, -0.2699, 0.9629)   // (0,−0.37,1.32) 归一化
+    private var basePitch: Float = -0.273                   // atan2(−0.37, 1.32)
+    private var yaw: Float = 0
+    private var pitchOff: Float = 0
+    private var velYaw: Float = 0
+    private var velPitch: Float = 0
+    private var dragStartYaw: Float = 0
+    private var dragStartPitchOff: Float = 0
+    private var lastAppliedYaw: Float = .nan
+    private var lastAppliedPitchOff: Float = .nan
+
+    /// 注入基准机位/朝向并复位环视角度（进入内饰模式时调）。
+    /// apply = false：只记账不落相机——控制页钻入的第二段要靠事务把
+    /// 相机从车头前平滑飞进座舱，这里先落位会把动画起点直接瞬移掉
+    func setInteriorBasis(position: SCNVector3, target: SCNVector3, apply: Bool = true) {
+        basePos = position
+        baseDir = Self.norm(SCNVector3(target.x - position.x,
+                                       target.y - position.y,
+                                       target.z - position.z))
+        let horiz = sqrt(baseDir.x * baseDir.x + baseDir.z * baseDir.z)
+        basePitch = atan2(baseDir.y, horiz)
+        yaw = 0; pitchOff = 0; velYaw = 0; velPitch = 0
+        lastAppliedYaw = .nan; lastAppliedPitchOff = .nan
+        if apply { applyInteriorCamera() }
+    }
+
+    private static func norm(_ a: SCNVector3) -> SCNVector3 {
+        let l = sqrt(a.x * a.x + a.y * a.y + a.z * a.z)
+        return l > 0 ? SCNVector3(a.x / l, a.y / l, a.z / l) : a
+    }
+
+    private static func cross(_ a: SCNVector3, _ b: SCNVector3) -> SCNVector3 {
+        SCNVector3(a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x)
+    }
+
+    /// Rodrigues 旋转（与 SceneCarView.Coordinator.vrotate 同式，本类独立一份）
+    private static func rotate(_ v: SCNVector3, axis: SCNVector3, angle: Float) -> SCNVector3 {
+        let c = cos(angle), s = sin(angle)
+        let kxv = cross(axis, v)
+        let kdv = axis.x * v.x + axis.y * v.y + axis.z * v.z
+        return SCNVector3(v.x * c + kxv.x * s + axis.x * kdv * (1 - c),
+                          v.y * c + kxv.y * s + axis.y * kdv * (1 - c),
+                          v.z * c + kxv.z * s + axis.z * kdv * (1 - c))
+    }
+
+    /// pitchOff 钳制：总 pitch（basePitch + pitchOff）∈ [−0.60, +0.30]
+    private func clampedPitchOff(_ v: Float) -> Float {
+        min(max(v, -0.60 - basePitch), 0.30 - basePitch)
+    }
+
+    /// 按当前 yaw/pitchOff 落相机（位置恒基准位，只有朝向变）
+    private func applyInteriorCamera() {
+        guard let cam = cameraNode else { return }
+        if yaw == lastAppliedYaw, pitchOff == lastAppliedPitchOff { return }
+        lastAppliedYaw = yaw; lastAppliedPitchOff = pitchOff
+        let up = SCNVector3(0, 1, 0)
+        let dir1 = Self.rotate(baseDir, axis: up, angle: yaw)
+        // 屏幕右轴（与 Coordinator.setCamera 的基向量口径一致：x = up × z，
+        // z = −dir）：先按基准向算、再随 yaw 一起转，保证俯仰轴跟着视线走
+        let baseRight = Self.norm(Self.cross(up, SCNVector3(-baseDir.x, -baseDir.y, -baseDir.z)))
+        let right = Self.rotate(baseRight, axis: up, angle: yaw)
+        let dir = Self.rotate(dir1, axis: right, angle: pitchOff)
+        SceneCarView.Coordinator.setCamera(cam, position: basePos,
+            target: SCNVector3(basePos.x + dir.x, basePos.y + dir.y, basePos.z + dir.z),
+            up: up)
+    }
+
+    /// 一指拖动环视（挂在内饰 SCNView 上；控制页由主 Coordinator 的
+    /// attach 转挂本处理，靠 lookAroundEnabled 把关，不与俯视手势打架）
+    @objc func handleInteriorPan(_ g: UIPanGestureRecognizer) {
+        guard lookAroundEnabled, let view = g.view else { return }
+        switch g.state {
+        case .began:
+            dragStartYaw = yaw
+            dragStartPitchOff = pitchOff
+            velYaw = 0; velPitch = 0
+        case .changed:
+            let t = g.translation(in: view)
+            // 拖右 → 视线右转（yaw 负向，见类头注的轴向推导）；拖上（ty<0）→ 抬头
+            yaw = min(max(dragStartYaw - Float(t.x) * 0.0032, -1.0), 1.0)
+            pitchOff = clampedPitchOff(dragStartPitchOff - Float(t.y) * 0.0032)
+            applyInteriorCamera()
+        case .ended, .cancelled, .failed:
+            let v = g.velocity(in: view)
+            velYaw = min(max(-Float(v.x) * 0.0032, -2.2), 2.2)
+            velPitch = min(max(-Float(v.y) * 0.0032, -2.2), 2.2)
+        default:
+            break
+        }
+    }
+
     /// 出风口锚点（归一化 carRoot 空间，usd-core 实测仪表台朝舱面分区求得）：
     /// origin 贴出风口口沿、dir 朝座舱（−Z 为主，带轻微下沉与外扩）、
     /// angle 是流线在屏幕面内的倾角（气流朝观者下方散开的观感）。
@@ -2297,7 +2680,11 @@ final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
     /// 单条流线的漂移行程（归一化单位）
     private static let travel: Float = 0.52
 
-    func buildAirflow(in scene: SCNScene) {
+    /// 气流粒子建在 container 下（粒子坐标 = 归一化 carRoot 空间）：
+    /// 空调页 container = 场景根（恒等变换）；控制页 container 由主
+    /// Coordinator 每帧同步成 pivot 的 presentation 变换——俯视 pivot
+    /// 带 π yaw、scale 随模式变，粒子贴着车走全靠这层容器对齐。
+    func buildAirflow(into container: SCNNode) {
         let texture = Self.streakTexture()
         for vent in Self.vents {
             let l = sqrt(vent.dir.x * vent.dir.x + vent.dir.y * vent.dir.y + vent.dir.z * vent.dir.z)
@@ -2315,7 +2702,7 @@ final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
                 let node = SCNNode(geometry: geo)
                 node.eulerAngles.z = vent.angle
                 node.opacity = 0
-                scene.rootNode.addChildNode(node)
+                container.addChildNode(node)
                 particles.append(Particle(
                     node: node, origin: vent.origin, dir: dir,
                     phase: Float(i) * 1.7,
@@ -2334,6 +2721,20 @@ final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
                   atTime time: TimeInterval) {
         let dt = lastTime == 0 ? 0.016 : min(time - lastTime, 0.05)
         lastTime = time
+        // 环视惯性（v111）：松手后角速度指数衰减（≈2.8/s），撞钳制边界即停速
+        if lookAroundEnabled, cameraNode != nil,
+           velYaw != 0 || velPitch != 0 {
+            let decay = exp(-2.8 * dt)
+            velYaw = abs(velYaw * Float(decay)) < 0.02 ? 0 : velYaw * Float(decay)
+            velPitch = abs(velPitch * Float(decay)) < 0.02 ? 0 : velPitch * Float(decay)
+            let newYaw = min(max(yaw + velYaw * Float(dt), -1.0), 1.0)
+            if newYaw == -1.0 || newYaw == 1.0 { velYaw = 0 }
+            yaw = newYaw
+            let newPitch = clampedPitchOff(pitchOff + velPitch * Float(dt))
+            if newPitch != pitchOff + velPitch * Float(dt) { velPitch = 0 }
+            pitchOff = newPitch
+            applyInteriorCamera()
+        }
         if level != targetLevel {
             let step = Float(dt) / 0.8
             level = targetLevel > level ? min(targetLevel, level + step)

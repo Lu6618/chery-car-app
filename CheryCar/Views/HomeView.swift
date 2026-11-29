@@ -19,6 +19,11 @@ struct HomeView: View {
     @AppStorage("app.ambientColor") private var ambientColorSetting = AmbientColor.off.rawValue
 
     @State private var topMode = false
+    /// 控制页空调内饰模式（v111）：点控制页「空调」瓷砖原地钻入——相机
+    /// 飞进座舱（CarShowcase → Coordinator 两段过渡）、九宫格下沉淡出、
+    /// 空调卡上浮、页头切「空调」+ 关闭键；关闭全程反向。ACView 页本身
+    /// 保留（VehicleControlView 入口不变）
+    @State private var acInterior = false
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
     // 手动值不持久化：冷启动恒 false；进模式时按当前真实状态初始化，模型不跳变
@@ -84,6 +89,7 @@ struct HomeView: View {
         // 顶栏 / 状态 / 按钮全部浮在板块上；拖动旋转模型时不带页面滑动。
         ZStack {
             CarShowcase(onTopModeChange: { topMode = $0 }, isActive: isActive,
+                        interiorRequested: acInterior,
                         demoState: demoOverride,
                         // v79 车灯直连通道：演示手动模式（与 demoOverride 非 nil
                         // 同条件）下把 demoLightsOn 原值直送模型，不经快照/diff
@@ -92,8 +98,12 @@ struct HomeView: View {
                 .ignoresSafeArea()
                 .entrance(1)
             VStack(spacing: 0) {
-                // 俯视页不显示顶栏（车辆名称 + 右上角设置按钮都隐藏，Lu v37 定）
-                if !topMode {
+                // 俯视页不显示顶栏（车辆名称 + 右上角设置按钮都隐藏，Lu v37 定）；
+                // v111 内饰模式例外：页头切「空调」+ 关闭键（退出钻入的唯一出口）
+                if acInterior {
+                    acHeader
+                        .transition(.opacity)
+                } else if !topMode {
                     header
                         .entrance(0)
                         .transition(.opacity)
@@ -114,9 +124,17 @@ struct HomeView: View {
                 }
                 if topMode {
                     // 俯视模式：底部换成车控面板（淡入 + 上浮，与相机飞行动画同步）；
-                    // 演示模式与俯视独立：俯视时演示按钮组不渲染，但手动覆盖继续生效
-                    ControlPanelView(go: go)
-                        .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    // 演示模式与俯视独立：俯视时演示按钮组不渲染，但手动覆盖继续生效。
+                    // v111 内饰模式：九宫格整体下沉淡出（同一 transition 的移除
+                    // 方向天然向下）、空调卡从底部上浮落位——与控制面板入场
+                    // 同族的淡入/位移节奏（Lu 定：沿用 home→控制页过渡语言）
+                    if acInterior {
+                        acOverlay
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    } else {
+                        ControlPanelView(go: go, onACInterior: { acInterior = true })
+                            .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    }
                 } else if demoMode {
                     // 演示模式：底部五键（快捷入口两枚 + 浮岛坞三枚）隐藏，换成演示按钮组
                     demoPanel
@@ -138,6 +156,7 @@ struct HomeView: View {
         }
         .animation(.easeInOut(duration: 0.35), value: topMode)
         .animation(.easeInOut(duration: 0.35), value: demoMode)
+        .animation(.easeInOut(duration: 0.35), value: acInterior)
         // v98「动态跟随打开后不生效」的修复在数据层：根因不在合并层——跟随开时
         // demoOverride 已为 nil、Coordinator 也确实吃 lastRawState；卡的是全 App
         // 没有前台常驻轮询，condition 自进入演示那刻起冻结，车端实际变化永远到
@@ -167,6 +186,30 @@ struct HomeView: View {
             Spacer()
             // 设置键：液态玻璃圆钮 + 44pt 命中区（v48，治点不准/点空穿透到 3D 视图）
             GlassIconButton(systemName: "gearshape") { go(.settings) }
+        }
+    }
+
+    // MARK: 空调内饰模式（v111）：页头 + 底部浮层
+
+    /// 内饰模式页头：「空调」标题 + 关闭键（点关闭 → acInterior = false，
+    /// 相机/面板/九宫格全程反向过渡回俯视控制页）
+    private var acHeader: some View {
+        HStack(alignment: .center) {
+            Text("空调")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+                .padding(.vertical, 8)
+            Spacer()
+            GlassIconButton(systemName: "xmark") { acInterior = false }
+        }
+    }
+
+    /// 内饰模式底部浮层：执行反馈 + 空调卡（与空调页同一张 ACControlCard）
+    private var acOverlay: some View {
+        VStack(spacing: 0) {
+            feedback
+            ACControlCard()
+                .padding(.top, 10)
         }
     }
 

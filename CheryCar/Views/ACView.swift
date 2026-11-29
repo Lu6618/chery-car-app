@@ -13,6 +13,9 @@ import SwiftUI
 /// 我们的参数未抓包——样式与真钮同套、带「待开放」角标，点击只弹
 /// 「参数待抓包，暂不可用」，不发任何命令、不改任何状态，等抓包后接真协议。
 /// 空调开时车内视角带出风口气流（展示层，只读 condition 的 airState）。
+/// v111：卡片本体抽成 ACControlCard 与控制页内饰模式浮层共用（Lu 改定
+/// 控制页空调入口：点瓷砖不跳本页、原地钻入内饰 + 本卡上浮）；本页
+/// （VehicleControlView 入口）保留不动。
 struct ACView: View {
     @EnvironmentObject private var store: AppStore
     // 外观订阅（与 CarShowcase 同一组键）：车内视角的车漆 / 内饰 / 氛围灯跟随用户设置
@@ -23,12 +26,6 @@ struct ACView: View {
     @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
-    /// 占位按钮的本地提示（不走 doorPhase——那是真命令的反馈通道；占位不发
-    /// 命令，只在本页反馈区显示一行 note、2.5 秒自动消，与天窗拦截提示同口径）
-    @State private var placeholderHint: String?
-    @State private var hintTask: Task<Void, Never>?
-    /// 电源钮风扇旋转角（开时匀速转，关时无动画归零）
-    @State private var fanAngle: Double = 0
 
     private var appearance: ModelAppearance {
         ModelAppearance(
@@ -47,9 +44,10 @@ struct ACView: View {
         GeometryReader { geo in
             VStack(spacing: 0) {
                 interiorHeader(height: geo.size.height * 0.45)
-                card
+                ACControlCard()
                     .padding(.horizontal, Space.pagePad)
                     .padding(.top, 16)
+                    .entrance(1)
                 feedback
                     .padding(.top, 12)
                 Spacer(minLength: 0)
@@ -57,17 +55,6 @@ struct ACView: View {
                     .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
                     .padding(.bottom, 10)
-            }
-        }
-        .onChange(of: airRunning) { _, on in
-            if on {
-                withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) {
-                    fanAngle = 360
-                }
-            } else {
-                var t = Transaction()
-                t.disablesAnimations = true
-                withTransaction(t) { fanAngle = 0 }
             }
         }
     }
@@ -92,42 +79,94 @@ struct ACView: View {
             .entrance(0)
     }
 
-    // MARK: 空调卡
+    // MARK: 执行反馈（真命令走 A 线 doorPhase；占位提示在卡内自带一行）
 
-    private var card: some View {
-        VStack(spacing: 0) {
-            HStack(alignment: .center) {
-                Text("智能空调")
-                    .font(.system(size: 17, weight: .semibold))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                powerButton
+    @ViewBuilder
+    private var feedback: some View {
+        VStack(spacing: 6) {
+            switch store.doorPhase {
+            case .idle:
+                EmptyView()
+            case .running(let m):
+                PhaseFeedbackLine(kind: .running, text: m)
+            case .success(let m):
+                PhaseFeedbackLine(kind: .success, text: m)
+            case .failed(let m):
+                PhaseFeedbackLine(kind: .failed, text: m)
             }
-            tempWheel
-                .padding(.top, 24)
-            Divider()
-                .overlay(Color.hairline)
-                .padding(.top, 24)
-            HStack(spacing: 30) {
-                placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
-                placeholderButton(icon: "leaf", label: "空气净化")
-                Spacer()
-            }
-            .padding(.top, 18)
         }
-        .padding(20)
-        .background(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .fill(LinearGradient(
-                    colors: [Color.softWhite.opacity(0.10), Color.softWhite.opacity(0.03)],
-                    startPoint: .topLeading, endPoint: .bottomTrailing))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(Color.hairline, lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.14), radius: 12, y: 5)
-        .entrance(1)
+        .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
+    }
+}
+
+/// 空调控制卡（v109 本体，v111 抽出共用）：「智能空调」+ 电源风扇钮 +
+/// 大温度轮（±0.5 邻值 + ‹ › 步进）+ 前除霜 / 空气净化诚实占位行，
+/// 卡下自带占位提示行。空调页与控制页内饰模式浮层用同一张卡——命令
+/// 全部走 store 既有 requestAirPower / requestAirTemperature，零改动。
+struct ACControlCard: View {
+    @EnvironmentObject private var store: AppStore
+    /// 占位按钮的本地提示（不走 doorPhase——那是真命令的反馈通道；占位不发
+    /// 命令，只在卡下显示一行 note、2.5 秒自动消，与天窗拦截提示同口径）
+    @State private var placeholderHint: String?
+    @State private var hintTask: Task<Void, Never>?
+    /// 电源钮风扇旋转角（开时匀速转，关时无动画归零）
+    @State private var fanAngle: Double = 0
+
+    private var airRunning: Bool {
+        // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
+        store.condStr("airState") == "0"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                HStack(alignment: .center) {
+                    Text("智能空调")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.softWhite)
+                    Spacer()
+                    powerButton
+                }
+                tempWheel
+                    .padding(.top, 24)
+                Divider()
+                    .overlay(Color.hairline)
+                    .padding(.top, 24)
+                HStack(spacing: 30) {
+                    placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
+                    placeholderButton(icon: "leaf", label: "空气净化")
+                    Spacer()
+                }
+                .padding(.top, 18)
+            }
+            .padding(20)
+            .background(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(LinearGradient(
+                        colors: [Color.softWhite.opacity(0.10), Color.softWhite.opacity(0.03)],
+                        startPoint: .topLeading, endPoint: .bottomTrailing))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .strokeBorder(Color.hairline, lineWidth: 1)
+            )
+            .shadow(color: .black.opacity(0.14), radius: 12, y: 5)
+            if let hint = placeholderHint {
+                PhaseFeedbackLine(kind: .note, text: hint)
+                    .padding(.top, 10)
+            }
+        }
+        .onChange(of: airRunning) { _, on in
+            if on {
+                withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) {
+                    fanAngle = 360
+                }
+            } else {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { fanAngle = 0 }
+            }
+        }
     }
 
     /// 电源钮：开 = softWhite 实心圆 + 风扇匀速旋转；关 = 淡填充描边圆
@@ -244,27 +283,5 @@ struct ACView: View {
                 withAnimation(.easeInOut(duration: 0.2)) { placeholderHint = nil }
             }
         }
-    }
-
-    // MARK: 执行反馈（真命令走 A 线 doorPhase；占位提示是本页本地行）
-
-    @ViewBuilder
-    private var feedback: some View {
-        VStack(spacing: 6) {
-            switch store.doorPhase {
-            case .idle:
-                EmptyView()
-            case .running(let m):
-                PhaseFeedbackLine(kind: .running, text: m)
-            case .success(let m):
-                PhaseFeedbackLine(kind: .success, text: m)
-            case .failed(let m):
-                PhaseFeedbackLine(kind: .failed, text: m)
-            }
-            if let hint = placeholderHint {
-                PhaseFeedbackLine(kind: .note, text: hint)
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 }

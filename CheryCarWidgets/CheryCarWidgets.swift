@@ -57,6 +57,9 @@ struct Entry: TimelineEntry {
     let snap: Snapshot?
     /// 主 App 渲好写进 App Group 的本车模型图（无则回退包内 HeroCar 占位图）
     let car: UIImage?
+    /// v111 忙碌动作标识（"lock"/"start"/"find"/"air"，扩展内 Intent 点下
+    /// 即写、Provider 读时校验新鲜度）；非 nil 时对应格子渲染转圈执行中
+    let busy: String?
 }
 
 struct Provider: TimelineProvider {
@@ -78,16 +81,27 @@ struct Provider: TimelineProvider {
         return UIImage(contentsOfFile: dir.appendingPathComponent("widget-car.png").path)
     }
 
+    /// 当前忙碌动作（扩展内 Intent 写入 widgetBusy.v1）：时间戳距今
+    /// 超过 30 秒视为陈旧忽略——Intent 异常死亡没清标记时不永久卡转圈
+    static func busyAction() -> String? {
+        guard let defaults = UserDefaults(suiteName: groupID),
+              let obj = defaults.dictionary(forKey: WidgetCarClient.busyKey),
+              let action = obj["action"] as? String,
+              let ts = (obj["ts"] as? NSNumber)?.doubleValue,
+              Date().timeIntervalSince1970 - ts <= 30 else { return nil }
+        return action
+    }
+
     func placeholder(in context: Context) -> Entry {
-        Entry(date: Date(), snap: nil, car: nil)
+        Entry(date: Date(), snap: nil, car: nil, busy: nil)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage()))
+        completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage(), busy: Self.busyAction()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-        let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage())
+        let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage(), busy: Self.busyAction())
         let next = Date().addingTimeInterval(1800) // 30 分钟兜底刷新
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -358,28 +372,41 @@ struct WidgetView: View {
     private func controlRow(_ s: Snapshot) -> some View {
         HStack(spacing: 8) {
             if s.doorLock == "0" {
-                controlCell("lock.open.fill", "解锁", intent: UnlockCarWidgetIntent())
+                controlCell("lock.open.fill", "解锁", busy: entry.busy == "lock", intent: UnlockCarWidgetIntent())
             } else {
-                controlCell("lock.fill", "上锁", intent: LockCarWidgetIntent())
+                controlCell("lock.fill", "上锁", busy: entry.busy == "lock", intent: LockCarWidgetIntent())
             }
-            controlCell("power", "启动", intent: StartEngineWidgetIntent())
-            controlCell("megaphone.fill", "寻车", intent: FindCarWidgetIntent())
-            controlCell("snowflake", s.airState == "0" ? "关空调" : "开空调", intent: AirToggleWidgetIntent())
+            controlCell("power", "启动", busy: entry.busy == "start", intent: WidgetStartEngineIntent())
+            controlCell("megaphone.fill", "寻车", busy: entry.busy == "find", intent: WidgetFindCarIntent())
+            controlCell("snowflake", s.airState == "0" ? "关空调" : "开空调", busy: entry.busy == "air", intent: AirToggleWidgetIntent())
         }
     }
 
-    private func controlCell<I: AppIntent>(_ icon: String, _ label: String, intent: I) -> some View {
+    /// 单格：busy 时图标位换不定式 ProgressView 转圈（小组件里能真正动起来
+    /// 的呈现）、文案换「执行中」、整体降亮——点没点到一眼可见；几何与
+    /// 常态完全一致（同内边距 / 圆角 / 底色深度只微调），不跳版。
+    private func controlCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, intent: I) -> some View {
         Button(intent: intent) {
             VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.system(size: 16, weight: .light))
-                Text(label)
-                    .font(.system(size: 10))
+                if busy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(ink)
+                        .frame(height: 19)
+                    Text("执行中")
+                        .font(.system(size: 10))
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 16, weight: .light))
+                    Text(label)
+                        .font(.system(size: 10))
+                }
             }
             .foregroundStyle(ink)
+            .opacity(busy ? 0.65 : 1)
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
-            .background(Color.black.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(Color.black.opacity(busy ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
     }

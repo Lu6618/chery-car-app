@@ -18,10 +18,16 @@ import SwiftUI
 /// v89：瓷砖可长按拖动换位（顺序持久化 app.controlTileOrder），瓷砖整体收小一档。
 /// v109：「空调」瓷砖改跳转空调页（ShellPage.ac）——Lu 指出瓷砖纯开关调不了
 /// 温度；高亮仍按 airState 显示。小组件 / 控制中心 / 快捷指令的空调开关不动。
+/// v111：Lu 改定控制页落点——点「空调」不跳页，改由 HomeView 原地钻入
+/// 内饰模式（镜头飞进座舱 + 本面板下沉 + 空调卡上浮）；onACInterior
+/// 为 nil 时（防御）才回退 v109 的跳页。VehicleControlView 的空调页
+/// 入口不变、仍跳 ShellPage.ac。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
-    /// 页间导航（MainShellView 的 navigate 经 HomeView 下传）：空调瓷砖跳页用
+    /// 页间导航（MainShellView 的 navigate 经 HomeView 下传）
     let go: (ShellPage) -> Void
+    /// 空调瓷砖的内饰钻入回调（v111，HomeView 注入）：非 nil 时优先于跳页
+    var onACInterior: (() -> Void)? = nil
     // 订阅背景色（v53）：主题色变化时本面板直接重绘，前景 token 跟着翻转（同 HomeView 的修复）
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
@@ -151,8 +157,8 @@ struct ControlPanelView: View {
             // 开车窗：未全开→全开（"3"）；全开→关闭（"0"）
             store.requestWindow(store.windowsFullyOpen ? .close : .open)
         case "ac":
-            // v109：改跳转空调页（调温在页内），不再直接开关
-            go(.ac)
+            // v111：原地钻入内饰模式（HomeView 接管过渡）；无回调才跳页兜底
+            if let onACInterior { onACInterior() } else { go(.ac) }
         case "seatHeat":
             store.requestSeatHeatPair(on: !store.anySeatHeatingOn)
         case "seatVent":

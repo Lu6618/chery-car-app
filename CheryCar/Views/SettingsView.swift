@@ -1,4 +1,6 @@
 import SwiftUI
+import UIKit
+import UserNotifications
 
 /// 设置页（Lu v43 建页 / v44 加车控密码预存 / v45 美化）。
 /// v70：车漆与模型大小收进「车模设置」组，新增内饰/氛围灯/玻璃膜/轮毂/卡钳。
@@ -26,11 +28,19 @@ struct SettingsView: View {
     @State private var pinSaved = false
     @State private var pinNote: String?
     @State private var activeSheet: SheetKind?
+    /// v111 通知设置：「执行结果通知」开关（存 App Group，扩展侧发通知前读；
+    /// 缺省 = 开）与系统授权状态（进页 / 开 sheet 时刷新）
+    @State private var notifyEnabled = true
+    @State private var authStatus: UNAuthorizationStatus = .notDetermined
+
+    /// 结果通知开关的 App Group 落点（与扩展 ControlClient 同组同键）
+    private static let notifyGroupID = "group.8c6ed0795f944b89.5"
+    private static let notifyEnabledKey = "notify.enabled.v1"
 
     /// 弹出设置的项（蓝牙钥匙 / 账号是跳转页，不在此列）
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim, caliper
-        case plate, pin, background, amap
+        case plate, pin, background, amap, notify
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -44,6 +54,7 @@ struct SettingsView: View {
             case .pin: return "车控密码"
             case .background: return "App 背景色"
             case .amap: return "高德地图"
+            case .notify: return "通知"
             }
         }
     }
@@ -67,6 +78,9 @@ struct SettingsView: View {
                     menuRow("高德地图", value: amapKey.isEmpty ? "未填写" : "已填写") {
                         activeSheet = .amap
                     }
+                    menuRow("通知", value: notifySummary) {
+                        activeSheet = .notify
+                    }
                     navRow(icon: "person.fill", title: "账号", value: "账号 / 退出登录") { go(.profile) }
                 }
                 .entrance(1)
@@ -75,7 +89,14 @@ struct SettingsView: View {
             .padding(.top, 14)
             .padding(.bottom, 34)
         }
-        .onAppear { pinSaved = PinVault.load() != nil }
+        .onAppear {
+            pinSaved = PinVault.load() != nil
+            if let v = UserDefaults(suiteName: Self.notifyGroupID)?
+                .object(forKey: Self.notifyEnabledKey) as? Bool {
+                notifyEnabled = v
+            }
+            Task { await refreshAuthStatus() }
+        }
         .sheet(item: $activeSheet) { kind in
             sheetContent(kind)
         }
@@ -219,6 +240,7 @@ struct SettingsView: View {
             case .pin: pinCard
             case .background: bgCard
             case .amap: amapCard
+            case .notify: notifyCard
             }
             Spacer(minLength: 0)
         }
@@ -512,5 +534,86 @@ struct SettingsView: View {
             }
             .padding(.top, 4)
         }
+    }
+
+    // MARK: 通知（v111：结果通知开关存 App Group，扩展发通知前读；系统权限只读展示）
+
+    /// 条目摘要：「结果通知 开 / 系统 已允许」口径
+    private var notifySummary: String {
+        "\(notifyEnabled ? "结果通知 开" : "结果通知 关") / 系统 \(authStatusLabel)"
+    }
+
+    private var authStatusLabel: String {
+        switch authStatus {
+        case .authorized, .provisional, .ephemeral: return "已允许"
+        case .denied: return "未允许"
+        default: return "未询问"
+        }
+    }
+
+    private func refreshAuthStatus() async {
+        let settings = await UNUserNotificationCenter.current().notificationSettings()
+        authStatus = settings.authorizationStatus
+    }
+
+    private var notifyCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Text("执行结果通知")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Toggle("", isOn: $notifyEnabled)
+                    .labelsHidden()
+                    .tint(Color.mint)
+                    .onChange(of: notifyEnabled) { _, new in
+                        UserDefaults(suiteName: Self.notifyGroupID)?
+                            .set(new, forKey: Self.notifyEnabledKey)
+                    }
+            }
+            Text("在桌面小组件 / 控制中心点按钮执行后，发一条通知告知成功或失败原因；关掉则不再发（按钮执行本身不受影响）")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+            Divider().overlay(Color.hairline)
+            HStack(spacing: 10) {
+                Text("系统通知权限")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                Text(authStatusLabel)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.dimText)
+                if authStatus == .denied {
+                    Button("去设置开启") {
+                        if let url = URL(string: UIApplication.openSettingsURLString) {
+                            UIApplication.shared.open(url)
+                        }
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                    .buttonStyle(PressableButtonStyle())
+                } else if authStatus == .notDetermined {
+                    Button("开启") {
+                        Task {
+                            await NotificationPermission.requestIfNeeded()
+                            await refreshAuthStatus()
+                        }
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                    .buttonStyle(PressableButtonStyle())
+                }
+            }
+            Text("系统未允许时结果通知发不出来（iOS 规则）；从系统设置回来后本页会自动刷新状态")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+        }
+        .task { await refreshAuthStatus() }
     }
 }
