@@ -491,7 +491,7 @@ struct BleProbeView: View {
     @State private var dk62nSending: Bool = false
     @State private var dk62nCopied: Bool = false
     @State private var dkLiveResult: String = ""
-    @State private var dkLiveBusyOp: String = ""
+    @State private var dkLiveBusyLabel: String = ""
     @State private var dkLiveCopied: Bool = false
 
     private var sortedDevices: [BleProbe.Found] {
@@ -1195,7 +1195,7 @@ struct BleProbeView: View {
                         .foregroundStyle(Color.dimText)
                         .tracking(1.2)
                         .padding(.leading, 4)
-                    Text("同一批请求的运行时签名版：日期、签名、Nonce 点按时按当天现算，不受预构造日期限制，每天可测。op 01 / op 62 是写操作，op 13 / op 14 / op 64 只读。响应带 resData 时自动解密附在末尾。点按钮，把结果复制发我。")
+                    Text("同一批请求的运行时签名版：日期、签名、Nonce 点按时按当天现算，不受预构造日期限制，每天可测。op 01 / op 62 是写操作，op 13 / op 14 / op 64 / op 31 只读。响应带 resData 时自动解密附在末尾。最后三颗是对照测试：异 VIN（只换参数里的 vinNo）、改制造商（只改 CompanyId 请求头）、op 31 重下载。点按钮，把结果复制发我。")
                         .font(.system(size: 12))
                         .foregroundStyle(Color.dimText)
                         .padding(.horizontal, 4)
@@ -1204,6 +1204,10 @@ struct BleProbeView: View {
                     dkLiveButton(op: "62", label: "op 62 签发（新设备）", params: DkLive.params62)
                     dkLiveButton(op: "64", label: "op 64 下载（新设备 CSR）", params: DkLive.params64)
                     dkLiveButton(op: "14", label: "op 14 权限（新记录）", params: DkLive.params14)
+                    dkLiveButton(op: "62", label: "op 62 签发（异 VIN 对照）", params: DkLive.params62FakeVin)
+                    dkLiveButton(op: "62", label: "op 62 签发（改制造商对照）", params: DkLive.params62,
+                                 overrides: ["companyid": "2"])
+                    dkLiveButton(op: "31", label: "op 31 重下载（新设备）", params: DkLive.params01)
                     if !dkLiveResult.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(dkLiveResult)
@@ -1261,19 +1265,21 @@ struct BleProbeView: View {
         }
     }
 
-    private func dkLiveButton(op: String, label: String, params: String) -> some View {
+    private func dkLiveButton(op: String, label: String, params: String,
+                              overrides: [String: String] = [:]) -> some View {
         Button {
-            dkLiveBusyOp = op
+            dkLiveBusyLabel = label
             dkLiveCopied = false
             Task {
-                let r = await DkLive.sendLive(operation: op, parametersHex: params)
+                let r = await DkLive.sendLive(operation: op, parametersHex: params,
+                                              headerOverrides: overrides)
                 dkLiveResult = r
-                dkLiveBusyOp = ""
+                dkLiveBusyLabel = ""
             }
         } label: {
             HStack {
                 Spacer()
-                Text(dkLiveBusyOp == op ? "发送中…" : label)
+                Text(dkLiveBusyLabel == label ? "发送中…" : label)
                     .font(.system(size: 15, weight: .semibold))
                 Spacer()
             }
@@ -1283,8 +1289,8 @@ struct BleProbeView: View {
             .contentShape(Capsule())
         }
         .buttonStyle(PressableButtonStyle())
-        .disabled(!dkLiveBusyOp.isEmpty)
-        .opacity(dkLiveBusyOp == op ? 0.45 : 1)
+        .disabled(!dkLiveBusyLabel.isEmpty)
+        .opacity(dkLiveBusyLabel == label ? 0.45 : 1)
     }
 
     private func deviceRow(_ d: BleProbe.Found) -> some View {
