@@ -375,7 +375,8 @@ private struct SceneCarView: UIViewRepresentable {
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
-        // 灯光：环境 + 主方向光 + 顶部 spot（落影）
+        // 灯光：环境 + 主方向光（v116：顶部 spot 已按 Lu 要求整盏移除——
+        // 它的高光落在车顶/尾箱盖上，看着像车顶悬了盏灯；只留环境光 + 方向光）
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
@@ -389,20 +390,6 @@ private struct SceneCarView: UIViewRepresentable {
         key.position = SCNVector3(6, 10, 4)
         key.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(key)
-
-        let spot = SCNNode()
-        spot.light = SCNLight()
-        spot.light?.type = .spot
-        spot.light?.intensity = 400
-        spot.light?.spotInnerAngle = 28
-        spot.light?.spotOuterAngle = 62
-        spot.light?.castsShadow = false   // 不投阴影：阴影图边界会在地面上拉出楔形色块，破坏一体化（车底柔影由 blob 代替）
-        spot.light?.shadowRadius = 6
-        spot.light?.shadowMapSize = CGSize(width: 1024, height: 1024)
-        spot.position = SCNVector3(0, 9, 2.5)
-        spot.look(at: SCNVector3(0, 0, 0))
-        scene.rootNode.addChildNode(spot)
-        context.coordinator.spotNode = spot
 
         // 镜面反射地面（Lu v33 要求，展厅倒影效果）：SCNFloor 实时反射车身，反射随距离衰减；
         // 地面色跟随用户自选背景色，与页面无缝一体。从车底下方看时地板单面剔除，不挡底盘视角。
@@ -814,7 +801,6 @@ private struct SceneCarView: UIViewRepresentable {
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
         weak var scnView: SCNView?
-        weak var spotNode: SCNNode?
 
         // MARK: 控制页空调面板（v114：控制页钻入内饰整套已拆除）
         //
@@ -1516,11 +1502,10 @@ private struct SceneCarView: UIViewRepresentable {
             applyModelScale()
             SCNTransaction.animationDuration = 0.5
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            // 俯视时压低环境反射与顶部 spot：车顶正对环境亮条和头顶光源会拉出强反光，俯视下尤其明显
+            // 俯视时压低环境反射：车顶正对环境亮条会拉出强反光，俯视下尤其明显
             if let scene = scnView?.scene {
                 scene.lightingEnvironment.intensity = baseEnvIntensity * (top ? 0.35 : 1.0)
             }
-            spotNode?.light?.intensity = top ? 120 : 400
             // 视角同步切换：俯视保持 60°（大小与之前一致），3/4 按板块宽高比锁定水平视角 55°
             if let bounds = scnView?.bounds, bounds.width > 0, bounds.height > 0 {
                 let aspect = Float(bounds.width / bounds.height)
