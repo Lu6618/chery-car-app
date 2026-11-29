@@ -304,6 +304,32 @@ enum CheryAPI {
         return seq
     }
 
+    /// 后备箱解锁（参数经 Lu 2026-11-29 10:13 抓包实证：data 只有 {userId, vin}，
+    /// 与 findCar 相同；官方 App 不轮询 remoteResult/find，命令被接受
+    /// （resultCode 200 + seq）即下发成功，后续靠刷车况看 trunkDoor 变化确认）。
+    /// 与寻车同口径：非 200 时把 resultMessage 原样抛出供上层展示。
+    /// 注意命令只有「解锁」一向（无关闭命令）；状态 trunkDoor 实测 0=关闭、1=已解锁/打开
+    /// （抓包时间线 0→1；SDK 旧记 1=开 / 2=关 与实测不符，以实测为准）。
+    static func trunkCommand(_ sess: Session) async throws -> String {
+        let json = try await cloudriveEnvelope(sess,
+                                               path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/trunkLock",
+                                               dataPairs: [("userId", sess.dtspId), ("vin", sess.vin)])
+        guard is200(json["resultCode"]) else {
+            let msg = stringify(json["resultMessage"])
+            throw APIError(message: msg.isEmpty
+                ? "后备箱解锁失败 resultCode=\(stringify(json["resultCode"]))" : msg)
+        }
+        var dataDict: [String: Any]?
+        if let s = json["data"] as? String {
+            dataDict = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any]
+        } else {
+            dataDict = json["data"] as? [String: Any]
+        }
+        let seq = stringify(dataDict?["seq"])
+        if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: json["data"] ?? "")))") }
+        return seq
+    }
+
     /// 空调 / 座椅命令族（参数经 Lu 2026-11-29 08:39 抓包时间线实证，统一端点 airState）。
     /// data 顺序照抓包：{airState, airTemperature, airTime, airType, [座椅字段], userId, vin}，
     /// 其中 airTime="15"、airType="1" 全程未变，照抄。注意命令枚举与状态枚举相反：

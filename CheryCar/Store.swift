@@ -33,6 +33,7 @@ final class AppStore: ObservableObject {
     private var pendingEngine: Bool?
     private var pendingWindow: WindowAction?
     private var pendingFindCar = false
+    private var pendingTrunk = false
     private var pendingSunroof: (op: String, name: String)?
     private var pendingAirOrders: [AirOrder]?
     private var pendingAirLabel = ""
@@ -225,6 +226,11 @@ final class AppStore: ObservableObject {
     /// 空调是否开着（状态枚举 LdkAirState：0=开 / 1=关，与命令枚举相反，别混）
     var airOn: Bool { condStr("airState") == "0" }
 
+    /// 后备箱是否已解锁/打开（状态 trunkDoor 实测枚举：0=关闭、1=已解锁/打开，
+    /// 2026-11-29 抓包时间线实证；SDK 旧记 1=开 / 2=关 与实测不符，以实测为准）：
+    /// 车控页「开后备箱」瓷砖高亮口径
+    var trunkOpen: Bool { condStr("trunkDoor") == "1" }
+
     /// 当前目标温度：以状态 lAreaTemp 为准（抓包实证开空调后 l/rAreaTemp 跟到命令温度）；
     /// 无值时兜底 20.0（抓包里 Lu 的常用温度带）
     var airTemperatureValue: Double { Double(condStr("lAreaTemp")) ?? 20.0 }
@@ -320,6 +326,24 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// 点后备箱（解锁）：与 requestFindCar 同一套 PIN 门；执行不轮询 find，
+    /// 命令被接受即反馈成功（官方 App 不轮询、靠刷车况确认，2026-11-29 抓包实证）
+    func requestTrunk() {
+        guard session != nil else { return }
+        if case .running = doorPhase { return }
+        if pinStillValid {
+            Task { await executeTrunk() }
+        } else if let saved = PinVault.load() {
+            pendingTrunk = true
+            doorPhase = .running("正在验证车控密码…")
+            Task { await submitPin(saved, silent: true) }
+        } else {
+            pendingTrunk = true
+            pinError = nil
+            pinSheetPresented = true
+        }
+    }
+
     /// 点天窗（op = 命令值："1" 打开 / "2" 翘起 / "0" 关闭，name 用于反馈文案）：
     /// 与 requestWindow 同一套 PIN 门
     func requestSunroof(op: String, name: String) {
@@ -405,6 +429,7 @@ final class AppStore: ObservableObject {
         pendingEngine = nil
         pendingWindow = nil
         pendingFindCar = false
+        pendingTrunk = false
         pendingSunroof = nil
         pendingAirOrders = nil
         pinSheetPresented = false
@@ -436,6 +461,7 @@ final class AppStore: ObservableObject {
                 pendingFindCar = false
                 pendingSunroof = nil
                 pendingAirOrders = nil
+                pendingTrunk = false
                 await executeDoor(lock: lock)
             } else if let start = pendingEngine {
                 pendingEngine = nil
@@ -444,6 +470,7 @@ final class AppStore: ObservableObject {
                 pendingFindCar = false
                 pendingSunroof = nil
                 pendingAirOrders = nil
+                pendingTrunk = false
                 await executeEngine(start: start)
             } else if let action = pendingWindow {
                 pendingWindow = nil
@@ -452,6 +479,7 @@ final class AppStore: ObservableObject {
                 pendingFindCar = false
                 pendingSunroof = nil
                 pendingAirOrders = nil
+                pendingTrunk = false
                 await executeWindow(action)
             } else if let roof = pendingSunroof {
                 pendingSunroof = nil
@@ -460,6 +488,7 @@ final class AppStore: ObservableObject {
                 pendingWindow = nil
                 pendingFindCar = false
                 pendingAirOrders = nil
+                pendingTrunk = false
                 await executeSunroof(op: roof.op, name: roof.name)
             } else if let orders = pendingAirOrders {
                 let label = pendingAirLabel
@@ -469,6 +498,7 @@ final class AppStore: ObservableObject {
                 pendingWindow = nil
                 pendingFindCar = false
                 pendingSunroof = nil
+                pendingTrunk = false
                 await executeAir(orders, label: label)
             } else if pendingFindCar {
                 pendingFindCar = false
@@ -477,7 +507,17 @@ final class AppStore: ObservableObject {
                 pendingWindow = nil
                 pendingSunroof = nil
                 pendingAirOrders = nil
+                pendingTrunk = false
                 await executeFindCar()
+            } else if pendingTrunk {
+                pendingTrunk = false
+                pendingLock = nil
+                pendingEngine = nil
+                pendingWindow = nil
+                pendingFindCar = false
+                pendingSunroof = nil
+                pendingAirOrders = nil
+                await executeTrunk()
             }
         } catch {
             if silent {
@@ -586,6 +626,21 @@ final class AppStore: ObservableObject {
         do {
             _ = try await CheryAPI.findCarCommand(sess)
             setTerminalPhase(.success("寻车成功"), clearAfter: 2.5)
+        } catch {
+            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+        }
+    }
+
+    /// 后备箱执行：不轮询 find（官方 App 不轮询、靠刷车况确认，抓包实证）——
+    /// 命令被接受（200 + seq）即成功反馈，随后刷新一次车况让瓷砖高亮跟上；
+    /// 非 200 时 trunkCommand 已把服务端 resultMessage 原样放进 APIError，直接展示
+    private func executeTrunk() async {
+        guard let sess = session else { return }
+        doorPhase = .running("后备箱解锁指令已下发…")
+        do {
+            _ = try await CheryAPI.trunkCommand(sess)
+            setTerminalPhase(.success("后备箱已解锁"), clearAfter: 2.5)
+            await refresh()
         } catch {
             setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
         }

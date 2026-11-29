@@ -12,8 +12,9 @@ import SwiftUI
 /// sunroofOperateState——开天窗按 7=已打开、天窗翘起按 1=翘起）。寻车 / 开车窗
 /// v96 接通（2026-11-29 09:06 抓包实证：寻车 = findCar 命令、即发即走不轮询；
 /// 开车窗 = windowState "3" 全开，未全开时发 "3"、全开时发 "0" 关闭，高亮按
-/// 任一窗状态 3=打开）。其余功能已按 Lu 要求「点亮」（正常亮度、可按压），
-/// A 线参数等 Lu 抓包后接通（只剩后备箱），不做假功能。
+/// 任一窗状态 3=打开）。后备箱 v98 接通（2026-11-29 10:13 抓包实证：
+/// trunkLock 命令、data 只有 {userId, vin}、官方不轮询 find；高亮按状态
+/// trunkDoor==1，实测枚举 0=关闭 / 1=已解锁）。至此 9 块瓷砖全部接通真命令。
 /// v89：瓷砖可长按拖动换位（顺序持久化 app.controlTileOrder），瓷砖整体收小一档。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
@@ -116,9 +117,11 @@ struct ControlPanelView: View {
 
     /// 瓷砖高亮口径：全部按真实状态（vent=任一窗通风、window=任一窗全开、ac=空调开、
     /// seatHeat=任一座椅加热开、seatVent=主驾通风开、sunroof=天窗已打开、
-    /// sunroofTilt=天窗翘起），未接通的瓷砖不高亮（寻车无状态可读，也不高亮）
+    /// sunroofTilt=天窗翘起、trunk=后备箱已解锁 trunkDoor==1），
+    /// 寻车无状态可读，不高亮
     private func tileIndicator(_ id: String) -> Bool {
         switch id {
+        case "trunk": return store.trunkOpen
         case "vent": return store.windowsVentilating
         case "window": return store.windowsFullyOpen
         case "ac": return store.airOn
@@ -130,10 +133,12 @@ struct ControlPanelView: View {
         }
     }
 
-    /// 瓷砖动作：已抓包实证的接真动作（vent v93、ac/seatHeat/seatVent v94、
-    /// sunroof/sunroofTilt v95、find/window v96），其余未抓包瓷砖保持空动作（不做假功能）
+    /// 瓷砖动作：全部已抓包实证接真动作（vent v93、ac/seatHeat/seatVent v94、
+    /// sunroof/sunroofTilt v95、find/window v96、trunk v98）
     private func tileAction(_ id: String) {
         switch id {
+        case "trunk":
+            store.requestTrunk()
         case "find":
             store.requestFindCar()
         case "vent":
