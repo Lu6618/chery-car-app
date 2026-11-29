@@ -175,6 +175,7 @@ enum DkLive {
         let keyData = Data(aesKey.utf8)
         let ivData = Data(repeating: 0, count: kCCBlockSizeAES128)
         var out = Data(count: data.count + kCCBlockSizeAES128)
+        let outCapacity = out.count
         var outLength = 0
         let status = out.withUnsafeMutableBytes { outPtr in
             data.withUnsafeBytes { inPtr in
@@ -183,7 +184,7 @@ enum DkLive {
                         CCCrypt(operation, CCAlgorithm(kCCAlgorithmAES), CCOptions(kCCOptionPKCS7Padding),
                                 keyPtr.baseAddress, keyData.count, ivPtr.baseAddress,
                                 inPtr.baseAddress, data.count,
-                                outPtr.baseAddress, out.count, &outLength)
+                                outPtr.baseAddress, outCapacity, &outLength)
                     }
                 }
             }
