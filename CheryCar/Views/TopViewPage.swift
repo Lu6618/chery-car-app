@@ -20,12 +20,13 @@ import SwiftUI
 /// 温度；高亮仍按 airState 显示。小组件 / 控制中心 / 快捷指令的空调开关不动。
 /// v111 曾改原地钻入内饰；v114 再改定（Lu 22:00）：点「空调」相机完全
 /// 不动，空调卡直接出现在车模与九宫格之间的空带里——开合经 onACPanel
-/// 交给 HomeView（再点一次瓷砖收起；另有卡上 ✕ 与点场景空白两种
-/// 收法）；onACPanel 为 nil 时（防御）才回退 v109 的跳页。
+/// 交给 HomeView（收法：再点一次瓷砖、点场景空白；v115 起卡上无 ✕）；
+/// onACPanel 为 nil 时（防御）才回退 v109 的跳页。
 /// VehicleControlView 的空调页入口不变、仍跳 ShellPage.ac。
 /// v114 分布（Lu 22:05）：九宫格在车模下方区域内纵向均匀铺开——行列
-/// 间距统一 12pt、三行等高填满可用高度，不再贴底抱团；空调面板打开
-/// 时可用高度变小，三行顺势均匀压缩让位（动画在 HomeView 侧）。
+/// 间距统一 12pt、三行等高填满可用高度，不再贴底抱团。v115 定格
+/// （Lu 22:35）：九宫格永久保持面板打开时的让位态、留白恒 40%，
+/// 面板槽位常设，开关面板不再有布局动画（详见 HomeView）。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
     /// 页间导航（MainShellView 的 navigate 经 HomeView 下传）

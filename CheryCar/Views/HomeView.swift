@@ -21,9 +21,10 @@ struct HomeView: View {
     @State private var topMode = false
     /// 控制页空调空带面板（v114，Lu 22:00 改定，覆盖 v111 的钻入内饰）：
     /// 点控制页「空调」瓷砖，相机完全不动，ACControlCard 直接出现在
-    /// 车模与九宫格之间的空带里，俯视车模与九宫格保持原样可见；
-    /// 关闭三法：卡上 ✕、再点一次瓷砖、点场景空白（场景单击经
-    /// CarShowcase 的 onBlankTap 回到这里）。ACView 独立页保留不动
+    /// 车模与九宫格之间的常设槽位里，俯视车模与九宫格保持原样可见；
+    /// 关闭两法（v115 删卡上 ✕，Lu 22:35 定）：再点一次瓷砖、点场景
+    /// 空白（场景单击经 CarShowcase 的 onBlankTap 回到这里）。
+    /// ACView 独立页保留不动
     @State private var acPanel = false
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
@@ -113,15 +114,15 @@ struct HomeView: View {
                             .transition(.opacity)
                     }
                     if topMode {
-                        // 控制页（v114）：上方留白给俯视车模与胎压标签
-                        //（留白高 = 整高 47%），余下高度 = 空调面板
-                        //（打开时）+ 均匀分布的九宫格。面板打开时留白
-                        // 收到 43%、九宫格三行顺势均匀压缩让位；开合
-                        // 动画由下方 .animation(value: acPanel) 统一
-                        // 驱动（留白高度/面板/行高同拍插值，不跳变）。
-                        // 留白块不吃触摸：点空白收面板走场景层单击
+                        // 控制页（v115 定格，Lu 22:35/22:36）：上方留白恒
+                        // 40%（俯视车模与胎压标签区），其下是常设面板槽位
+                        //（高度恒定：关时空着、开时空调卡原地淡入填上），
+                        // 再下是均匀分布的九宫格。九宫格永久保持 v114 的
+                        // 让位态（行高 ≈70pt 级），开关面板不再有任何布局
+                        // 动画——只有卡自身的淡入淡出。留白与空槽位都不
+                        // 吃触摸：点空白收面板走场景层单击
                         Color.clear
-                            .frame(height: geo.size.height * (acPanel ? 0.43 : 0.47))
+                            .frame(height: geo.size.height * 0.40)
                             .allowsHitTesting(false)
                         if let err = store.refreshError {
                             Text(err)
@@ -129,11 +130,14 @@ struct HomeView: View {
                                 .foregroundStyle(Color.redSoft)
                                 .padding(.bottom, 12)
                         }
-                        if acPanel {
-                            ACControlCard(onClose: { acPanel = false })
-                                .transition(.opacity.combined(with: .move(edge: .bottom)))
-                                .padding(.bottom, 14)
+                        ZStack {
+                            if acPanel {
+                                ACControlCard()
+                                    .transition(.opacity)
+                            }
                         }
+                        .frame(height: 272)
+                        .allowsHitTesting(acPanel)
                         ControlPanelView(go: go, onACPanel: { acPanel.toggle() })
                             .frame(maxHeight: .infinity)
                             .transition(.opacity.combined(with: .move(edge: .bottom)))

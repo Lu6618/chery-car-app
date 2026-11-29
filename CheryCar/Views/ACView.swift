@@ -2,9 +2,9 @@ import SwiftUI
 
 /// 空调页 v109 整体重做（Lu 定，参照官方空调页构图、用本 App 设计语言）：
 /// 上半部车内视角（同模型进座舱，见 InteriorSceneView），下半部一张大玻璃卡
-/// ——「智能空调」标题 + 电源钮、中央大号温度数字（官方式滚轮观感：左右
-/// ‹ › 步进、两侧半透明邻值）、底部功能行。座椅按 Lu 指示不进本页
-/// （加热 / 通风留在控制页瓷砖）。
+/// ——中央大号温度数字（官方式滚轮观感：左右 ‹ › 步进、两侧半透明
+/// 邻值）、底部三钮行（电源 / 前除霜 / 空气净化；v115 删卡头标题行、
+/// 电源钮下移至此）。座椅按 Lu 指示不进本页（加热 / 通风留在控制页瓷砖）。
 /// 命令面与 v94 一字未改（2026-11-29 08:39 抓包实证，统一端点
 /// vehicleCommand/airState）：开关走 store.requestAirPower、调温走
 /// store.requestAirTemperature（0.5 步进、16–30°、关时步进禁用），
@@ -99,15 +99,18 @@ struct ACView: View {
     }
 }
 
-/// 空调控制卡（v109 本体，v111 抽出共用）：「智能空调」+ 电源风扇钮 +
-/// 大温度轮（±0.5 邻值 + ‹ › 步进）+ 前除霜 / 空气净化诚实占位行，
+/// 空调控制卡（v109 本体，v111 抽出共用）：大温度轮（±0.5 邻值 +
+/// ‹ › 步进）+ 底部三钮行（电源 / 前除霜 / 空气净化，同尺寸三格均分），
 /// 卡下自带占位提示行。空调页与控制页空带面板（v114）用同一张卡——
 /// 命令全部走 store 既有 requestAirPower / requestAirTemperature，
-/// 零改动。onClose 仅控制页注入（卡头多一个 ✕），空调页不传、卡头原样。
-/// v113（Lu 实机反馈）：面板收紧 + 改实——原卡近半屏高、玻璃太透，
-/// 中控台从面板里透出来衬得温度数字与标签读不清；整体尺寸按内容
-/// 压缩（温度轮 62 → 52pt、内边距与行距收紧），背景改近实底
+/// 零改动。
+/// v113（Lu 实机反馈）：面板收紧 + 改实——整体尺寸按内容压缩
+/// （温度轮 62 → 52pt、内边距与行距收紧），背景改近实底
 /// （ultraThinMaterial 打底 + 当前底色 0.88 填充），文字图标全不透明。
+/// v115 再瘦身（Lu 22:35）：删整个头行——「智能空调」标题、右上角
+/// 电源钮、控制页的 ✕ 一并去掉（控制页关面板只剩再点瓷砖 / 点空白
+/// 两法）；电源钮下移到底部行与前除霜、空气净化并排三格均分，
+/// 改成同构的圆钮 + 标签（标签「电源」），旋转/填充行为不变。
 struct ACControlCard: View {
     @EnvironmentObject private var store: AppStore
     /// 占位按钮的本地提示（不走 doorPhase——那是真命令的反馈通道；占位不发
@@ -116,8 +119,6 @@ struct ACControlCard: View {
     @State private var hintTask: Task<Void, Never>?
     /// 电源钮风扇旋转角（开时匀速转，关时无动画归零）
     @State private var fanAngle: Double = 0
-    /// 关闭回调（v114）：控制页空带面板注入时卡头出 ✕；空调页不传
-    var onClose: (() -> Void)? = nil
 
     private var airRunning: Bool {
         // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
@@ -127,38 +128,19 @@ struct ACControlCard: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                HStack(alignment: .center) {
-                    Text("智能空调")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Color.softWhite)
-                    Spacer()
-                    powerButton
-                    if let onClose {
-                        Button { onClose() } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 13, weight: .semibold))
-                                .foregroundStyle(Color.titanium)
-                                .frame(width: 42, height: 42)
-                                .background(Color.softWhite.opacity(0.07), in: Circle())
-                                .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
-                        }
-                        .buttonStyle(PressableButtonStyle())
-                        .padding(.leading, 10)
-                    }
-                }
                 tempWheel
-                    .padding(.top, 14)
                 Divider()
                     .overlay(Color.hairline)
-                    .padding(.top, 14)
-                HStack(spacing: 24) {
+                    .padding(.top, 12)
+                HStack(spacing: 0) {
+                    powerCell
                     placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
                     placeholderButton(icon: "leaf", label: "空气净化")
-                    Spacer()
                 }
                 .padding(.top, 12)
             }
-            .padding(16)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
             .background(
                 RoundedRectangle(cornerRadius: 22, style: .continuous)
                     .fill(Color.bg0.opacity(0.88))
@@ -190,23 +172,31 @@ struct ACControlCard: View {
         }
     }
 
-    /// 电源钮：开 = softWhite 实心圆 + 风扇匀速旋转；关 = 淡填充描边圆
-    private var powerButton: some View {
+    /// 电源格（v115：从卡头右上角下移到底部行，与占位钮同构）：
+    /// 圆钮 + 下方「电源」标签；行为沿旧电源钮——开 = softWhite 实心圆 +
+    /// 风扇匀速旋转、关 = 淡填充描边圆，命令走 store.requestAirPower
+    private var powerCell: some View {
         Button {
             store.requestAirPower()
         } label: {
-            Image(systemName: "fan.fill")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(airRunning ? Color.bg0 : Color.softWhite)
-                .rotationEffect(.degrees(fanAngle))
-                .frame(width: 42, height: 42)
-                .background(
-                    airRunning ? AnyShapeStyle(Color.softWhite)
-                               : AnyShapeStyle(Color.softWhite.opacity(0.07)),
-                    in: Circle())
-                .overlay(
-                    Circle().strokeBorder(Color.hairline, lineWidth: airRunning ? 0 : 1)
-                )
+            VStack(spacing: 5) {
+                Image(systemName: "fan.fill")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(airRunning ? Color.bg0 : Color.softWhite)
+                    .rotationEffect(.degrees(fanAngle))
+                    .frame(width: 46, height: 46)
+                    .background(
+                        airRunning ? AnyShapeStyle(Color.softWhite)
+                                   : AnyShapeStyle(Color.softWhite.opacity(0.05)),
+                        in: Circle())
+                    .overlay(
+                        Circle().strokeBorder(Color.hairline, lineWidth: airRunning ? 0 : 1)
+                    )
+                Text("电源")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.titanium)
+            }
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(PressableButtonStyle())
     }
@@ -289,6 +279,7 @@ struct ACControlCard: View {
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.titanium.opacity(0.8))
             }
+            .frame(maxWidth: .infinity)
         }
         .buttonStyle(PressableButtonStyle())
     }

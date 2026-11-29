@@ -975,8 +975,13 @@ private struct SceneCarView: UIViewRepresentable {
             // v112：内饰模式不再改 scale——钻入全程保持俯视 0.7，机位
             // 经 pivot 变换同比例换算、构图不变（v111 途中 0.7→1.0 的
             // 同步缩放让过渡运动读不懂，已取消）
+            // v115 姿态（Lu 22:35：低趴一点、整体拉长一点点）：在均匀系数
+            // 之上叠非均匀分量——高（Y）×0.93、长（Z）×1.04、宽（X）不动。
+            // rig 全挂同一 pivot 继承此缩放；胎压投影走 pivot.presentation
+            // 全变换（含非均匀 scale）自洽。ACView 的 InteriorSceneView 是
+            // 独立场景、不经此函数，内饰实测机位不受影响。
             let v = baseScale * (isTop ? 0.7 : userScale)
-            pivot.scale = SCNVector3(v, v, v)
+            pivot.scale = SCNVector3(v, v * 0.93, v * 1.04)
         }
 
         /// 已应用到场景的外观参数（updateUIView 按值对比，变了才整组重建材质）
@@ -1270,8 +1275,13 @@ private struct SceneCarView: UIViewRepresentable {
         }
 
         /// 开场驶入（Lu v40）：车侧面朝向行驶方向停在画面右外，开进中心的同时回正到
-        /// 展示角度（约 1.8 秒，减速停稳），随后开始自转。轮子不转：模型左右轮是合并
-        /// 网格且节点轴心落在一侧轮心上，硬转另一侧轮会绕着它甩圈，只能整轮不动。
+        /// 展示角度（减速停稳），随后开始自转。v115 提速约 17%（Lu 22:35：
+        /// move 1.7→1.45、turn 1.45→1.20、wait 0.35→0.30，总时长约 1.8→1.5 秒），
+        /// 路径与构图不动。v115 起四轮同步滚动（Lu 22:37）：轮件已离线拆成
+        /// 单轮 prim 并建轮 pivot（setupModelState 3c），驶入期间转角由车体
+        /// presentation 位置实时反推（已走路程 ÷ 轮胎世界半径），与 move 的
+        /// easeOut 天然同速——起步快、收停稳，车停轮停；只在此处转，停稳
+        /// 后角度留在终值不复位。
         func playIntro(_ pivot: SCNNode) {
             guard !introPlayed else { return }
             introPlayed = true
@@ -1294,14 +1304,31 @@ private struct SceneCarView: UIViewRepresentable {
             }
             pivot.position = SCNVector3(8.6, 0, 0.9)
             pivot.eulerAngles = SCNVector3(0, -Float.pi / 2, 0)
-            let move = SCNAction.move(to: SCNVector3(0, 0, 0), duration: 1.7)
+            let move = SCNAction.move(to: SCNVector3(0, 0, 0), duration: 1.45)
             move.timingMode = .easeOut
-            let turn = SCNAction.rotateTo(x: 0, y: 0, z: 0, duration: 1.45, usesShortestUnitArc: true)
+            let turn = SCNAction.rotateTo(x: 0, y: 0, z: 0, duration: 1.20, usesShortestUnitArc: true)
             turn.timingMode = .easeInEaseOut
-            let group = SCNAction.group([move,
-                                         SCNAction.sequence([SCNAction.wait(duration: 0.35), turn])])
+            // v115 轮转同步：总转角 = 驶入路程 ÷ 轮胎世界半径（半径 0.343 为
+            // 模型局部实测值，× pivot 当前 x 缩放换到世界）；每帧按车体
+            // presentation 到原点的剩余距离反推进度，绕 +X 正向 = 前进滚向。
+            // 与 group 同生共死：cancelIntro 摘掉 intro action 时轮转一并停。
+            let totalDist = hypot(8.6, 0.9)
+            let totalAngle = Float(totalDist / (0.343 * Double(pivot.scale.x)))
+            let spin = SCNAction.customAction(duration: 1.45) { [weak self] _, _ in
+                guard let self else { return }
+                let pres = pivot.presentation.position
+                let remain = hypot(Double(pres.x), Double(pres.z))
+                let frac = min(max(1 - remain / totalDist, 0), 1)
+                let ang = totalAngle * Float(frac)
+                for w in self.wheelPivots { w.eulerAngles.x = ang }
+            }
+            let group = SCNAction.group([move, spin,
+                                         SCNAction.sequence([SCNAction.wait(duration: 0.30), turn])])
             pivot.runAction(group, forKey: "intro") { [weak self] in
-                guard let self, !self.isTop else { return }
+                guard let self else { return }
+                // 收尾把轮角钉在终值（最后一帧 customAction 未及跑时兜底）
+                for w in self.wheelPivots { w.eulerAngles.x = totalAngle }
+                guard !self.isTop else { return }
                 self.startAutoRotate(pivot)
             }
         }
@@ -1541,6 +1568,7 @@ private struct SceneCarView: UIViewRepresentable {
 
         private var doorRigs: [DoorRig?] = []   // 顺序：左前 / 右前 / 左后 / 右后
         private var mirrorRigs: [MirrorRig] = []  // 左 / 右（在门 pivot 内，随门走）
+        private var wheelPivots: [SCNNode] = []   // 四轮 pivot（v115，顺序同 wheelCenters：左前 / 右前 / 左后 / 右后）
         private var sunroofPivot: SCNNode?
         private var sunroofHome = SCNVector3(0, 0, 0)
         private var sunroofSlide: Float = 0
@@ -1648,6 +1676,21 @@ private struct SceneCarView: UIViewRepresentable {
             // 套一层自己的子 pivot 供折叠旋转；门开合与镜折是父子两层，互不干扰）——
             mirrorRigs = ["lf_door_", "rf_door_"].compactMap { prefix in
                 makeMirrorRig(carRoot, prefix: prefix)
+            }
+
+            // —— 3c. 四轮 pivot（v115，Lu 22:37：入场驶入时四轮要转起来）——
+            // 轮件原本每轴 4 个 prim 横跨左右两轮，已离线按世界 x 符号拆成
+            // 单轮 prim（名尾 _wFL/_wFR/_wRL/_wRR，材质与面包围盒核验过），
+            // 这里逐轮以实测轮心（wheelCenters，与胎压投影同源）为铰链建
+            // pivot，旋转轴 = carRoot 的 X（车轴方向）。刹车件
+            // hub_Brake_Disc_* 不在收集内——卡钳/刹车盘保持不转（Lu 定）。
+            wheelPivots = []
+            for (i, suffix) in ["_wfl", "_wfr", "_wrl", "_wrr"].enumerated() {
+                let nodes = topmostNodes(carRoot) { $0.hasSuffix(suffix) }
+                if !nodes.isEmpty {
+                    wheelPivots.append(makePivot(parent: carRoot,
+                                                 at: Self.wheelCenters[i], nodes: nodes))
+                }
             }
 
             // —— 5a. 天窗 pivot（前片 car_body_top_glass；后片 _1 是全景玻璃，不动）——
