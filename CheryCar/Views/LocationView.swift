@@ -6,6 +6,9 @@ import CoreLocation
 /// 位置页 v127（Lu 04:14 定版）：地图（车辆标注 + 按钮触发的我的位置蓝点/实时跟随）
 /// + 底部六模块（2 列 × 3 行：停放地址 / 距离您 / 经纬度 / 车辆状态 / 导航到车 / 鸣笛闪灯）。
 /// 我的位置默认不取：点地图右下角定位按钮才申请权限、亮蓝点并跟随（Lu 04:15 修正）。
+/// v128（Lu 04:24）：路线规划完成时地图自动框住整条路线（包围盒 + 四周 60pt 留白，
+/// 近放大远缩小）；重新框图克制——包围盒明显变化或我的位置接近视野边缘才重框；
+/// 路线清除/关定位后恢复 v127 取景（车居中 + followToken 跟随逻辑不变）。
 /// 距离同帧口径：车辆坐标是接口原值（GCJ 口径、原值直绘 MapKit），我的位置取
 /// MKMapView.userLocation.coordinate —— MapKit 显示帧坐标（国内已做 GCJ 偏移），
 /// 与车辆标注同帧计算；绝不拿 CLLocationManager 的 WGS-84 原始 GPS 混算。
@@ -466,8 +469,9 @@ private struct LiveCarMap: UIViewRepresentable {
             let moved = ann.coordinate.latitude != car.latitude || ann.coordinate.longitude != car.longitude
             if moved {
                 ann.coordinate = car
-                // 未跟随我的位置时，车辆位置变化才重新居中到车（跟随中不抢镜头）
-                if mv.userTrackingMode == .none {
+                // 未跟随我的位置时，车辆位置变化才重新居中到车（跟随中不抢镜头；
+                // v128：路线显示中镜头归路线框图管，同样不抢）
+                if mv.userTrackingMode == .none, coord.routeOverlay == nil {
                     mv.setRegion(MKCoordinateRegion(
                         center: car,
                         span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
@@ -478,10 +482,14 @@ private struct LiveCarMap: UIViewRepresentable {
         }
         if mv.showsUserLocation != showsUser {
             mv.showsUserLocation = showsUser
+            // v128：关掉定位 → 清框图记忆，取景恢复 v127 口径
+            if !showsUser { coord.framedBoundingRect = nil }
         }
         // followToken 每 +1 才重新进入跟随（用户手动拖图后不被反复拉回）
         if followToken != coord.lastFollowToken {
             coord.lastFollowToken = followToken
+            // v128：重新跟随 → 清框图记忆，下一次路线结果按首次规划重新框图
+            coord.framedBoundingRect = nil
             if showsUser {
                 mv.setUserTrackingMode(.follow, animated: true)
             }
@@ -497,6 +505,11 @@ private struct LiveCarMap: UIViewRepresentable {
                 coord.routeOverlay = line
                 coord.routeIsFallback = routeIsFallback
                 mv.addOverlay(line)
+                // v128：新路线结果到达才框图（规划中不动镜头，不提前乱跳）
+                coord.frameRouteIfNeeded(mv, line: line, showsUser: showsUser)
+            } else {
+                // v128：路线清除 → 清框图记忆，取景恢复 v127 口径
+                coord.framedBoundingRect = nil
             }
         }
     }
@@ -507,6 +520,8 @@ private struct LiveCarMap: UIViewRepresentable {
         var lastRouteVersion = 0
         var routeOverlay: MKPolyline?
         var routeIsFallback = false
+        /// v128：上一次框图所用的路线包围盒（已做最小尺寸扩张），供重框判据比对；nil = 尚未框过图
+        var framedBoundingRect: MKMapRect?
         var onUserLocation: (CLLocationCoordinate2D) -> Void
 
         init(onUserLocation: @escaping (CLLocationCoordinate2D) -> Void) {
@@ -517,6 +532,59 @@ private struct LiveCarMap: UIViewRepresentable {
             let c = userLocation.coordinate
             guard CLLocationCoordinate2DIsValid(c), !(c.latitude == 0 && c.longitude == 0) else { return }
             onUserLocation(c)
+        }
+
+        // MARK: v128 路线自动框图
+
+        /// 新路线结果到达时调用（规划中不动镜头，新路线算出才动）。
+        /// 重新框图判据（克制，三者满足其一才动镜头）：
+        /// ① 首次规划出路线（framedBoundingRect == nil）→ 必框；
+        /// ② 包围盒明显变化：新包围盒宽或高相对上次框图超出 [0.7, 1.4] 倍区间；
+        /// ③ 我的位置接近当前视野边缘：蓝点落进可见区域外圈 15% 边带或已出界。
+        /// 都不满足则保持当前镜头——重算节流（移动 >50m）照旧，但不每 50m 跳一次缩放。
+        func frameRouteIfNeeded(_ mv: MKMapView, line: MKPolyline, showsUser: Bool) {
+            let rect = Self.framingRect(of: line)
+            var shouldFrame = false
+            if let last = framedBoundingRect {
+                let w = rect.size.width / max(last.size.width, 1)
+                let h = rect.size.height / max(last.size.height, 1)
+                if w < 0.7 || w > 1.4 || h < 0.7 || h > 1.4 {
+                    shouldFrame = true
+                } else if showsUser, Self.userNearEdge(mv) {
+                    shouldFrame = true
+                }
+            } else {
+                shouldFrame = true
+            }
+            guard shouldFrame else { return }
+            framedBoundingRect = rect
+            // 框图与跟随互斥：先退出跟随，镜头由框图接管（路线清除/关定位后恢复 v127 跟随口径）
+            if mv.userTrackingMode != .none {
+                mv.setUserTrackingMode(.none, animated: false)
+            }
+            mv.setVisibleMapRect(rect, edgePadding: UIEdgeInsets(top: 60, left: 60, bottom: 60, right: 60), animated: true)
+        }
+
+        /// 路线包围盒（虚线兜底即我与车两点）；起终点过近时扩到最小尺寸，避免退化缩放。
+        private static func framingRect(of line: MKPolyline) -> MKMapRect {
+            var rect = line.boundingMapRect
+            let minSize: Double = 2500 // MapPoint，约数百米量级
+            if rect.size.width < minSize {
+                rect = rect.insetBy(dx: -(minSize - rect.size.width) / 2, dy: 0)
+            }
+            if rect.size.height < minSize {
+                rect = rect.insetBy(dx: 0, dy: -(minSize - rect.size.height) / 2)
+            }
+            return rect
+        }
+
+        /// 我的位置是否已接近当前可见区域边缘（进入外圈 15% 边带或已出界）。
+        private static func userNearEdge(_ mv: MKMapView) -> Bool {
+            let c = mv.userLocation.coordinate
+            guard CLLocationCoordinate2DIsValid(c), !(c.latitude == 0 && c.longitude == 0) else { return false }
+            let visible = mv.visibleMapRect
+            let inner = visible.insetBy(dx: visible.size.width * 0.15, dy: visible.size.height * 0.15)
+            return !inner.contains(MKMapPoint(c))
         }
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
