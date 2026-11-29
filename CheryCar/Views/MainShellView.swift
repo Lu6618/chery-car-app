@@ -12,7 +12,7 @@ enum ShellPage {
 struct MainShellView: View {
     @EnvironmentObject private var store: AppStore
     // 订阅背景色存储：用户改色时壳层重绘，整棵页面树的自适应前景 token 随之翻转
-    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @State private var page: ShellPage = .home
 

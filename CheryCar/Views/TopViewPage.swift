@@ -9,7 +9,7 @@ import SwiftUI
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
     // 订阅背景色（v53）：主题色变化时本面板直接重绘，前景 token 跟着翻转（同 HomeView 的修复）
-    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     /// 瓷砖顺序（v89）：逗号分隔的瓷砖 ID，缺失/异常回默认序；新瓷砖不在表中时按默认序补到末尾
     @AppStorage("app.controlTileOrder") private var tileOrderRaw = ""

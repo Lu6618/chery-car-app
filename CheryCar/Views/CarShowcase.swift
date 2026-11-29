@@ -17,7 +17,7 @@ struct CarShowcase: View {
     var onTopModeChange: ((Bool) -> Void)? = nil
     /// 首页是否在最前（v50）：被子页盖住时暂停 3D 渲染，常驻不重建但不白烧 GPU
     var isActive: Bool = true
-    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateSetting = ""

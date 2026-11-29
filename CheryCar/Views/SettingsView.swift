@@ -11,7 +11,7 @@ import SwiftUI
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
-    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateNumber = ""
@@ -60,7 +60,7 @@ struct SettingsView: View {
                     menuRow("车控密码", value: pinSaved ? "已保存" : "未保存") {
                         activeSheet = .pin
                     }
-                    menuRow("App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .white).label) {
+                    menuRow("App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .graphite).label) {
                         activeSheet = .background
                     }
                     navRow(icon: "key.fill", title: "蓝牙钥匙", value: "扫描车辆蓝牙") { go(.ble) }

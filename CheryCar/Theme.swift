@@ -133,9 +133,9 @@ extension UIColor {
 enum BgPalette {
     static func uiColor(choice: String, customHex: String) -> UIColor {
         if choice == BgChoice.custom.rawValue {
-            return UIColor(hexString: customHex) ?? .white
+            return UIColor(hexString: customHex) ?? BgChoice.graphite.uiColor
         }
-        return (BgChoice(rawValue: choice) ?? .white).uiColor
+        return (BgChoice(rawValue: choice) ?? .graphite).uiColor
     }
 
     static func color(choice: String, customHex: String) -> Color {
@@ -156,13 +156,13 @@ enum BgPalette {
     /// 当前所选背景是否为深色（读 UserDefaults，与 @AppStorage 同一份存储）。
     /// v87：图片主题已整套移除，恒按当前纯色亮度判定（v83 及以前口径）。
     static var isDarkCurrent: Bool {
-        isDark(choice: UserDefaults.standard.string(forKey: "app.bgChoice") ?? BgChoice.white.rawValue,
+        isDark(choice: UserDefaults.standard.string(forKey: "app.bgChoice") ?? BgChoice.graphite.rawValue,
                customHex: UserDefaults.standard.string(forKey: "app.bgCustomHex") ?? "#8FB8DD")
     }
 
     /// 当前所选背景色（原样）
     static var currentColor: Color {
-        color(choice: UserDefaults.standard.string(forKey: "app.bgChoice") ?? BgChoice.white.rawValue,
+        color(choice: UserDefaults.standard.string(forKey: "app.bgChoice") ?? BgChoice.graphite.rawValue,
               customHex: UserDefaults.standard.string(forKey: "app.bgCustomHex") ?? "#8FB8DD")
     }
 }
@@ -318,7 +318,7 @@ enum CaliperColor: String, CaseIterable {
 }
 
 struct AppBackground: View {
-    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.white.rawValue
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
 
     var body: some View {
