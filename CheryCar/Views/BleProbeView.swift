@@ -1208,6 +1208,8 @@ struct BleProbeView: View {
                     dkLiveButton(op: "62", label: "op 62 签发（改制造商对照）", params: DkLive.params62,
                                  overrides: ["companyid": "2"])
                     dkLiveButton(op: "31", label: "op 31 重下载（新设备）", params: DkLive.params01)
+                    dkLiveButton(op: "60", label: "op 60 证书链（根）", params: DkLive.params60Root)
+                    dkLiveButton(op: "60", label: "op 60 证书链（OEM）", params: DkLive.params60OEM)
                     if !dkLiveResult.isEmpty {
                         VStack(alignment: .leading, spacing: 10) {
                             Text(dkLiveResult)
