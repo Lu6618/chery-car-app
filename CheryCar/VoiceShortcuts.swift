@@ -73,7 +73,9 @@ enum VoiceShortcutCatalog {
     /// Siri 触发后的执行路由：与 CarIntents 各 Intent 的语义对齐，
     /// 但走 App 内 request* 入口（App 已被拉到前台，PIN 门 / 控制
     /// 确认 / 反馈行全套都在）。空调开/关：requestAirPower 是切换
-    /// 口径，按当前状态只在需要变向时调用，达成显式开/关语义
+    /// 口径，按当前状态只在需要变向时调用，达成显式开/关语义。
+    /// AppStore 是 @MainActor 隔离的 ObservableObject，本方法同标
+    @MainActor
     static func execute(_ item: Item, store: AppStore) {
         guard store.session != nil else { return }
         switch item.id {
