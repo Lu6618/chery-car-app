@@ -5,7 +5,10 @@ import CoreLocation
 
 /// 位置页 v127（Lu 04:14 定版）：地图（车辆标注 + 按钮触发的我的位置蓝点/实时跟随）
 /// + 底部六模块（2 列 × 3 行：停放地址 / 直连距离 / 经纬度 / 车辆状态 / 导航到车 / 鸣笛闪灯）。
-/// 我的位置默认不取：点地图右下角定位按钮才申请权限、亮蓝点并跟随（Lu 04:15 修正）。
+/// 我的位置默认不显示：点地图右下角定位按钮才亮蓝点并跟随（Lu 04:15 修正）。
+/// v131（Lu 04:50 修正）：权限申请提前到进页面——未决定时进页面就弹系统申请，
+/// 但显示仍归按钮门控：不点按钮就只有车、距离显「—」；点按钮后才出蓝点 + 跟随 +
+/// 路线 + 直连距离（推翻 04:49 一度说的进页面自动显示）。
 /// v128（Lu 04:24）：路线规划完成时地图自动框住整条路线（包围盒 + 四周 60pt 留白，
 /// 近放大远缩小）；重新框图克制——包围盒明显变化或我的位置接近视野边缘才重框；
 /// 路线清除/关定位后恢复 v127 取景（车居中 + followToken 跟随逻辑不变）。
@@ -44,7 +47,11 @@ struct LocationView: View {
                 router.consider(origin: me, destination: car, active: follow.isActive)
             }
         }
-        .task { await updateAddress() }
+        .task {
+            // v131：进页面先把定位权限申请弹掉（未决定时），显示仍等点定位按钮
+            follow.requestPermissionIfNeeded()
+            await updateAddress()
+        }
         .confirmationDialog("导航到车", isPresented: $showNavSheet, titleVisibility: .visible) {
             ForEach(navOptions) { opt in
                 Button(opt.name) { openNav(opt) }
@@ -323,7 +330,7 @@ private struct NavOption: Identifiable {
     }
 }
 
-// MARK: - 我的位置（按钮触发：权限申请 + 激活状态 + 显示帧坐标）
+// MARK: - 我的位置（进页面申请权限、按钮门控显示：激活状态 + 显示帧坐标）
 
 /// 只负责授权与激活状态；蓝点与坐标由 MKMapView 提供（显示帧），本类不取原始 GPS。
 final class UserFollowController: NSObject, ObservableObject, CLLocationManagerDelegate {
@@ -338,6 +345,15 @@ final class UserFollowController: NSObject, ObservableObject, CLLocationManagerD
         authorization = manager.authorizationStatus
         super.init()
         manager.delegate = self
+    }
+
+    /// 进页面时调用（v131，Lu 04:50）：权限未决定就先弹系统申请，但**不**激活显示——
+    /// 蓝点/跟随/路线/距离仍等点定位按钮（activate）才开；授权回调因 wantsActivation
+    /// 为 false 不会顺带激活。已决定（授权/被拒）则什么都不做，不重复弹。
+    func requestPermissionIfNeeded() {
+        if manager.authorizationStatus == .notDetermined {
+            manager.requestWhenInUseAuthorization()
+        }
     }
 
     /// 点定位按钮：未决定 → 申请权限（授权回调里激活）；已授权 → 立即激活；
