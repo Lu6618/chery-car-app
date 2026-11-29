@@ -44,10 +44,14 @@ enum CheryAPI {
         if let data = try? JSONEncoder().encode(sess) {
             Keychain.save(data, account: sessionAccount)
         }
+        // v97：顺手同步凭据镜像，供控制中心 / 小组件按钮在扩展进程里发命令
+        SharedCreds.syncSession(sess)
     }
 
     static func clearSession() {
         Keychain.delete(account: sessionAccount)
+        // v97：退出登录必须清镜像，扩展侧不再持有任何凭据
+        SharedCreds.clearAll()
     }
 
     // MARK: - HTTP 基础

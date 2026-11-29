@@ -39,7 +39,11 @@ final class AppStore: ObservableObject {
 
     init() {
         session = CheryAPI.loadSession()
-        if session != nil {
+        if let session {
+            // v97 回填：本版之前登录的用户镜像还是空的，启动时把存量
+            // 会话 + 预存 PIN 同步一次，控制中心 / 小组件按钮立刻可用
+            SharedCreds.syncSession(session)
+            SharedCreds.syncPin(PinVault.load())
             Task { await refresh() }
         }
     }

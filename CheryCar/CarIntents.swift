@@ -1,0 +1,334 @@
+import AppIntents
+import Foundation
+
+/// 快捷指令（v97，Lu 拍板「两个都做」之一）：已接通的 13 条车控命令各做一个
+/// AppIntent，在 App 进程内独立于 UI 执行——读钥匙串会话 → PIN 静默验证
+/// （PinVault 预存 PIN → getPublicKey + password/valid）→ CheryAPI 发命令 →
+/// remoteResult/find 轮询确认（寻车不轮询，同官方 App 口径，v96 实证）。
+/// 全程不打开 App（openAppWhenRun = false）。
+/// 如实反馈：成功回固定 dialog；失败一律抛错由系统展示原因——无会话提示
+/// 先登录、会话过期提示重新登录、没预存 PIN 提示先去 App 预存、车端拒绝
+/// 时 codeMsg 原样呈现，绝不假报成功。
+
+// MARK: - 执行器
+
+enum CarControlExecutor {
+    struct Failure: Error, LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private static func requireSession() throws -> Session {
+        guard let sess = CheryAPI.loadSession() else {
+            throw Failure(message: "尚未登录，请先打开奇瑞车控 App 登录")
+        }
+        if isExpired(sess) {
+            throw Failure(message: "登录已过期，请打开奇瑞车控 App 重新登录")
+        }
+        return sess
+    }
+
+    /// sdk_token 过期判断：sdkExpire 格式服务端未定死，毫秒时间戳与
+    /// "yyyy-MM-dd HH:mm:ss" 两种都试；都解析不出就不拦（会话在就先用，
+    /// 真失效时服务端拒绝信息会如实抛出）。
+    private static func isExpired(_ sess: Session) -> Bool {
+        let raw = sess.sdkExpire.trimmingCharacters(in: .whitespaces)
+        if raw.isEmpty { return false }
+        if let ms = Double(raw), ms > 1_000_000_000_000 {
+            return Date().timeIntervalSince1970 * 1000 > ms
+        }
+        if let sec = Double(raw), sec > 1_000_000_000, sec < 100_000_000_000 {
+            return Date().timeIntervalSince1970 > sec
+        }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        if let d = f.date(from: raw) { return Date() > d }
+        return false
+    }
+
+    /// PIN 静默验证：没预存 → 提示先去 App 预存；password/valid 被服务端
+    /// 拒绝（密码多半已在官方 App 改过）→ 清除预存并如实报错，不盲重试
+    /// （与 AppStore.submitPin(silent:) 同口径）；其他失败（网络等）原样抛出、
+    /// 不清预存。
+    private static func authorize(_ sess: Session) async throws {
+        guard let pin = PinVault.load() else {
+            throw Failure(message: "未预存车控密码，请先打开奇瑞车控 App，在设置里预存车控密码")
+        }
+        let key = try await CheryAPI.getPublicKey(sess)
+        do {
+            _ = try await CheryAPI.pinValid(sess, pin: pin, publicKeyB64: key)
+        } catch let e as APIError where e.message.contains("password/valid") {
+            PinVault.delete()
+            throw Failure(message: "车控密码验证失败（密码可能已修改），已清除预存，请打开奇瑞车控 App 重新输入")
+        }
+    }
+
+    /// 轮询确认（与 AppStore.executeEngine 同口径）：result=0 成功；
+    /// result=1 且带 codeMsg 是终局失败、原样抛出；轮询到底未确认如实报错
+    private static func confirm(_ sess: Session, seq: String) async throws {
+        for _ in 0..<10 {
+            await CheryAPI.sleep(ms: 2000)
+            let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
+            if detail.result == 0 { return }
+            if detail.result == 1, let msg = detail.codeMsg {
+                throw Failure(message: msg)
+            }
+        }
+        throw Failure(message: "执行结果未确认")
+    }
+
+    /// 统一入口：会话检查 → 静默验证 → 执行命令体
+    private static func run(_ body: (Session) async throws -> Void) async throws {
+        let sess = try requireSession()
+        try await authorize(sess)
+        try await body(sess)
+    }
+
+    static func lockDoor() async throws {
+        try await run { sess in
+            let seq = try await CheryAPI.doorCommand(sess, lock: true)
+            try await confirm(sess, seq: seq)
+        }
+    }
+
+    static func unlockDoor() async throws {
+        try await run { sess in
+            let seq = try await CheryAPI.doorCommand(sess, lock: false)
+            try await confirm(sess, seq: seq)
+        }
+    }
+
+    static func startEngine() async throws {
+        try await run { sess in
+            let seq = try await CheryAPI.engineCommand(sess, start: true)
+            try await confirm(sess, seq: seq)
+        }
+    }
+
+    static func stopEngine() async throws {
+        try await run { sess in
+            let seq = try await CheryAPI.engineCommand(sess, start: false)
+            try await confirm(sess, seq: seq)
+        }
+    }
+
+    /// 寻车不轮询（官方 App 即发即走，v96 抓包实证）：命令被接受即完成；
+    /// 非 200 时 findCarCommand 已把服务端 resultMessage 原样放进 APIError
+    static func findCar() async throws {
+        try await run { sess in
+            _ = try await CheryAPI.findCarCommand(sess)
+        }
+    }
+
+    static func window(state: String) async throws {
+        try await run { sess in
+            let seq = try await CheryAPI.windowCommand(sess, state: state)
+            try await confirm(sess, seq: seq)
+        }
+    }
+
+    /// 开空调的目标温度：读一次车况取 lAreaTemp（与 App 内口径一致），
+    /// 读不到兜底 20.0（Lu 抓包里的常用温度带）
+    private static func currentAirTemp(_ sess: Session) async -> String {
+        if let cond = try? await CheryAPI.getCondition(sess) {
+            if let s = cond["lAreaTemp"] as? String, !s.isEmpty { return s }
+            if let n = cond["lAreaTemp"] as? NSNumber { return n.stringValue }
+        }
+        return "20.0"
+    }
+
+    static func airOn() async throws {
+        try await run { sess in
+            let temp = await currentAirTemp(sess)
+            let seq = try await CheryAPI.airCommand(sess, on: true, temperature: temp)
+            try await confirm(sess, seq: seq)
+        }
+    }
+
+    static func airOff() async throws {
+        try await run { sess in
+            let seq = try await CheryAPI.airCommand(sess, on: false, temperature: "0")
+            try await confirm(sess, seq: seq)
+        }
+    }
+
+    static func sunroof(op: String) async throws {
+        try await run { sess in
+            let seq = try await CheryAPI.sunroofCommand(sess, op: op)
+            try await confirm(sess, seq: seq)
+        }
+    }
+}
+
+// MARK: - Intents（13 个，与已接通命令一一对应）
+
+struct LockCarIntent: AppIntent {
+    static var title: LocalizedStringResource = "锁车"
+    static var description = IntentDescription("远程上锁")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.lockDoor()
+        return .result(dialog: "上锁成功")
+    }
+}
+
+struct UnlockCarIntent: AppIntent {
+    static var title: LocalizedStringResource = "解锁"
+    static var description = IntentDescription("远程解锁")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.unlockDoor()
+        return .result(dialog: "解锁成功")
+    }
+}
+
+struct StartEngineIntent: AppIntent {
+    static var title: LocalizedStringResource = "远程启动"
+    static var description = IntentDescription("远程启动车辆（15 分钟）")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.startEngine()
+        return .result(dialog: "启动成功")
+    }
+}
+
+struct StopEngineIntent: AppIntent {
+    static var title: LocalizedStringResource = "熄火"
+    static var description = IntentDescription("远程熄火")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.stopEngine()
+        return .result(dialog: "熄火成功")
+    }
+}
+
+struct FindCarIntent: AppIntent {
+    static var title: LocalizedStringResource = "寻车"
+    static var description = IntentDescription("闪灯鸣笛寻车")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.findCar()
+        return .result(dialog: "寻车成功")
+    }
+}
+
+struct VentilateWindowsIntent: AppIntent {
+    static var title: LocalizedStringResource = "车窗通风"
+    static var description = IntentDescription("四窗开到通风位")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.window(state: "1")
+        return .result(dialog: "车窗通风成功")
+    }
+}
+
+struct CloseWindowsIntent: AppIntent {
+    static var title: LocalizedStringResource = "关闭车窗"
+    static var description = IntentDescription("关闭全部车窗")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.window(state: "0")
+        return .result(dialog: "车窗关闭成功")
+    }
+}
+
+struct OpenWindowsIntent: AppIntent {
+    static var title: LocalizedStringResource = "打开车窗"
+    static var description = IntentDescription("四窗全开")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.window(state: "3")
+        return .result(dialog: "车窗全开成功")
+    }
+}
+
+struct AirConditionerOnIntent: AppIntent {
+    static var title: LocalizedStringResource = "开空调"
+    static var description = IntentDescription("远程开启空调（15 分钟）")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.airOn()
+        return .result(dialog: "空调开启成功")
+    }
+}
+
+struct AirConditionerOffIntent: AppIntent {
+    static var title: LocalizedStringResource = "关空调"
+    static var description = IntentDescription("远程关闭空调")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.airOff()
+        return .result(dialog: "空调关闭成功")
+    }
+}
+
+struct OpenSunroofIntent: AppIntent {
+    static var title: LocalizedStringResource = "打开天窗"
+    static var description = IntentDescription("天窗全开")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.sunroof(op: "1")
+        return .result(dialog: "天窗打开成功")
+    }
+}
+
+struct TiltSunroofIntent: AppIntent {
+    static var title: LocalizedStringResource = "天窗翘起"
+    static var description = IntentDescription("天窗翘起通风")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.sunroof(op: "2")
+        return .result(dialog: "天窗翘起成功")
+    }
+}
+
+struct CloseSunroofIntent: AppIntent {
+    static var title: LocalizedStringResource = "关闭天窗"
+    static var description = IntentDescription("关闭天窗")
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        try await CarControlExecutor.sunroof(op: "0")
+        return .result(dialog: "天窗关闭成功")
+    }
+}
+
+// MARK: - Siri 短语（App Shortcuts）
+
+/// 系统对 App Shortcuts 的展示上限是 10 条，这里放最常用的 10 个；
+/// 天窗 3 个 Intent 不占短语位，仍可在快捷指令 App 里手动选用。
+/// 每条短语必须含应用名占位（\(.applicationName)），否则系统不收。
+struct CheryCarShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: LockCarIntent(),
+                    phrases: ["用\(.applicationName)锁车"],
+                    shortTitle: "锁车", systemImageName: "lock.fill")
+        AppShortcut(intent: UnlockCarIntent(),
+                    phrases: ["用\(.applicationName)解锁"],
+                    shortTitle: "解锁", systemImageName: "lock.open.fill")
+        AppShortcut(intent: StartEngineIntent(),
+                    phrases: ["用\(.applicationName)启动车辆"],
+                    shortTitle: "远程启动", systemImageName: "power")
+        AppShortcut(intent: StopEngineIntent(),
+                    phrases: ["用\(.applicationName)熄火"],
+                    shortTitle: "熄火", systemImageName: "power")
+        AppShortcut(intent: FindCarIntent(),
+                    phrases: ["用\(.applicationName)寻车"],
+                    shortTitle: "寻车", systemImageName: "megaphone.fill")
+        AppShortcut(intent: VentilateWindowsIntent(),
+                    phrases: ["用\(.applicationName)车窗通风"],
+                    shortTitle: "车窗通风", systemImageName: "wind")
+        AppShortcut(intent: CloseWindowsIntent(),
+                    phrases: ["用\(.applicationName)关闭车窗"],
+                    shortTitle: "关闭车窗", systemImageName: "rectangle.inset.filled")
+        AppShortcut(intent: OpenWindowsIntent(),
+                    phrases: ["用\(.applicationName)打开车窗"],
+                    shortTitle: "打开车窗", systemImageName: "rectangle.inset.filled")
+        AppShortcut(intent: AirConditionerOnIntent(),
+                    phrases: ["用\(.applicationName)开空调"],
+                    shortTitle: "开空调", systemImageName: "snowflake")
+        AppShortcut(intent: AirConditionerOffIntent(),
+                    phrases: ["用\(.applicationName)关空调"],
+                    shortTitle: "关空调", systemImageName: "snowflake")
+    }
+}

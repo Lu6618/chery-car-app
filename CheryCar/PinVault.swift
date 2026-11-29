@@ -20,6 +20,8 @@ enum PinVault {
         attrs[kSecValueData as String] = Data(pin.utf8)
         attrs[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         SecItemAdd(attrs as CFDictionary, nil)
+        // v97：顺手同步凭据镜像的 PIN 字段（控制中心 / 小组件按钮在扩展进程里静默验证用）
+        SharedCreds.syncPin(pin)
     }
 
     static func load() -> String? {
@@ -45,5 +47,7 @@ enum PinVault {
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
+        // v97：预存清除（含验证失败自动清除、退出登录）时镜像 PIN 一并清
+        SharedCreds.syncPin(nil)
     }
 }

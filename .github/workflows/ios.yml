@@ -28,6 +28,13 @@ jobs:
           assert "INJECTED_ASC_AT_BUILD" in s, "asc placeholder missing"
           s = s.replace("INJECTED_ASC_AT_BUILD", asc)
           p.write_text(s)
+          # v97: widget extension (ControlWidget / widget buttons) signs
+          # cloudrive envelopes in its own process and needs the same key
+          w = pathlib.Path("CheryCarWidgets/WidgetSecrets.swift")
+          ws = w.read_text()
+          assert "INJECTED_AT_BUILD" in ws, "widget placeholder missing"
+          ws = ws.replace("INJECTED_AT_BUILD", key)
+          w.write_text(ws)
           print("keys injected")
           PYEOF
 

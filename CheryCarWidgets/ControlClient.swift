@@ -1,0 +1,531 @@
+import AppIntents
+import CryptoKit
+import Foundation
+import Security
+import WidgetKit
+
+/// 控制中心按钮 / 桌面小组件交互按钮的扩展内车控客户端（v97，自包含）。
+///
+/// 为什么自包含：控制中心与小组件按钮跑在扩展进程里，用不了主 App 目标的
+/// 代码。本文件把发命令所需的最小链路按主 App API.swift / Crypto.swift 的
+/// 同算法、同参数、同字段顺序复刻一份：
+///   凭据镜像（主 App SharedCreds 写进 App Group 的 shared.creds.v1）
+///   → ASD 链（getPublicKey → RSA PKCS#1 v1.5 加密 PIN → password/valid）
+///   → cloudrive 信封 + SHA-256 签名（WIDGET_THIRD_KEY，构建注入）发命令
+///   → remoteResult/find 轮询确认（寻车不轮询，同官方 App 口径）
+///   → 回读车况按 WidgetBridge 同格式回写快照，开关状态随之刷新。
+/// 全程在扩展进程后台执行，绝不打开 App（Lu 定）。凭据缺失 / 过期 /
+/// 车端拒绝时 Intent 直接抛错，系统显示失败态，不假报成功。
+enum WidgetCarClient {
+
+    struct Creds {
+        var sdkToken: String
+        var asdId: String
+        var dtspId: String
+        var vin: String
+        var pin: String?
+    }
+
+    struct Failure: Error, LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    static let groupID = "group.8c6ed0795f944b89.5"
+    static let credsKey = "shared.creds.v1"
+    static let snapshotKey = "snapshot.v1"
+    private static let appId = "356309228802482809"
+    private static let cloudriveBase = "https://cloudrivechery.mychery.com"
+    private static let asdBase = "https://app-lioncloud.mychery.com/asd/v1"
+
+    // MARK: - 凭据镜像（主 App SharedCreds 写入，本侧只读）
+
+    static func loadCreds() -> Creds? {
+        guard let defaults = UserDefaults(suiteName: groupID),
+              let data = defaults.data(forKey: credsKey),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return nil }
+        func s(_ k: String) -> String { (obj[k] as? String) ?? "" }
+        let sdk = s("sdkToken"), dtsp = s("dtspId"), vin = s("vin")
+        guard !sdk.isEmpty, !dtsp.isEmpty, !vin.isEmpty else { return nil }
+        let pin = s("pin")
+        return Creds(sdkToken: sdk, asdId: s("asdId"), dtspId: dtsp,
+                     vin: vin, pin: pin.isEmpty ? nil : pin)
+    }
+
+    private static func requireCreds() throws -> Creds {
+        guard let creds = loadCreds() else {
+            throw Failure(message: "未登录或凭据未同步，请先打开奇瑞车控 App")
+        }
+        return creds
+    }
+
+    // MARK: - HTTP / JSON（与主 App API.swift 同实现口径）
+
+    private struct HTTPResult {
+        let status: Int
+        let text: String
+        let json: [String: Any]?
+    }
+
+    private static func http(_ url: String, method: String,
+                             headers: [String: String], body: String?) async throws -> HTTPResult {
+        guard let u = URL(string: url) else { throw Failure(message: "URL 无效") }
+        var req = URLRequest(url: u)
+        req.httpMethod = method
+        req.timeoutInterval = 20
+        for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+        if let body { req.httpBody = Data(body.utf8) }
+        let (data, resp) = try await URLSession.shared.data(for: req)
+        let text = String(data: data, encoding: .utf8) ?? ""
+        let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        return HTTPResult(status: (resp as? HTTPURLResponse)?.statusCode ?? 0, text: text, json: json)
+    }
+
+    private static func orderedJSON(_ pairs: [(String, Any)]) -> String {
+        let parts = pairs.map { (k, v) -> String in
+            if let s = v as? String { return "\(escape(k)):\(escape(s))" }
+            if let i = v as? Int { return "\(escape(k)):\(i)" }
+            return "\(escape(k)):null"
+        }
+        return "{" + parts.joined(separator: ",") + "}"
+    }
+
+    private static func escape(_ s: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: [s]),
+              let text = String(data: data, encoding: .utf8),
+              text.count >= 2 else { return "\"\"" }
+        return String(text.dropFirst().dropLast())
+    }
+
+    private static func stringify(_ v: Any?) -> String {
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return ""
+    }
+
+    private static func is200(_ v: Any?) -> Bool {
+        if let n = v as? NSNumber { return n.intValue == 200 }
+        if let s = v as? String { return s == "200" }
+        return false
+    }
+
+    private static func short(_ t: String, _ n: Int = 220) -> String {
+        t.count > n ? String(t.prefix(n)) + "…" : t
+    }
+
+    // MARK: - 加密（与主 App Crypto.swift 同算法）
+
+    private static func sha256Base64Upper(_ message: String) -> String {
+        let digest = SHA256.hash(data: Data(message.utf8))
+        return Data(digest).base64EncodedString().uppercased()
+    }
+
+    private static func randomHex(_ n: Int) -> String {
+        let count = (n + 1) / 2
+        var bytes = [UInt8](repeating: 0, count: count)
+        _ = SecRandomCopyBytes(kSecRandomDefault, count, &bytes)
+        let hex = bytes.map { String(format: "%02x", $0) }.joined()
+        return String(hex.prefix(n))
+    }
+
+    /// RSA/ECB/PKCS1Padding 加密，输入 Base64 的 X.509 SPKI 公钥，输出 Base64 密文
+    private static func rsaPkcs1EncryptBase64(publicKeyB64: String, plaintext: String) -> String? {
+        guard let spki = Data(base64Encoded: publicKeyB64),
+              let pkcs1 = pkcs1FromSPKI(spki) else { return nil }
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
+        ]
+        var cfError: Unmanaged<CFError>?
+        guard let key = SecKeyCreateWithData(pkcs1 as CFData, attrs as CFDictionary, &cfError) else {
+            return nil
+        }
+        guard let cipher = SecKeyCreateEncryptedData(
+            key, .rsaEncryptionPKCS1, Data(plaintext.utf8) as CFData, &cfError
+        ) else { return nil }
+        return (cipher as Data).base64EncodedString()
+    }
+
+    private struct TLV {
+        let tag: UInt8
+        let contentStart: Int
+        let contentEnd: Int
+        let next: Int
+    }
+
+    private static func readTLV(_ bytes: [UInt8], at offset: Int) -> TLV? {
+        guard offset + 2 <= bytes.count else { return nil }
+        let tag = bytes[offset]
+        var idx = offset + 1
+        let first = bytes[idx]
+        idx += 1
+        var len = 0
+        if first < 0x80 {
+            len = Int(first)
+        } else {
+            let n = Int(first & 0x7F)
+            guard n >= 1, n <= 4, idx + n <= bytes.count else { return nil }
+            for j in 0..<n { len = (len << 8) | Int(bytes[idx + j]) }
+            idx += n
+        }
+        guard idx + len <= bytes.count else { return nil }
+        return TLV(tag: tag, contentStart: idx, contentEnd: idx + len, next: idx + len)
+    }
+
+    private static func pkcs1FromSPKI(_ der: Data) -> Data? {
+        let bytes = [UInt8](der)
+        guard let outer = readTLV(bytes, at: 0), outer.tag == 0x30,
+              let alg = readTLV(bytes, at: outer.contentStart), alg.tag == 0x30,
+              let bits = readTLV(bytes, at: alg.next), bits.tag == 0x03,
+              bits.contentEnd - bits.contentStart >= 2 else { return nil }
+        return Data(bytes[(bits.contentStart + 1)..<bits.contentEnd])
+    }
+
+    // MARK: - ASD 链（车控密码）
+
+    private static func asdPost(_ c: Creds, path: String,
+                                bodyPairs: [(String, Any)]) async throws -> Any? {
+        let headers: [String: String] = [
+            "Content-Type": "application/json",
+            "Authorization": c.sdkToken,
+            "userId": c.asdId,
+            "nonce": randomHex(32),
+            "timestamp": String(Int(Date().timeIntervalSince1970 * 1000)),
+            "x-App-Id": "chery",
+        ]
+        let r = try await http("\(asdBase)\(path)", method: "POST",
+                               headers: headers, body: orderedJSON(bodyPairs))
+        guard let json = r.json else {
+            throw Failure(message: "ASD \(path) HTTP \(r.status): \(short(r.text))")
+        }
+        guard stringify(json["code"]) == "000000" else {
+            throw Failure(message: "ASD \(path) code=\(stringify(json["code"])): \(short(r.text))")
+        }
+        return json["body"]
+    }
+
+    /// 静默验证：镜像里没预存 PIN 直接失败（控件不弹任何输入框）；
+    /// 服务端拒绝后如实抛错——扩展侧不清镜像（清预存是主 App 的事，
+    /// 下次打开 App 时主链会处理并同步清掉镜像）。
+    private static func authorize(_ c: Creds) async throws {
+        guard let pin = c.pin, !pin.isEmpty else {
+            throw Failure(message: "未预存车控密码，请先打开奇瑞车控 App 在设置里预存")
+        }
+        let body = try await asdPost(c, path: "/password/getPublicKey",
+                                     bodyPairs: [("channelCode", "chery")])
+        let dict = body as? [String: Any]
+        let key = [dict?["publicKey"], dict?["publickey"], dict?["key"]]
+            .compactMap { $0 as? String }.first ?? ""
+        guard !key.isEmpty else { throw Failure(message: "获取车控公钥失败") }
+        guard let password = rsaPkcs1EncryptBase64(publicKeyB64: key, plaintext: pin) else {
+            throw Failure(message: "车控密码加密失败")
+        }
+        _ = try await asdPost(c, path: "/password/valid",
+                              bodyPairs: [("platform", 1), ("vin", c.vin), ("type", 0),
+                                          ("password", password), ("channelCode", "chery"),
+                                          ("tid", c.asdId)])
+    }
+
+    // MARK: - cloudrive（状态 / 控制）
+
+    private static func signOf(data: String, requestId: String) -> String {
+        let entries = [("appId", appId), ("data", data), ("requestId", requestId), ("version", "0100")]
+            .sorted { $0.0 < $1.0 }
+        let msg = entries.map { "\($0.0)=\($0.1)&" }.joined() + "secretKey=" + WIDGET_THIRD_KEY
+        return sha256Base64Upper(msg)
+    }
+
+    private static func cloudriveEnvelope(_ c: Creds, path: String,
+                                          dataPairs: [(String, Any)]) async throws -> [String: Any] {
+        let data = orderedJSON(dataPairs)
+        let requestId = randomHex(32)
+        let sign = signOf(data: data, requestId: requestId)
+        let env = orderedJSON([("appId", appId), ("data", data), ("requestId", requestId),
+                               ("version", "0100"), ("sign", sign)])
+        let headers: [String: String] = [
+            "Content-Type": "application/json",
+            "userId": c.dtspId,
+            "timestamp": String(Int(Date().timeIntervalSince1970 * 1000)),
+            "access_token": c.sdkToken,
+        ]
+        let r = try await http("\(cloudriveBase)\(path)", method: "POST", headers: headers, body: env)
+        guard let json = r.json else {
+            throw Failure(message: "cloudrive HTTP \(r.status): \(short(r.text))")
+        }
+        return json
+    }
+
+    private static func cloudrive(_ c: Creds, path: String,
+                                  dataPairs: [(String, Any)]) async throws -> [String: Any] {
+        let json = try await cloudriveEnvelope(c, path: path, dataPairs: dataPairs)
+        guard is200(json["resultCode"]) else {
+            throw Failure(message: "cloudrive 拒绝 resultCode=\(stringify(json["resultCode"])) \(stringify(json["resultMessage"]))")
+        }
+        if let s = json["data"] as? String,
+           let parsed = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] {
+            return parsed
+        }
+        return (json["data"] as? [String: Any]) ?? [:]
+    }
+
+    static func getCondition(_ c: Creds) async throws -> [String: Any] {
+        try await cloudrive(c,
+                            path: "/cheryAppData/vehicleRealtimeData/getVehicleConditionData",
+                            dataPairs: [("userId", c.dtspId), ("vin", c.vin)])
+    }
+
+    /// 门锁命令（命令枚举与状态相反：命令 "0"=上锁、"1"=解锁，抓包实证，见主 App API.swift）
+    private static func doorCommand(_ c: Creds, lock: Bool) async throws -> String {
+        let d = try await cloudrive(c,
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/doorState",
+                                    dataPairs: [("doorState", lock ? "0" : "1"),
+                                                ("userId", c.dtspId), ("vin", c.vin)])
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
+        return seq
+    }
+
+    private static func engineCommand(_ c: Creds, start: Bool) async throws -> String {
+        let d = try await cloudrive(c,
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/engineState",
+                                    dataPairs: [("engineState", start ? "1" : "0"),
+                                                ("engineTime", "15"),
+                                                ("userId", c.dtspId), ("vin", c.vin)])
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
+        return seq
+    }
+
+    /// 寻车：data 只有 {userId, vin}；非 200 时 resultMessage 原样抛出
+    /// （如连发时的 628「远控正在执行，请稍后重试」），与主 App 同口径
+    private static func findCarCommand(_ c: Creds) async throws {
+        let json = try await cloudriveEnvelope(c,
+                                               path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/findCar",
+                                               dataPairs: [("userId", c.dtspId), ("vin", c.vin)])
+        guard is200(json["resultCode"]) else {
+            let msg = stringify(json["resultMessage"])
+            throw Failure(message: msg.isEmpty
+                ? "寻车失败 resultCode=\(stringify(json["resultCode"]))" : msg)
+        }
+    }
+
+    /// 空调开关：开时带目标温度、关时温度位传 "0"（抓包实证，见主 App API.swift）
+    private static func airCommand(_ c: Creds, on: Bool, temperature: String) async throws -> String {
+        let d = try await cloudrive(c,
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/airState",
+                                    dataPairs: [("airState", on ? "1" : "0"),
+                                                ("airTemperature", temperature),
+                                                ("airTime", "15"),
+                                                ("airType", "1"),
+                                                ("userId", c.dtspId), ("vin", c.vin)])
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
+        return seq
+    }
+
+    private static func findResultDetail(_ c: Creds, seq: String) async throws -> (result: Int, codeMsg: String?) {
+        do {
+            let d = try await cloudrive(c,
+                                        path: "/cheryAppControl/remoteResult/find",
+                                        dataPairs: [("seq", seq), ("userId", c.dtspId), ("vin", c.vin)])
+            let result: Int
+            if let n = d["result"] as? NSNumber { result = n.intValue } else { result = -1 }
+            let msg = d["codeMsg"] as? String
+            return (result, (msg?.isEmpty == false) ? msg : nil)
+        } catch let e as Failure where e.message.contains("resultCode=1008") {
+            return (-1, nil)
+        }
+    }
+
+    /// 轮询确认：result=0 成功；result=1 带 codeMsg 是终局失败、原样抛出；
+    /// 轮询到底未确认如实失败（控件显示失败态，绝不假报成功）
+    private static func confirm(_ c: Creds, seq: String) async throws {
+        for _ in 0..<10 {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            let detail = try await findResultDetail(c, seq: seq)
+            if detail.result == 0 { return }
+            if detail.result == 1, let msg = detail.codeMsg {
+                throw Failure(message: msg)
+            }
+        }
+        throw Failure(message: "执行结果未确认")
+    }
+
+    // MARK: - 执行入口（控制中心控件与小组件按钮共用同一套）
+
+    private static func run(_ body: (Creds) async throws -> Void) async throws {
+        let creds = try requireCreds()
+        try await authorize(creds)
+        try await body(creds)
+        await refreshSnapshot(creds)
+    }
+
+    static func performLock() async throws {
+        try await run { c in
+            let seq = try await doorCommand(c, lock: true)
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    static func performUnlock() async throws {
+        try await run { c in
+            let seq = try await doorCommand(c, lock: false)
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    static func performEngineStart() async throws {
+        try await run { c in
+            let seq = try await engineCommand(c, start: true)
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    /// 寻车不轮询（官方 App 即发即走）：命令被接受即完成
+    static func performFindCar() async throws {
+        try await run { c in
+            try await findCarCommand(c)
+        }
+    }
+
+    static func performAir(on: Bool) async throws {
+        try await run { c in
+            var temperature = "0"
+            if on {
+                // 开空调带当前目标温度：读一次车况取 lAreaTemp，读不到兜底 20.0（同主 App 口径）
+                temperature = "20.0"
+                if let cond = try? await getCondition(c) {
+                    let t = stringify(cond["lAreaTemp"])
+                    if !t.isEmpty { temperature = t }
+                }
+            }
+            let seq = try await airCommand(c, on: on, temperature: temperature)
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    /// 空调翻转（小组件按钮用）：现读车况定当前开关，再发反向命令
+    /// （状态枚举 LdkAirState：0=开 / 1=关，与命令枚举相反）
+    static func performAirToggle() async throws {
+        let creds = try requireCreds()
+        let cond = try await getCondition(creds)
+        let isOn = stringify(cond["airState"]) == "0"
+        try await performAir(on: !isOn)
+    }
+
+    // MARK: - 快照回写（与主 App WidgetBridge.write 同字段同口径）
+
+    /// 动作完成后回读一次车况并回写快照：控制中心开关与桌面小组件的
+    /// 状态都读这份快照，回写后系统重读，开关态/数值随之刷新。
+    /// 车名/车牌不在车况里，沿用旧快照的值；回读失败静默跳过（动作本身已成）。
+    static func refreshSnapshot(_ c: Creds) async {
+        guard let cond = try? await getCondition(c),
+              let defaults = UserDefaults(suiteName: groupID) else { return }
+        func s(_ key: String) -> String { stringify(cond[key]) }
+        var carName = "", plate = ""
+        if let oldData = defaults.data(forKey: snapshotKey),
+           let old = (try? JSONSerialization.jsonObject(with: oldData)) as? [String: Any] {
+            carName = stringify(old["carName"])
+            plate = stringify(old["plate"])
+        }
+        let windowKeys = ["frontLeftWindowState", "frontRightWindowState",
+                          "backLeftWindowState", "backRightWindowState"]
+        let windowsClosed = windowKeys.allSatisfy { s($0) == "2" }
+        let snap: [String: Any] = [
+            "carName": carName,
+            "plate": plate,
+            "oilSurplus": s("oilSurplus"),
+            "averageFuel": s("averageFuel"),
+            "mileageSurplus": s("mileageSurplus"),
+            "odometer": s("odometer"),
+            "airState": s("airState"),
+            "doorLock": s("doorLock"),
+            "windowsClosed": windowsClosed,
+            "online": s("online") == "1",
+            "updatedAt": Date().timeIntervalSince1970,
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: snap) else { return }
+        defaults.set(data, forKey: snapshotKey)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+}
+
+// MARK: - 扩展内动作 Intent（控制中心控件与小组件按钮共用，绝不打开 App）
+
+/// 锁车开关的 SetValueIntent（控制中心 Toggle 用）：value = 目标锁止状态
+struct SetLockStateIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "锁车开关"
+    static var openAppWhenRun = false
+
+    @Parameter(title: "上锁")
+    var value: Bool
+
+    func perform() async throws -> some IntentResult {
+        if value {
+            try await WidgetCarClient.performLock()
+        } else {
+            try await WidgetCarClient.performUnlock()
+        }
+        return .result()
+    }
+}
+
+/// 空调开关的 SetValueIntent（控制中心 Toggle 用）：value = 目标开启状态
+struct SetAirStateIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "空调开关"
+    static var openAppWhenRun = false
+
+    @Parameter(title: "开启")
+    var value: Bool
+
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performAir(on: value)
+        return .result()
+    }
+}
+
+struct LockCarWidgetIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "上锁"
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performLock()
+        return .result()
+    }
+}
+
+struct UnlockCarWidgetIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "解锁"
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performUnlock()
+        return .result()
+    }
+}
+
+struct StartEngineWidgetIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "远程启动"
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performEngineStart()
+        return .result()
+    }
+}
+
+struct FindCarWidgetIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "寻车"
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performFindCar()
+        return .result()
+    }
+}
+
+struct AirToggleWidgetIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "空调开关"
+    static var openAppWhenRun = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performAirToggle()
+        return .result()
+    }
+}

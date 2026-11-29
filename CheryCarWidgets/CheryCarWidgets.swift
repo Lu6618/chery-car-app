@@ -1,11 +1,14 @@
+import AppIntents
 import WidgetKit
 import SwiftUI
 
 /// 奇瑞车控桌面小组件（仿参考视频三档）：近黑极简、白字线性图标。
 /// 数据只读主 App 写入 App Group 的展示快照（字段契约与主 App WidgetBridge 对应）；
 /// 读不到快照（签名/容器不通）时优雅降级为「打开 App 同步数据」。
-/// 按钮一律 Link 深链接打开主 App（widget 进程不直接发车控请求）：
-/// cherycar://unlock|lock|status|location|refresh。
+/// 导航类按钮仍是 Link 深链接打开主 App：cherycar://unlock|lock|status|location|refresh。
+/// v97 起另有一排交互按钮（controlRow）：Button(intent:) 挂扩展内 Intent，
+/// 在扩展进程凭镜像凭据直接发车控命令、不打开 App（见 ControlClient.swift）；
+/// 同文件还注册了四个控制中心控件（锁车/启动/寻车/空调）。
 
 // MARK: - 快照（与主 App WidgetBridge.write 的 JSON 字段一一对应）
 
@@ -268,12 +271,7 @@ struct WidgetView: View {
                 }
                 Spacer()
             }
-            buttonRow([
-                ("lock.open.fill", "解锁", "cherycar://unlock"),
-                ("lock.fill", "上锁", "cherycar://lock"),
-                ("car.fill", "车况", "cherycar://status"),
-                ("location.fill", "位置", "cherycar://location"),
-            ])
+            controlRow(s)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -325,6 +323,7 @@ struct WidgetView: View {
                     .foregroundStyle(Color(white: 0.55))
             }
             Spacer()
+            controlRow(s)
             buttonRow([
                 ("lock.open.fill", "解锁", "cherycar://unlock"),
                 ("lock.fill", "上锁", "cherycar://lock"),
@@ -347,6 +346,42 @@ struct WidgetView: View {
                 .foregroundStyle(ink)
         }
         .padding(.vertical, 7.5)
+    }
+
+    /// v97 交互按钮行：点按在扩展进程后台执行车控命令、不打开 App
+    /// （Button(intent:) 挂 ControlClient.swift 里的扩展内 Intent，走凭据
+    /// 镜像自走 ASD 链 + cloudrive 签名；动作后回写快照刷新状态）。
+    /// 格子几何与原 Link 行完全一致（同内边距/圆角/底色），排版高度不变：
+    /// 中号原位替换原深链接行，大号在原行上方新增一行；小号空间不足不加。
+    /// 锁车格按快照 doorLock 显示当前可执行动作（已锁→解锁、未锁→上锁），
+    /// 空调格按快照 airState 显示目标（开着→关空调、关着→开空调）。
+    private func controlRow(_ s: Snapshot) -> some View {
+        HStack(spacing: 8) {
+            if s.doorLock == "0" {
+                controlCell("lock.open.fill", "解锁", intent: UnlockCarWidgetIntent())
+            } else {
+                controlCell("lock.fill", "上锁", intent: LockCarWidgetIntent())
+            }
+            controlCell("power", "启动", intent: StartEngineWidgetIntent())
+            controlCell("megaphone.fill", "寻车", intent: FindCarWidgetIntent())
+            controlCell("snowflake", s.airState == "0" ? "关空调" : "开空调", intent: AirToggleWidgetIntent())
+        }
+    }
+
+    private func controlCell<I: AppIntent>(_ icon: String, _ label: String, intent: I) -> some View {
+        Button(intent: intent) {
+            VStack(spacing: 3) {
+                Image(systemName: icon)
+                    .font(.system(size: 16, weight: .light))
+                Text(label)
+                    .font(.system(size: 10))
+            }
+            .foregroundStyle(ink)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 8)
+            .background(Color.black.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(.plain)
     }
 
     private func buttonRow(_ items: [(String, String, String)]) -> some View {
@@ -382,9 +417,86 @@ struct CarWidget: Widget {
     }
 }
 
+// MARK: - 控制中心控件（v97）
+//
+// 四个控件的动作全部由 ControlClient.swift 的扩展内 Intent 在扩展进程
+// 后台执行（凭据镜像 + ASD 链 + cloudrive 签名），点完不打开 App；
+// 开关状态读桌面小组件同一份快照（Provider.load），动作完成后 Intent
+// 会回读车况回写快照，系统随之重读、开关态刷新。
+
+/// 锁车开关：状态读快照 doorLock（0=已锁 / 1=未锁）
+struct LockValueProvider: ControlValueProvider {
+    var previewValue: Bool { true }
+    func currentValue() async throws -> Bool {
+        Provider.load()?.doorLock == "0"
+    }
+}
+
+struct LockControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.lock",
+                                   provider: LockValueProvider()) { locked in
+            ControlWidgetToggle(isOn: locked, action: SetLockStateIntent()) {
+                Label(locked ? "已锁车" : "未锁车", systemImage: locked ? "lock.fill" : "lock.open.fill")
+            }
+        }
+        .displayName("锁车")
+        .description("远程上锁 / 解锁，不打开 App")
+    }
+}
+
+/// 空调开关：状态读快照 airState（官方枚举 0=开 / 1=关，与直觉相反）
+struct AirValueProvider: ControlValueProvider {
+    var previewValue: Bool { false }
+    func currentValue() async throws -> Bool {
+        Provider.load()?.airState == "0"
+    }
+}
+
+struct AirControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.air",
+                                   provider: AirValueProvider()) { on in
+            ControlWidgetToggle(isOn: on, action: SetAirStateIntent()) {
+                Label(on ? "空调开" : "空调关", systemImage: "snowflake")
+            }
+        }
+        .displayName("空调")
+        .description("远程开 / 关空调，不打开 App")
+    }
+}
+
+struct StartEngineControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.start") {
+            ControlWidgetButton(action: StartEngineWidgetIntent()) {
+                Label("远程启动", systemImage: "power")
+            }
+        }
+        .displayName("远程启动")
+        .description("远程启动车辆，不打开 App")
+    }
+}
+
+struct FindCarControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.find") {
+            ControlWidgetButton(action: FindCarWidgetIntent()) {
+                Label("寻车", systemImage: "megaphone.fill")
+            }
+        }
+        .displayName("寻车")
+        .description("闪灯鸣笛寻车，不打开 App")
+    }
+}
+
 @main
 struct CheryCarWidgets: WidgetBundle {
     var body: some Widget {
         CarWidget()
+        LockControl()
+        StartEngineControl()
+        FindCarControl()
+        AirControl()
     }
 }
