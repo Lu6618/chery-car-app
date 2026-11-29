@@ -676,7 +676,9 @@ struct SettingsView: View {
     /// 注册的短语；其余真指令 6 个（天窗 3 个 + 后备箱锁 +
     /// 主驾座椅加热开/关）受系统短语上限未占短语位，
     /// phrase = nil；v123 占位 6 个（尾门开/关、方向盘加热
-    /// 开/关、一键升温开/关）pending = true，副文案标待开放。
+    /// 开/关、一键升温开/关）pending = true，模块上以徽标
+    /// 标待开放。phrase 仅作数据留档（v134 起模块不再
+    /// 显示短语小字）。
     private struct ShortcutDisplayItem: Identifiable {
         let id: String
         let name: String
@@ -712,18 +714,19 @@ struct SettingsView: View {
 
     /// 快捷指令卡（v121，Lu 定：语音用回原 App Intents 免跳转
     /// 通道，v120 的逐条添加语音通道整套撤销）：22 个
-    /// 功能项横排模块一览（每行 4 个），纯展示——无
-    /// 添加按钮、不弹 sheet、不跳任何 App。其中 16 个是
-    /// 已接通的真动作；v123 占位 6 个标「待开放」，执行时
-    /// 只回未开放提示、不发任何车辆命令。
+    /// 功能项横排模块一览，纯展示——无添加按钮、不弹
+    /// sheet、不跳任何 App。其中 16 个是已接通的真动作；
+    /// v123 占位 6 个标「待开放」，执行时只回未开放提示、
+    /// 不发任何车辆命令。v134（Lu 07:44 定）：模块里的
+    /// 短语小字整行移除、每行改 3 个、模块相应变大。
     private var shortcutsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("以下动作装好 App 即可直接对 Siri 说出短语使用，全程免跳转、后台执行；本页仅作一览。标注「无预置短语」的动作可在快捷指令 App 中选用；标注「待开放」的动作参数待抓包，暂不可用。")
+            Text("以下动作装好 App 即可直接对 Siri 说出短语使用，全程免跳转、后台执行；本页仅作一览。没有预置短语的动作可在快捷指令 App 中选用；标注「待开放」的动作参数待抓包，暂不可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
             ScrollView {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4),
-                          spacing: 8) {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                          spacing: 10) {
                     ForEach(Self.shortcutDisplayItems) { item in
                         shortcutModule(item)
                     }
@@ -732,46 +735,41 @@ struct SettingsView: View {
         }
     }
 
-    /// 一个功能模块（一行 4 个，模块较窄）：图标 + 功能名 +
-    /// Siri 短语，小字排版、短语最多两行不挤压变形；无短语的
-    /// 真动作如实标注；占位动作副文案标「待开放 · 参数待
-    /// 抓包」且整体略降强调（图标/名称降透明度），排版与
-    /// 其它模块一致。样式与全页卡片同语言（tile 底 +
-    /// 发丝描边）
+    /// 一个功能模块（v134：一行 3 个，模块变大）：只留
+    /// 图标 + 功能名——功能名下面的短语小字整行移除（Lu
+    /// 07:44 定，含预置短语与「无预置短语」两类）。占位
+    /// 动作的「待开放 · 参数待抓包」是状态标记、不是短语
+    /// 小字，改为名称下方一枚琥珀色胶囊徽标呈现，且整体
+    /// 略降强调（图标/名称降透明度）。样式与全页卡片同
+    /// 语言（tile 底 + 发丝描边）
     private func shortcutModule(_ item: ShortcutDisplayItem) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 7) {
             ZStack {
                 Circle()
                     .fill(Color.softWhite.opacity(0.10))
-                    .frame(width: 28, height: 28)
+                    .frame(width: 36, height: 36)
                 Image(systemName: item.icon)
-                    .font(.system(size: 13, weight: .light))
+                    .font(.system(size: 17, weight: .light))
                     .foregroundStyle(Color.titanium)
             }
             .opacity(item.pending ? 0.55 : 1)
             Text(item.name)
-                .font(.system(size: 13, weight: .medium))
+                .font(.system(size: 15, weight: .medium))
                 .foregroundStyle(Color.softWhite)
                 .opacity(item.pending ? 0.65 : 1)
                 .lineLimit(2)
             if item.pending {
                 Text("待开放 · 参数待抓包")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.dimText)
-                    .lineLimit(2)
-            } else if let phrase = item.phrase {
-                Text(phrase)
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.dimText)
-                    .lineLimit(2)
-            } else {
-                Text("无预置短语，可在快捷指令 App 中选用")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.dimText)
-                    .lineLimit(3)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Color.amberSoft)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.amberSoft.opacity(0.14)))
             }
         }
-        .padding(10)
+        .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
