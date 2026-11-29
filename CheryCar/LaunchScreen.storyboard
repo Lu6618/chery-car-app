@@ -14,9 +14,20 @@
                 <viewController id="01J-lp-oVM" sceneMemberID="viewController">
                     <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
                         <rect key="frame" x="0.0" y="0.0" width="430" height="932"/>
+                        <subviews>
+                            <imageView clipsSubviews="YES" userInteractionEnabled="NO" contentMode="scaleAspectFill" horizontalHuggingPriority="251" verticalHuggingPriority="251" image="SplashArt" translatesAutoresizingMaskIntoConstraints="NO" id="SPL-AS-H01">
+                                <rect key="frame" x="0.0" y="0.0" width="430" height="932"/>
+                            </imageView>
+                        </subviews>
                         <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
                         <viewLayoutGuide key="safeArea" id="6Tk-OE-BBY"/>
-                        <color key="backgroundColor" red="0.20784313725490197" green="0.20784313725490197" blue="0.22745098039215686" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <color key="backgroundColor" red="0.0784313725490196" green="0.0784313725490196" blue="0.08627450980392157" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                        <constraints>
+                            <constraint firstItem="SPL-AS-H01" firstAttribute="top" secondItem="Ze5-6b-2t3" secondAttribute="top" id="cT1-SPL-01"/>
+                            <constraint firstItem="SPL-AS-H01" firstAttribute="leading" secondItem="Ze5-6b-2t3" secondAttribute="leading" id="cL1-SPL-02"/>
+                            <constraint firstItem="Ze5-6b-2t3" firstAttribute="bottom" secondItem="SPL-AS-H01" secondAttribute="bottom" id="cB1-SPL-03"/>
+                            <constraint firstItem="Ze5-6b-2t3" firstAttribute="trailing" secondItem="SPL-AS-H01" secondAttribute="trailing" id="cR1-SPL-04"/>
+                        </constraints>
                     </view>
                 </viewController>
                 <placeholder placeholderIdentifier="IBFirstResponder" id="iYj-Kq-Ea1" userLabel="First Responder" sceneMemberID="firstResponder"/>
@@ -24,4 +35,7 @@
             <point key="canvasLocation" x="53" y="375"/>
         </scene>
     </scenes>
+    <resources>
+        <image name="SplashArt" width="1290" height="2785"/>
+    </resources>
 </document>
