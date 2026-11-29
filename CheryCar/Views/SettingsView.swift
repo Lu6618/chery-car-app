@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import UserNotifications
+import AppIntents
 
 /// 设置页（Lu v43 建页 / v44 加车控密码预存 / v45 美化）。
 /// v70：车漆与模型大小收进「车模设置」组，新增内饰/氛围灯/玻璃膜/轮毂/卡钳。
@@ -667,7 +668,8 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 快捷指令（v118：13 个动作清单，与 CarIntents 一一对应）
+    // MARK: 快捷指令（v118：13 个动作清单，与 CarIntents 一一对应；
+    // v120：跳转改官方 ShortcutsLink 直达本 App 页面，清单行改纯展示）
 
     /// 动作清单：名称 / 图标 / Siri 短语与 CarIntents.swift 的 13 个
     /// Intent 严格一致（前 10 个有 AppShortcut 短语；天窗 3 个系统
@@ -690,49 +692,51 @@ struct SettingsView: View {
 
     private var shortcutsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // 如实说明跳转深度：iOS 没有从 App 内逐条预填动作的深链，
-            // 只能打开快捷指令 App 的新建界面，动作要用户在里面选
-            Text("iOS 不支持从 App 内预填动作：点任意一条会打开快捷指令 App 的新建界面，在动作列表里选「奇瑞车控」、再选对应动作即可添加；添加后也可以对 Siri 说下面的短语直接执行。")
+            // 跳转深度如实（v120 改，废 v118 的 create-shortcut 空白
+            // 新建页）：iOS 没有「从 App 内把某一条指令直接加好」的
+            // 系统 sheet；公开 API 的最深落点是官方 ShortcutsLink——
+            // 直达快捷指令 App 里**本 App 的快捷指令页**，带短语的
+            // 10 条在那里逐条点 + 即加进「我的快捷指令」。带短语的
+            // 本来装好 App 就能直接喊 Siri、不用先添加；天窗 3 条无
+            // 预置短语（系统短语位上限 10），只能在快捷指令里新建
+            // 时从 App 动作列表里选。下方列表只是对照清单、不再是按钮
+            Text("带短语的 10 条装好 App 就能直接喊 Siri，不用先添加。想加进「我的快捷指令」（放主屏幕、编自动化）时，点下方按钮去快捷指令 App 里奇瑞车控的页面，逐条点 + 添加；天窗 3 条没有预置短语，要在快捷指令里新建时从动作列表选「奇瑞车控」添加。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
+            // 官方 ShortcutsLink（AppIntents）：系统按钮，直达快捷
+            // 指令 App 中本 App 的 App Shortcuts 页
+            ShortcutsLink()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
             ScrollView {
                 VStack(spacing: 10) {
                     ForEach(Self.shortcutItems, id: \.name) { item in
-                        Button {
-                            if let url = URL(string: "shortcuts://create-shortcut") {
-                                UIApplication.shared.open(url)
+                        HStack(spacing: 12) {
+                            ZStack {
+                                Circle()
+                                    .fill(Color.softWhite.opacity(0.10))
+                                    .frame(width: 36, height: 36)
+                                Image(systemName: item.icon)
+                                    .font(.system(size: 15, weight: .light))
+                                    .foregroundStyle(Color.titanium)
                             }
-                        } label: {
-                            HStack(spacing: 12) {
-                                ZStack {
-                                    Circle()
-                                        .fill(Color.softWhite.opacity(0.10))
-                                        .frame(width: 36, height: 36)
-                                    Image(systemName: item.icon)
-                                        .font(.system(size: 15, weight: .light))
-                                        .foregroundStyle(Color.titanium)
-                                }
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.name)
-                                        .font(.system(size: 15))
-                                        .foregroundStyle(Color.softWhite)
-                                    Text(item.phrase ?? "在快捷指令中选「奇瑞车控 → \(item.name)」添加")
-                                        .font(.system(size: 12))
-                                        .foregroundStyle(Color.dimText)
-                                        .lineLimit(1)
-                                }
-                                Spacer()
-                                Image(systemName: "chevron.right")
-                                    .font(.system(size: 11, weight: .semibold))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name)
+                                    .font(.system(size: 15))
+                                    .foregroundStyle(Color.softWhite)
+                                Text(item.phrase ?? "无预置短语，在快捷指令中选「奇瑞车控 → \(item.name)」添加")
+                                    .font(.system(size: 12))
                                     .foregroundStyle(Color.dimText)
+                                    .lineLimit(1)
                             }
-                            .padding(12)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-                            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
-                            .contentShape(RoundedRectangle(cornerRadius: 20))
+                            Spacer()
                         }
-                        .buttonStyle(PressableButtonStyle())
+                        .padding(12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+                        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
                     }
                 }
             }

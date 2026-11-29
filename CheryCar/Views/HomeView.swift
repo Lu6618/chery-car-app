@@ -24,10 +24,9 @@ struct HomeView: View {
 
     /// 首页控制层展开进度（v118 合并一页）：0 = 收起（现首页）、
     /// 1 = 展开（九宫格升进三按钮的拉长容器、车模上移缩小）。
-    /// 黑条手柄拖动时实时跟手写此值，松手弹簧吸附到 0 / 1
+    /// v120：黑条手柄与拖动整体移除，只剩点击车模（onModelTap →
+    /// toggleLayer）0↔1 弹簧切换，此值只由动画事务写
     @State private var layerProgress: CGFloat = 0
-    /// 拖动起始进度（一次手势内只记一次，进度 = 基准 − 位移换算）
-    @State private var layerDragBase: CGFloat? = nil
     private var layerOpen: Bool { layerProgress > 0.5 }
 
     /// 空调面板（v119 新呼出，替换 v115–v118 的常设槽位模式）：点
@@ -107,7 +106,8 @@ struct HomeView: View {
         // 首页固定一屏、不滚动：3D 板块铺满全屏做 App 背景（Lu v36 定版），
         // 顶栏 / 状态条 / 控制层全部浮在板块上；拖动旋转模型时不带页面滑动。
         // v118 合并一页：原独立控制页取消——九宫格迁进首页底部控制层，
-        // 黑条上拖展开（车模同步上移缩小），下拖收起回现首页。
+        // 点车模展开（车模同步上移缩小），再点收起回现首页（v120 口径：
+        // 黑条与拖动已删，只剩点击切换）。
         ZStack {
             CarShowcase(liftProgress: Double(layerProgress),
                         onModelTap: { toggleLayer() },
@@ -381,12 +381,12 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
-    // MARK: 底部栈（v118：反馈 → 黑条手柄 → 快捷入口（展开挤掉）→ 控制层）
+    // MARK: 底部栈（v118：反馈 → 快捷入口（展开挤掉）→ 控制层；
+    // v120：黑条手柄已删，反馈行是全 App 唯一一份（控制层内不再有）
 
     private var bottomStack: some View {
         VStack(spacing: 0) {
             feedback
-            handleBar
             // 快捷入口行：随展开进度被挤没（高度/间距/透明度同步归零），
             // 展开态由控制层盖住（sheet 式覆盖），收起恢复
             quickNavRow
@@ -400,55 +400,15 @@ struct HomeView: View {
         }
     }
 
-    /// 黑条拖动手柄（样式照 iPhone Home Indicator / sheet 抓手：短横条、
-    /// 居中、深色圆角）：上拖展开控制层、下拖收起，拖动跟手、松手弹簧
-    /// 吸附最近态；点按同样切换两态
-    private var handleBar: some View {
-        Capsule()
-            .fill(Color.softWhite.opacity(0.5))
-            .frame(width: 120, height: 5)
-            .padding(.vertical, 10)
-            .frame(maxWidth: .infinity)
-            .contentShape(Rectangle())
-            .gesture(layerDragGesture)
-    }
-
-    private var layerDragGesture: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .onChanged { v in
-                // 一次手势只记一次起始进度；200pt 位移 = 全程（v119
-                // 放宽：v118 的 300pt 分母要拖很远才满格，实机显苛刻）
-                if layerDragBase == nil { layerDragBase = layerProgress }
-                let base = layerDragBase ?? layerProgress
-                layerProgress = min(max(base - v.translation.height / 200, 0), 1)
-            }
-            .onEnded { v in
-                let wasTap = abs(v.translation.height) < 6 && abs(v.translation.width) < 6
-                layerDragBase = nil
-                if wasTap {
-                    toggleLayer()
-                } else if v.predictedEndTranslation.height < -50 {
-                    // v119 吸附放宽：预测落点阈值 120 → 50pt，短拖即展开
-                    snapLayer(to: 1)
-                } else if v.predictedEndTranslation.height > 50 {
-                    snapLayer(to: 0)
-                } else if v.velocity.height < -400 {
-                    // 速度优先：快速上甩（位移虽短）也展开
-                    snapLayer(to: 1)
-                } else if v.velocity.height > 400 {
-                    snapLayer(to: 0)
-                } else {
-                    snapLayer(to: layerProgress >= 0.5 ? 1 : 0)
-                }
-            }
-    }
-
+    /// 点击车模切换控制层展开/收起（v120：原黑条手柄 + 拖动手势
+    /// 整套删除，Lu 定只保留点击唤出；CarShowcase 的 onModelTap
+    /// 回调到这里）。v120 起切换全程无震动（Lu 定，snapLayer 里
+    /// 原先那记 .light 触感已去；其他按钮的按压反馈不在此列）
     private func toggleLayer() {
         snapLayer(to: layerOpen ? 0 : 1)
     }
 
     private func snapLayer(to target: CGFloat) {
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
         withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) {
             layerProgress = target
         }
@@ -495,8 +455,6 @@ struct HomeView: View {
         .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
         .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
-        // 九宫格区高度随命令反馈行伸缩，与 ControlPanelView 内部同拍
-        .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
     /// 九宫格区（自原控制页整体迁入：9 瓷砖 + 长按换位持久化都在
@@ -509,12 +467,10 @@ struct HomeView: View {
             .allowsHitTesting(layerProgress > 0.9)
     }
 
-    /// 九宫格区总高（v119 紧凑）：顶距 10 + 三行定高 58×3 + 行距
-    /// 12×2 = 208；命令反馈行出现时 +26（反馈行约 18 + 行距）
-    private var gridZoneHeight: CGFloat {
-        if case .idle = store.doorPhase { return 208 }
-        return 234
-    }
+    /// 九宫格区总高（v119 紧凑 / v120 定格）：顶距 10 + 三行定高
+    /// 58×3 + 行距 12×2 + 底距 16（v120 内缩）= 224，恒定——v119
+    /// 为控制层内反馈行做的 208/234 伸缩补偿随反馈行删除一并作废
+    private var gridZoneHeight: CGFloat { 224 }
 
     /// 呼出空调面板：从「空调」瓷砖生长（弹簧与缩回同参数）
     private func openACPanel() {

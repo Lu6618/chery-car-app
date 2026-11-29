@@ -19,8 +19,8 @@ import WidgetKit
 /// 点图可展开四轮胎压面板（真实数据）。模型文件到位后放入包内即自动启用 3D。
 struct CarShowcase: View {
     /// 控制层展开进度（v118）：0 = 收起（首页常态）、1 = 展开。
-    /// HomeView 拖动黑条 / 吸附动画写它，本视图逐帧透传给 Coordinator，
-    /// 模型平移缩放与 UI 进度严格同拍
+    /// HomeView 点击切换的弹簧动画写它（v120：黑条拖动已删），本
+    /// 视图逐帧透传给 Coordinator，模型平移缩放与 UI 进度严格同拍
     var liftProgress: Double = 0
     /// 单击车模（v118）：俯视取消后，单击 = 请 HomeView 切换控制层
     /// 展开/收起（空调面板打开时单击先被面板关闭逻辑消费，不到这里）

@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// 车控面板（ControlPanelView）：v118 起住在首页控制层内（黑条上拖
-/// 展开、三按钮容器拉长后九宫格升入其下半部）——原「俯视模式下原地
+/// 车控面板（ControlPanelView）：v118 起住在首页控制层内（点车模
+/// 展开——v120 起黑条与拖动已删、三按钮容器拉长后九宫格升入其下
+/// 半部；v120 本面板自带反馈行删除、九宫格加内边距）——原「俯视模式下原地
 /// 切换」的独立控制页已取消，本文件只剩面板本体，文件名沿用旧名
 ///（工程是文件系统同步，改名无收益）。以下为面板的历史口径注：
 /// 解锁 / 上锁 / 启动-熄火已接通（A 线，PIN 流程），但入口只留首页——v88 应 Lu 要求
@@ -98,34 +99,15 @@ struct ControlPanelView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            feedback
-            controlGrid
-                .padding(.top, 10)
-        }
-        // v114：命令反馈出现/消失时网格高度随之伸缩，与反馈行同拍动画
-        // 不跳变（v119：总高由 HomeView 的 gridZoneHeight 按 doorPhase
-        // 同口径让位，反馈行高约 24 已计入）
-        .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
-    }
-
-    // MARK: 执行反馈（A 线 doorPhase）
-
-    @ViewBuilder
-    private var feedback: some View {
-        VStack(spacing: 6) {
-            switch store.doorPhase {
-            case .idle:
-                EmptyView()
-            case .running(let m):
-                PhaseFeedbackLine(kind: .running, text: m)
-            case .success(let m):
-                PhaseFeedbackLine(kind: .success, text: m)
-            case .failed(let m):
-                PhaseFeedbackLine(kind: .failed, text: m)
-            }
-        }
-        .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
+        // v120：本面板内的执行反馈行删除——与 HomeView bottomStack
+        // 的反馈行同源（doorPhase）重复渲染（截图里两排同文），全
+        // App 只保留 HomeView 那一处；随之 HomeView 侧为它做的高度
+        // 补偿（208/234）也已作废。九宫格在控制层内加内边距（左右
+        // 与底部各 16，与三按钮区边距同语言），不再贴层边
+        controlGrid
+            .padding(.top, 10)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
     }
 
     // MARK: 全部控制项（3×3，长按拖动换位）
