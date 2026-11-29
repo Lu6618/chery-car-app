@@ -104,9 +104,10 @@ struct RootView: View {
 /// 全屏铺底、第一帧即显；LaunchScreen.storyboard 同图同式
 /// （aspectFill 满屏），点开首帧就是它，与本页无缝衔接、不先黑不
 /// 先石墨。动画只有一件事：一道斜向光带从徽标 + CHERY 字母上划过
-/// ——光效层被遮罩限制在标志带（图中标志约在垂直 42%–48%，遮罩带
-/// 羽化放宽到 38%–54%），石头纹理不跟着闪；screen 混合让光主要在
-/// 亮金属字面上读出来。约 1.1s 划完 → 定格 0.3s → RootView 在
+/// ——v126 起光效层被遮罩限制在 logo 剪影内（剪影由启动图自身按
+/// 金属亮像素提取、与底图严格对位），光只在金属标表面滑过，石头
+/// 背景一点光都没有；screen 混合让光主要在亮金属字面上读出来。
+/// 约 1.1s 划完 → 定格 0.3s → RootView 在
 /// 1.4s 触发 0.4s 整页淡出，总时长 1.8s。点按跳过保留（RootView
 /// 处理）；淡出后 playIntro 驶入不变。v111 的椭圆描边整套已删除。
 /// 驱动走 TimelineView 墙钟（v84 教训），进度按 elapsed 直接算。
@@ -132,21 +133,32 @@ struct SplashView: View {
                     let t = max(0, context.date.timeIntervalSince(start))
                     let raw = min(t / Self.sweepDuration, 1)
                     let p = raw * raw * (3 - 2 * raw)   // easeInOut，与全 App 过渡同族
-                    LinearGradient(colors: [.clear, .white.opacity(0.65), .clear],
-                                   startPoint: .leading, endPoint: .trailing)
-                        .frame(width: w * 0.45, height: h * 0.26)
+                    // v126：光带收窄 + 亮芯快衰减——一道利落的斜光（旧版
+                    // 0.45 宽幅软渐变糊在石头上像一团雾，Lu 评）；真正的
+                    // 收束靠下面的 logo 剪影遮罩，带本身只负责亮度形状
+                    LinearGradient(stops: [
+                        .init(color: .clear, location: 0.30),
+                        .init(color: .white.opacity(0.55), location: 0.44),
+                        .init(color: .white.opacity(0.95), location: 0.50),
+                        .init(color: .white.opacity(0.55), location: 0.56),
+                        .init(color: .clear, location: 0.70),
+                    ], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: w * 0.34, height: h * 0.30)
                         .rotationEffect(.degrees(-18))
                         .blendMode(.screen)
-                        .position(x: w / 2 - w * 0.78 + w * 1.56 * p, y: h * 0.45)
+                        .position(x: w / 2 - w * 0.78 + w * 1.56 * p, y: h * 0.44)
                 }
                 .mask(
-                    // 标志带遮罩：垂直 42%–48% 全通、上下羽化到 38%/54%
-                    LinearGradient(stops: [
-                        .init(color: .clear, location: 0.38),
-                        .init(color: .black, location: 0.425),
-                        .init(color: .black, location: 0.485),
-                        .init(color: .clear, location: 0.54),
-                    ], startPoint: .top, endPoint: .bottom)
+                    // v126：遮罩 = logo 剪影本身（SplashLogoMask，由启动图
+                    // 按金属亮像素提取 + 形态学闭合 + 填洞 + 去噪，正好
+                    // 椭圆标 + CHERY 五个字母六个连通域；与底图同图同尺寸、
+                    // 同 scaledToFill 对位，零错位）——光只落在金属标表面，
+                    // 石头背景一点光都没有（旧版垂直带遮罩整带发亮像雾）
+                    Image("SplashLogoMask")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: w, height: h)
+                        .clipped()
                 )
             }
             .frame(width: w, height: h)

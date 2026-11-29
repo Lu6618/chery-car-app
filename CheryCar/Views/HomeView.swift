@@ -124,11 +124,21 @@ struct HomeView: View {
             VStack(spacing: 0) {
                 header
                     .entrance(0)
-                // 顶部胎压条（v118 常驻，两态都在）：四轮胎压 + 胎温
-                tireStrip
-                    .padding(.top, 10)
-                statusStrip
-                    .padding(.top, 12)
+                // 顶部信息槽（v126，Lu 定）：油量状态卡与胎压条同槽互换
+                // ——收起态只显油量卡；展开态（layerProgress → 1）胎压条
+                // 在同一位置替换油量卡。两条同 ZStack 叠放、槽高恒为两
+                // 者较高者，交叉淡化跟 layerProgress 同一条动画曲线，
+                // 切换不改变布局高度、下方不跳；进演示自动收起时同理
+                // 切回油量卡。内容/样式/数据口径不动。
+                ZStack {
+                    statusStrip
+                        .opacity(1 - Double(layerProgress))
+                        .allowsHitTesting(layerProgress < 0.5)
+                    tireStrip
+                        .opacity(Double(layerProgress))
+                        .allowsHitTesting(layerProgress >= 0.5)
+                }
+                .padding(.top, 10)
                 Spacer(minLength: 0)
                 if let err = store.refreshError {
                     Text(err)
@@ -199,7 +209,7 @@ struct HomeView: View {
         CarNameDisplay.resolve(custom: customCarName, real: store.session?.carName)
     }
 
-    // MARK: 顶部胎压条（v118 常驻：状态栏下方细条，两态都在）
+    // MARK: 顶部胎压条（v118 曾常驻；v126 改与油量状态卡同槽互换：仅展开态显示）
 
     /// 四轮胎压 + 胎温一条横排（数据与详情页同源：胎压全名键 + 胎温
     /// 短键；缺数据该轮显 —）。样式与状态卡同语言（tile 底 + 发丝描边）
