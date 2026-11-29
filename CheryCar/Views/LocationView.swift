@@ -1,93 +1,228 @@
 import SwiftUI
 import MapKit
 import UIKit
+import CoreLocation
 
-/// 位置页 v5：深色极简地图（状态接口 lat/lon）+ 扁平信息行（地址/距离/状态/时间）。
-/// 页眉由 MainShellView 提供；无定位数据时优雅空态。
+/// 位置页 v127（Lu 04:14 定版）：地图（车辆标注 + 按钮触发的我的位置蓝点/实时跟随）
+/// + 底部六模块（2 列 × 3 行：停放地址 / 距离您 / 经纬度 / 车辆状态 / 导航到车 / 鸣笛闪灯）。
+/// 我的位置默认不取：点地图右下角定位按钮才申请权限、亮蓝点并跟随（Lu 04:15 修正）。
+/// 距离同帧口径：车辆坐标是接口原值（GCJ 口径、原值直绘 MapKit），我的位置取
+/// MKMapView.userLocation.coordinate —— MapKit 显示帧坐标（国内已做 GCJ 偏移），
+/// 与车辆标注同帧计算；绝不拿 CLLocationManager 的 WGS-84 原始 GPS 混算。
 struct LocationView: View {
     @EnvironmentObject private var store: AppStore
-    @State private var camera: MapCameraPosition = .automatic
+    @StateObject private var follow = UserFollowController()
+    @StateObject private var router = RoutePlanner()
     @State private var addressText: String?
-    @StateObject private var locator = OneShotLocation()
+    @State private var followToken = 0
+    @State private var navOptions: [NavOption] = []
+    @State private var showNavSheet = false
 
     var body: some View {
         VStack(spacing: 0) {
             LastOnlineBar()
                 .padding(.vertical, 6)
             if let coord = store.coordinate {
-                mapWithInfo(coord)
+                mapWithModules(coord)
             } else {
                 emptyState
             }
         }
-        .onAppear { centerOnCar() }
-        .onChange(of: store.condition?["time"] as? String) { _, _ in
-            centerOnCar()
-            Task { await updatePlaceInfo() }
+        .onChange(of: follow.isActive) { _, active in
+            if active { followToken += 1 }
         }
-        .task { await updatePlaceInfo() }
+        .onChange(of: store.condition?["time"] as? String) { _, _ in
+            Task { await updateAddress() }
+            // 车辆位置若变化，路线跟着重算（consider 内有目的地变化判定）
+            if let me = follow.userCoordinate, let car = store.coordinate {
+                router.consider(origin: me, destination: car, active: follow.isActive)
+            }
+        }
+        .task { await updateAddress() }
+        .confirmationDialog("导航到车", isPresented: $showNavSheet, titleVisibility: .visible) {
+            ForEach(navOptions) { opt in
+                Button(opt.name) { openNav(opt) }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(navOptions.isEmpty ? "未检测到已安装的导航应用" : "选择导航应用")
+        }
     }
 
-    private func mapWithInfo(_ coord: CLLocationCoordinate2D) -> some View {
-        VStack(spacing: 0) {
-            Map(position: $camera) {
-                Marker(store.session?.carName ?? "我的车辆", systemImage: "car.fill", coordinate: coord)
-                    .tint(Color.softWhite)
-            }
-            .mapStyle(.standard(elevation: .flat, emphasis: .muted, pointsOfInterest: .excludingAll))
-            .frame(maxHeight: .infinity)
+    // MARK: 地图 + 六模块
 
-            VStack(spacing: 0) {
-                if let addressText {
-                    StatusRow(label: "地址", value: addressText)
-                    Divider().overlay(Color.hairline)
+    private func mapWithModules(_ coord: CLLocationCoordinate2D) -> some View {
+        VStack(spacing: 0) {
+            ZStack(alignment: .bottomTrailing) {
+                LiveCarMap(
+                    car: coord,
+                    carTitle: store.session?.carName ?? "我的车辆",
+                    showsUser: follow.isActive,
+                    followToken: followToken,
+                    routePolyline: router.polyline,
+                    routeVersion: router.version,
+                    routeIsFallback: router.isFallback,
+                    onUserLocation: { c in
+                        follow.updateUserCoordinate(c)
+                        // 节流重算在 RoutePlanner 内（移动 >50m 或目的地变化才重规划）
+                        if let car = store.coordinate {
+                            router.consider(origin: c, destination: car, active: follow.isActive)
+                        }
+                    }
+                )
+                .frame(maxHeight: .infinity)
+
+                locateButton
+                    .padding(.trailing, 14)
+                    .padding(.bottom, 14)
+            }
+
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 2), spacing: 8) {
+                infoModule(label: "停放地址", value: addressText ?? coordText(coord), lineLimit: 2)
+                infoModule(label: "距离您", value: distanceText, sub: distanceSubText)
+                infoModule(label: "经纬度", value: coordText(coord), fontSize: 13, lineLimit: 2)
+                infoModule(label: "车辆状态", value: vehicleStatusText)
+                actionModule(icon: "arrow.triangle.turn.up.right.diamond.fill",
+                             title: "导航到车", sub: "选择导航应用") {
+                    navOptions = NavOption.installed(for: coord, destName: destName)
+                    showNavSheet = true
                 }
-                if let km = locator.distanceKm {
-                    StatusRow(label: "距您", value: String(format: "%.1f 公里", km))
-                    Divider().overlay(Color.hairline)
+                actionModule(icon: "speaker.wave.2.fill",
+                             title: "鸣笛闪灯", sub: "闪灯鸣笛寻车") {
+                    store.requestFindCar()
                 }
-                StatusRow(label: "经纬度",
-                          value: String(format: "%.5f, %.5f", coord.latitude, coord.longitude))
-                Divider().overlay(Color.hairline)
-                StatusRow(label: "车辆状态", value: store.isOnline ? "在线" : "离线",
-                          valueColor: store.isOnline ? .mint : .dimText)
-                Divider().overlay(Color.hairline)
-                StatusRow(label: "数据时间", value: store.condStr("time"))
-                navButtons(coord)
-                    .padding(.top, 12)
-                    .padding(.bottom, 6)
             }
             .padding(.horizontal, Space.pagePad)
-            .padding(.vertical, 6)
+            .padding(.top, 10)
+
+            findCarFeedback
+                .padding(.horizontal, Space.pagePad)
+                .padding(.top, 6)
+                .padding(.bottom, 6)
         }
     }
 
-    // MARK: 导航到车（调起高德/百度地图 App；没装则走网页版路线）
-
-    private func navButtons(_ coord: CLLocationCoordinate2D) -> some View {
-        HStack(spacing: 10) {
-            navButton(title: "高德地图导航") { openAmap(coord) }
-            navButton(title: "百度地图导航") { openBaidu(coord) }
-        }
-    }
-
-    private func navButton(title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Text(title)
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color.softWhite)
-                Image(systemName: "arrow.up.forward.app")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.titanium)
+    /// 定位按钮（Lu 04:15）：默认态点它才开始定位；已激活时再点 = 重新跟随我的位置。
+    private var locateButton: some View {
+        Button {
+            if follow.isActive {
+                followToken += 1
+            } else {
+                follow.activate()
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 13)
-            .background(RoundedRectangle(cornerRadius: 22).fill(Color.tile))
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.hairline, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 22))
+        } label: {
+            Image(systemName: follow.isActive ? "location.fill" : "location")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(follow.isActive ? Color.mint : Color.softWhite)
+                .frame(width: 44, height: 44)
+                .background(Circle().fill(Color.tile.opacity(0.92)))
+                .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
+                .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
         }
         .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 鸣笛闪灯的执行反馈：与首页同一条 PhaseFeedbackLine（doorPhase 同源）。
+    @ViewBuilder
+    private var findCarFeedback: some View {
+        switch store.doorPhase {
+        case .idle:
+            EmptyView()
+        case .running(let m):
+            PhaseFeedbackLine(kind: .running, text: m)
+        case .success(let m):
+            PhaseFeedbackLine(kind: .success, text: m)
+        case .failed(let m):
+            PhaseFeedbackLine(kind: .failed, text: m)
+        }
+    }
+
+    // MARK: 模块（样式与详情页模块同语言：tile 底 + 圆角 14 + 标签/主值两层）
+
+    private func infoModule(label: String, value: String, sub: String? = nil, fontSize: CGFloat = 14, lineLimit: Int = 1) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+            Text(value)
+                .font(.system(size: fontSize, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+                .lineLimit(lineLimit)
+            if let sub {
+                Text(sub)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, minHeight: 84, maxHeight: 84, alignment: .topLeading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+    }
+
+    private func actionModule(icon: String, title: String, sub: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 4) {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.titanium)
+                Text(title)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                    .lineLimit(1)
+                Text(sub)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 84, maxHeight: 84, alignment: .topLeading)
+            .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+            .contentShape(RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    // MARK: 文案口径
+
+    private func coordText(_ coord: CLLocationCoordinate2D) -> String {
+        String(format: "%.6f, %.6f", coord.latitude, coord.longitude)
+    }
+
+    /// 距离格式（Lu 定死）：< 1 公里用米、≥ 1 公里用公里（1 位小数）。
+    /// 口径：未激活 / 无定位结果 / 被拒 → 「—」；激活后路线未算出前先显直线距离；
+    /// 路线算出后显路线距离（副文案带预计时间）；路线失败兜底 = 直线距离（副文案标注）。
+    private var distanceText: String {
+        guard follow.isActive, let me = follow.userCoordinate, let car = store.coordinate else { return "—" }
+        if let rd = router.distanceMeters { return formatDistance(rd) }
+        let d = CLLocation(latitude: me.latitude, longitude: me.longitude)
+            .distance(from: CLLocation(latitude: car.latitude, longitude: car.longitude))
+        return formatDistance(d)
+    }
+
+    private var distanceSubText: String? {
+        guard follow.isActive, follow.userCoordinate != nil else { return nil }
+        if router.isFallback, router.distanceMeters != nil { return "直线距离" }
+        guard let eta = router.etaSeconds, eta > 0 else { return nil }
+        let mins = Int((eta / 60).rounded())
+        if mins < 60 { return "预计 \(max(mins, 1)) 分钟" }
+        let h = mins / 60, m = mins % 60
+        return m == 0 ? "预计 \(h) 小时" : "预计 \(h) 小时 \(m) 分钟"
+    }
+
+    private func formatDistance(_ meters: Double) -> String {
+        if meters < 1000 { return "\(Int(meters.rounded())) 米" }
+        return String(format: "%.1f 公里", meters / 1000.0)
+    }
+
+    /// 与首页状态卡「车辆状态」同口径（HomeView.cellStatusText）。
+    private var vehicleStatusText: String {
+        guard store.condition != nil else { return "连接中" }
+        let engine = store.condStr("engineState")
+        if engine != "0" && engine != "-" { return "发动机运行中" }
+        return store.condStr("doorLock") == "0" ? "已驻车" : "已解锁"
     }
 
     private var destName: String {
@@ -95,36 +230,15 @@ struct LocationView: View {
             .addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
     }
 
-    /// 高德：坐标就是 GCJ-02，dev=0 原样传
-    private func openAmap(_ coord: CLLocationCoordinate2D) {
-        let app = "iosamap://path?sourceApplication=CheryCar&dlat=\(coord.latitude)&dlon=\(coord.longitude)&dname=\(destName)&dev=0&t=0"
-        let web = "https://uri.amap.com/navigation?to=\(coord.longitude),\(coord.latitude),\(destName)&mode=car&coordinate=gaode&callnative=1"
-        openFirst(app: app, web: web)
-    }
-
-    /// 百度：目的地要 BD-09 坐标，先把 GCJ-02 换算过去
-    private func openBaidu(_ coord: CLLocationCoordinate2D) {
-        let bd = gcj02ToBd09(lat: coord.latitude, lon: coord.longitude)
-        let app = "baidumap://map/direction?destination=\(bd.lat),\(bd.lon)&coord_type=bd09ll&mode=driving&src=CheryCar"
-        let web = "https://api.map.baidu.com/direction?destination=\(bd.lat),\(bd.lon)&mode=driving&output=html&coord_type=bd09ll"
-        openFirst(app: app, web: web)
-    }
-
-    private func openFirst(app: String, web: String) {
+    private func openNav(_ opt: NavOption) {
         let ui = UIApplication.shared
-        if let u = URL(string: app), ui.canOpenURL(u) {
-            ui.open(u)
-        } else if let u = URL(string: web) {
-            ui.open(u)
+        if let u = URL(string: opt.url) {
+            ui.open(u) { ok in
+                if !ok, let fb = opt.fallback, let fu = URL(string: fb) {
+                    ui.open(fu)
+                }
+            }
         }
-    }
-
-    private func gcj02ToBd09(lat: Double, lon: Double) -> (lat: Double, lon: Double) {
-        let xPi = Double.pi * 3000.0 / 180.0
-        let x = lon, y = lat
-        let z = sqrt(x * x + y * y) + 0.00002 * sin(y * xPi)
-        let theta = atan2(y, x) + 0.000003 * cos(x * xPi)
-        return (lat: z * sin(theta) + 0.006, lon: z * cos(theta) + 0.0065)
     }
 
     private var emptyState: some View {
@@ -149,31 +263,290 @@ struct LocationView: View {
         .frame(maxWidth: .infinity)
     }
 
-    private func centerOnCar() {
+    /// 停放地址：高德反查优先（AmapAPI）→ CLGeocoder 兜底（PlaceName 已封装此链）；
+    /// 都失败 addressText 保持 nil，模块回退显示经纬度（不假造地址）。
+    private func updateAddress() async {
         guard let coord = store.coordinate else { return }
-        camera = .region(MKCoordinateRegion(
-            center: coord,
-            span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
-        ))
+        if let a = await PlaceName.resolve(lat: coord.latitude, lon: coord.longitude) {
+            addressText = a
+        }
+    }
+}
+
+// MARK: - 导航选项（只列已安装的：URL scheme 探测，依赖 LSApplicationQueriesSchemes）
+
+private struct NavOption: Identifiable {
+    let id: String
+    let name: String
+    let url: String
+    var fallback: String? = nil
+
+    /// 坐标系：车辆坐标本身就是 GCJ 口径（与 MapKit 国内显示帧一致）。
+    /// 苹果地图国内底图同为 GCJ，原值直传；高德 dev=0 = GCJ 原值；百度用
+    /// coord_type=gcj02 声明原值口径（不再手工换算 BD-09）；腾讯原生 GCJ。
+    static func installed(for coord: CLLocationCoordinate2D, destName: String) -> [NavOption] {
+        let ui = UIApplication.shared
+        let lat = coord.latitude, lon = coord.longitude
+        var out: [NavOption] = []
+        if let probe = URL(string: "maps://"), ui.canOpenURL(probe) {
+            out.append(NavOption(
+                id: "apple", name: "苹果地图",
+                url: "maps://?daddr=\(lat),\(lon)&dirflg=d",
+                fallback: "https://maps.apple.com/?daddr=\(lat),\(lon)&dirflg=d"))
+        }
+        if let probe = URL(string: "iosamap://"), ui.canOpenURL(probe) {
+            out.append(NavOption(
+                id: "amap", name: "高德地图",
+                url: "iosamap://path?sourceApplication=RuiYunZhiXing&dlat=\(lat)&dlon=\(lon)&dname=\(destName)&dev=0&t=0"))
+        }
+        if let probe = URL(string: "baidumap://"), ui.canOpenURL(probe) {
+            out.append(NavOption(
+                id: "baidu", name: "百度地图",
+                url: "baidumap://map/direction?destination=\(lat),\(lon)&coord_type=gcj02&mode=driving&src=RuiYunZhiXing"))
+        }
+        if let probe = URL(string: "qqmap://"), ui.canOpenURL(probe) {
+            let appName = "瑞云智行".addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            out.append(NavOption(
+                id: "qqmap", name: "腾讯地图",
+                url: "qqmap://map/routeplan?type=drive&tocoord=\(lat),\(lon)&to=\(destName)&referer=\(appName)"))
+        }
+        return out
+    }
+}
+
+// MARK: - 我的位置（按钮触发：权限申请 + 激活状态 + 显示帧坐标）
+
+/// 只负责授权与激活状态；蓝点与坐标由 MKMapView 提供（显示帧），本类不取原始 GPS。
+final class UserFollowController: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var isActive = false
+    @Published var userCoordinate: CLLocationCoordinate2D?
+    @Published var authorization: CLAuthorizationStatus
+
+    private let manager = CLLocationManager()
+    private var wantsActivation = false
+
+    override init() {
+        authorization = manager.authorizationStatus
+        super.init()
+        manager.delegate = self
     }
 
-    private func updatePlaceInfo() async {
-        guard let coord = store.coordinate else { return }
-        locator.requestDistance(to: coord)
-        // 地址优先高德逆地理（国内地点数据全），拿不到再回退系统解析
-        if let a = await AmapAPI.regeocode(lat: coord.latitude, lon: coord.longitude) {
-            addressText = a
-            return
+    /// 点定位按钮：未决定 → 申请权限（授权回调里激活）；已授权 → 立即激活；
+    /// 被拒/受限 → 保持未激活（距离显「—」，不反复弹窗）。
+    func activate() {
+        switch manager.authorizationStatus {
+        case .notDetermined:
+            wantsActivation = true
+            manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways:
+            isActive = true
+        default:
+            break
         }
-        let location = CLLocation(latitude: coord.latitude, longitude: coord.longitude)
-        let placemarks = try? await CLGeocoder().reverseGeocodeLocation(location)
-        if let placemark = placemarks?.first {
-            let parts = [placemark.locality, placemark.subLocality, placemark.thoroughfare]
-                .compactMap { $0 }
-                .filter { !$0.isEmpty }
-            if !parts.isEmpty {
-                addressText = parts.joined()
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        authorization = manager.authorizationStatus
+        if wantsActivation {
+            if authorization == .authorizedWhenInUse || authorization == .authorizedAlways {
+                isActive = true
             }
+            wantsActivation = false
+        }
+    }
+
+    func updateUserCoordinate(_ coord: CLLocationCoordinate2D) {
+        userCoordinate = coord
+    }
+}
+
+// MARK: - 路线规划（MKDirections：我 → 车）
+
+/// 激活定位后自动规划：直线距离 < 1.5km 走步行、≥ 1.5km 走驾车（阈值口径）。
+/// 节流：我的位置移动 > 50m 或车辆位置变化才重算，不逐 tick 请求。
+/// 失败兜底：两点虚线直线 + 直线距离（isFallback），页面不报错不空白。
+final class RoutePlanner: ObservableObject {
+    @Published var polyline: MKPolyline?
+    @Published var isFallback = false
+    /// 路线距离（成功 = 路线实际距离；兜底 = 直线距离；未算出 = nil）
+    @Published var distanceMeters: Double?
+    @Published var etaSeconds: TimeInterval?
+    @Published var version = 0
+
+    private var lastOrigin: CLLocationCoordinate2D?
+    private var lastDestination: CLLocationCoordinate2D?
+    private var current: MKDirections?
+
+    private static func dist(_ a: CLLocationCoordinate2D, _ b: CLLocationCoordinate2D) -> Double {
+        CLLocation(latitude: a.latitude, longitude: a.longitude)
+            .distance(from: CLLocation(latitude: b.latitude, longitude: b.longitude))
+    }
+
+    func consider(origin: CLLocationCoordinate2D, destination: CLLocationCoordinate2D, active: Bool) {
+        guard active else { return }
+        if let lo = lastOrigin, let ld = lastDestination,
+           Self.dist(origin, lo) < 50, Self.dist(destination, ld) < 10 {
+            return // 移动不足 50m 且目的地没变：不重算
+        }
+        plan(origin: origin, destination: destination)
+    }
+
+    private func plan(origin: CLLocationCoordinate2D, destination: CLLocationCoordinate2D) {
+        lastOrigin = origin
+        lastDestination = destination
+        current?.cancel()
+        let straight = Self.dist(origin, destination)
+        let req = MKDirections.Request()
+        req.source = MKMapItem(placemark: MKPlacemark(coordinate: origin))
+        req.destination = MKMapItem(placemark: MKPlacemark(coordinate: destination))
+        req.transportType = straight < 1500 ? .walking : .automobile
+        let dir = MKDirections(request: req)
+        current = dir
+        dir.calculate { [weak self] resp, _ in
+            guard let self else { return }
+            // 已被更新的规划取代时丢弃旧结果（防取消竞态覆盖）
+            guard let lo = self.lastOrigin, let ld = self.lastDestination,
+                  Self.dist(origin, lo) < 1, Self.dist(destination, ld) < 1 else { return }
+            if let route = resp?.routes.first {
+                self.polyline = route.polyline
+                self.isFallback = false
+                self.distanceMeters = route.distance
+                self.etaSeconds = route.expectedTravelTime
+            } else {
+                self.polyline = MKPolyline(coordinates: [origin, destination], count: 2)
+                self.isFallback = true
+                self.distanceMeters = straight
+                self.etaSeconds = nil
+            }
+            self.version += 1
+        }
+    }
+}
+
+// MARK: - 地图（MKMapView 包装：车辆标注 + 系统蓝点 + 跟随）
+
+/// 用 MKMapView 而非 SwiftUI Map：需要 userLocation 的显示帧坐标算距离，
+/// 以及 setUserTrackingMode 的精确跟随控制。
+private struct LiveCarMap: UIViewRepresentable {
+    let car: CLLocationCoordinate2D
+    let carTitle: String
+    let showsUser: Bool
+    let followToken: Int
+    let routePolyline: MKPolyline?
+    let routeVersion: Int
+    let routeIsFallback: Bool
+    var onUserLocation: (CLLocationCoordinate2D) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onUserLocation: onUserLocation)
+    }
+
+    func makeUIView(context: Context) -> MKMapView {
+        let mv = MKMapView()
+        mv.delegate = context.coordinator
+        mv.mapType = .mutedStandard
+        mv.pointOfInterestFilter = .excludingAll
+        mv.showsUserLocation = false
+        let ann = MKPointAnnotation()
+        ann.coordinate = car
+        ann.title = carTitle
+        mv.addAnnotation(ann)
+        context.coordinator.annotation = ann
+        mv.setRegion(MKCoordinateRegion(
+            center: car,
+            span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
+        ), animated: false)
+        return mv
+    }
+
+    func updateUIView(_ mv: MKMapView, context: Context) {
+        context.coordinator.onUserLocation = onUserLocation
+        let coord = context.coordinator
+        if let ann = coord.annotation {
+            let moved = ann.coordinate.latitude != car.latitude || ann.coordinate.longitude != car.longitude
+            if moved {
+                ann.coordinate = car
+                // 未跟随我的位置时，车辆位置变化才重新居中到车（跟随中不抢镜头）
+                if mv.userTrackingMode == .none {
+                    mv.setRegion(MKCoordinateRegion(
+                        center: car,
+                        span: MKCoordinateSpan(latitudeDelta: 0.012, longitudeDelta: 0.012)
+                    ), animated: true)
+                }
+            }
+            if ann.title != carTitle { ann.title = carTitle }
+        }
+        if mv.showsUserLocation != showsUser {
+            mv.showsUserLocation = showsUser
+        }
+        // followToken 每 +1 才重新进入跟随（用户手动拖图后不被反复拉回）
+        if followToken != coord.lastFollowToken {
+            coord.lastFollowToken = followToken
+            if showsUser {
+                mv.setUserTrackingMode(.follow, animated: true)
+            }
+        }
+        // 路线 overlay：version 变化才替换（实线路线 / 虚线兜底）
+        if routeVersion != coord.lastRouteVersion {
+            coord.lastRouteVersion = routeVersion
+            if let old = coord.routeOverlay {
+                mv.removeOverlay(old)
+                coord.routeOverlay = nil
+            }
+            if let line = routePolyline {
+                coord.routeOverlay = line
+                coord.routeIsFallback = routeIsFallback
+                mv.addOverlay(line)
+            }
+        }
+    }
+
+    final class Coordinator: NSObject, MKMapViewDelegate {
+        var annotation: MKPointAnnotation?
+        var lastFollowToken = 0
+        var lastRouteVersion = 0
+        var routeOverlay: MKPolyline?
+        var routeIsFallback = false
+        var onUserLocation: (CLLocationCoordinate2D) -> Void
+
+        init(onUserLocation: @escaping (CLLocationCoordinate2D) -> Void) {
+            self.onUserLocation = onUserLocation
+        }
+
+        func mapView(_ mapView: MKMapView, didUpdate userLocation: MKUserLocation) {
+            let c = userLocation.coordinate
+            guard CLLocationCoordinate2DIsValid(c), !(c.latitude == 0 && c.longitude == 0) else { return }
+            onUserLocation(c)
+        }
+
+        func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if annotation is MKUserLocation { return nil } // 系统蓝点
+            let id = "carMarker"
+            let view = (mapView.dequeueReusableAnnotationView(withIdentifier: id) as? MKMarkerAnnotationView)
+                ?? MKMarkerAnnotationView(annotation: annotation, reuseIdentifier: id)
+            view.annotation = annotation
+            view.canShowCallout = true
+            view.displayPriority = .required
+            view.glyphImage = UIImage(systemName: "car.fill")
+            view.glyphTintColor = .white
+            view.markerTintColor = UIColor(red: 0.15, green: 0.15, blue: 0.17, alpha: 1)
+            return view
+        }
+
+        func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            guard let line = overlay as? MKPolyline else {
+                return MKOverlayRenderer(overlay: overlay)
+            }
+            let renderer = MKPolylineRenderer(polyline: line)
+            if routeIsFallback {
+                renderer.strokeColor = .systemGray
+                renderer.lineWidth = 3
+                renderer.lineDashPattern = [2, 6]
+            } else {
+                renderer.strokeColor = .systemBlue
+                renderer.lineWidth = 5
+            }
+            return renderer
         }
     }
 }
