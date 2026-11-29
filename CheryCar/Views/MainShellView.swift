@@ -52,8 +52,17 @@ struct MainShellView: View {
                 }
                 .transition(.opacity)
             }
+            // v126 控制确认自绘卡：盖在全部页面之上（子页里触发的命令
+            // 也要先确认）；PIN sheet 是系统 sheet、层级更高，确认后
+            // 弹 PIN 不受影响
+            if let pending = store.pendingConfirm {
+                confirmCard(pending)
+                    .transition(.opacity)
+                    .zIndex(2)
+            }
         }
         .animation(.easeInOut(duration: 0.2), value: page)
+        .animation(.easeInOut(duration: 0.18), value: store.pendingConfirm == nil)
         .simultaneousGesture(backSwipe)
         .sheet(isPresented: $store.pinSheetPresented, onDismiss: { store.cancelPin() }) {
             PinSheet()
@@ -62,18 +71,11 @@ struct MainShellView: View {
                 .presentationBackground(Color.bg1)
         }
         // v118 控制确认（设置开关 app.controlConfirm）：AppStore 的
-        // request* 入口拦截后把待执行命令暂存到 pendingConfirm，
-        // 这里全局呈现确认弹窗——确认才原样续跑（PIN 门在确认之后），
-        // 取消什么都不发。标题与小字照 Lu 给的样例格式
-        .alert("确认\(store.pendingConfirm?.name ?? "")",
-               isPresented: Binding(
-                   get: { store.pendingConfirm != nil },
-                   set: { if !$0 { store.cancelConfirm() } })) {
-            Button("取消", role: .cancel) { store.cancelConfirm() }
-            Button("确认") { store.approveConfirm() }
-        } message: {
-            Text("指令将下发到车辆，请确认车辆处于安全状态")
-        }
+        // request* 入口拦截后把待执行命令暂存到 pendingConfirm，确认才
+        // 原样续跑（PIN 门在确认之后），取消什么都不发。呈现 v126 起
+        // 改自绘卡片（见 body 内 confirmCard）：系统 .alert 在 iOS 27
+        // 上标题左对齐、小字折成两行且排版不可控（Lu 截图指认）；
+        // 状态仍走 store.pendingConfirm / confirmGate，逻辑零改动。
         .onOpenURL { handleDeepLink($0) }
         .onReceive(store.$condition) { _ in
             WidgetBridge.write(app: store)
@@ -103,6 +105,65 @@ struct MainShellView: View {
                 if Task.isCancelled { break }
                 await store.refresh(silent: true)
             }
+        }
+    }
+
+    /// 控制确认自绘卡（v126）：与原系统 alert 同结构（标题 + 小字 +
+    /// 取消/确认双按钮），只修排版——标题居中；小字 12pt 单行（文案
+    /// 20 字约 240pt，卡宽 300 放得下，lineLimit(1) +
+    /// minimumScaleFactor(0.8) 兜底更窄设备），文案一字未改。点卡外
+    /// 不取消（与系统 alert 一致）；确认 → approveConfirm 原样续跑，
+    /// 取消 → cancelConfirm 什么都不发。
+    private func confirmCard(_ pending: AppStore.PendingConfirm) -> some View {
+        ZStack {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                VStack(spacing: 8) {
+                    Text("确认\(pending.name)")
+                        .font(.system(size: 17, weight: .semibold))
+                        .foregroundStyle(Color.softWhite)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: .infinity)
+                    Text("指令将下发到车辆，请确认车辆处于安全状态")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity)
+                }
+                .padding(.top, 20)
+                .padding(.horizontal, 20)
+                Divider().overlay(Color.hairline)
+                    .padding(.top, 16)
+                HStack(spacing: 0) {
+                    Button { store.cancelConfirm() } label: {
+                        Text("取消")
+                            .font(.system(size: 16))
+                            .foregroundStyle(Color.softWhite)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    Divider().overlay(Color.hairline)
+                        .frame(height: 26)
+                    Button { store.approveConfirm() } label: {
+                        Text("确认")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(Color.mint)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 13)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                }
+            }
+            .frame(width: 300)
+            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.bg1))
+            .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .strokeBorder(Color.hairline, lineWidth: 1))
+            .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
         }
     }
 
