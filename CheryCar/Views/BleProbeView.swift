@@ -484,6 +484,12 @@ struct BleProbeView: View {
     @State private var dk01fResult: String = ""
     @State private var dk01fSending: Bool = false
     @State private var dk01fCopied: Bool = false
+    @State private var dk13nResult: String = ""
+    @State private var dk13nSending: Bool = false
+    @State private var dk13nCopied: Bool = false
+    @State private var dk62nResult: String = ""
+    @State private var dk62nSending: Bool = false
+    @State private var dk62nCopied: Bool = false
 
     private var sortedDevices: [BleProbe.Found] {
         probe.devices.sorted {
@@ -1040,6 +1046,133 @@ struct BleProbeView: View {
                                 HStack {
                                     Spacer()
                                     Text(dk01fCopied ? "已复制" : "复制结果")
+                                        .font(.system(size: 15, weight: .semibold))
+                                    Spacer()
+                                }
+                                .foregroundStyle(Color.softWhite)
+                                .padding(.vertical, 13)
+                                .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                        }
+                    }
+                }
+
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("op 13 权限查询（新记录）")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.dimText)
+                        .tracking(1.2)
+                        .padding(.leading, 4)
+                    Text("用 v105 新建记录的 keyId 查它的权限串 kpre（WithKeyId 变体，只读），与 op 62 构造用的 FFFFFFFFFFFF 对账。请求已预置，签名日期 2026-11-29，当天有效。点发送，把结果复制发我。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.horizontal, 4)
+                    Button {
+                        dk13nSending = true
+                        dk13nCopied = false
+                        Task {
+                            let r = await DkTest13n.send()
+                            dk13nResult = r
+                            dk13nSending = false
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text(dk13nSending ? "发送中…" : "查询权限（新记录）")
+                                .font(.system(size: 15, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundStyle(Color.softWhite)
+                        .padding(.vertical, 13)
+                        .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(dk13nSending)
+                    .opacity(dk13nSending ? 0.45 : 1)
+                    if !dk13nResult.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(dk13nResult)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Color.titanium)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
+                                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+                            Button {
+                                UIPasteboard.general.string = dk13nResult
+                                dk13nCopied = true
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    Text(dk13nCopied ? "已复制" : "复制结果")
+                                        .font(.system(size: 15, weight: .semibold))
+                                    Spacer()
+                                }
+                                .foregroundStyle(Color.softWhite)
+                                .padding(.vertical, 13)
+                                .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                        }
+                    }
+                }
+
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("op 62 证书签发（新设备）")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.dimText)
+                        .tracking(1.2)
+                        .padding(.leading, 4)
+                    Text("写操作：为新设备记录提交设备+车辆 CSR 向 CA 签发证书，CSR 用新记录现生成的 EC 密钥对所制，成功会给车辆新增一张证书。请求已预置，签名日期 2026-11-29，当天有效。点发送，把结果复制发我。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.horizontal, 4)
+                    Button {
+                        dk62nSending = true
+                        dk62nCopied = false
+                        Task {
+                            let r = await DkTest62n.send()
+                            dk62nResult = r
+                            dk62nSending = false
+                        }
+                    } label: {
+                        HStack {
+                            Spacer()
+                            Text(dk62nSending ? "发送中…" : "发送签发（新设备）")
+                                .font(.system(size: 15, weight: .semibold))
+                            Spacer()
+                        }
+                        .foregroundStyle(Color.softWhite)
+                        .padding(.vertical, 13)
+                        .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                    .disabled(dk62nSending)
+                    .opacity(dk62nSending ? 0.45 : 1)
+                    if !dk62nResult.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(dk62nResult)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Color.titanium)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
+                                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+                            Button {
+                                UIPasteboard.general.string = dk62nResult
+                                dk62nCopied = true
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    Text(dk62nCopied ? "已复制" : "复制结果")
                                         .font(.system(size: 15, weight: .semibold))
                                     Spacer()
                                 }
