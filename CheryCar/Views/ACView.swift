@@ -4,8 +4,8 @@ import SwiftUI
 /// v94 接通（2026-11-29 08:39 抓包实证，统一端点 vehicleCommand/airState）：
 /// 空调开关、温度调节（0.5 步进、16–30°）、主驾/副驾座椅加热、主驾座椅通风。
 /// 副驾通风（pSeatVentilateState）本次未抓到命令，按与主驾通风同字段名同格式
-/// 同构接入（待实测，非抓包实证）。主驾通风抓包里发过命令但车端未响应
-/// （当时加热开着、疑似互斥），页面文案不承诺通风必达。
+/// 同构接入（待实测，非抓包实证）。主驾通风已由 Lu 在车上实测有效：
+/// 加热开着时开通风，加热自动关、通风打开（同座加热/通风互斥）。
 struct ACView: View {
     @EnvironmentObject private var store: AppStore
 
@@ -43,7 +43,7 @@ struct ACView: View {
                 feedback
                     .padding(.top, 14)
 
-                Text("座椅通风与座椅加热同时开启时，车辆可能优先加热、忽略通风。")
+                Text("座椅通风与同座加热互斥：开通风会关掉同座的加热。")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.dimText)
                     .multilineTextAlignment(.center)

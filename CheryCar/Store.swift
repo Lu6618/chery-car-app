@@ -32,6 +32,7 @@ final class AppStore: ObservableObject {
     private var pendingLock: Bool?
     private var pendingEngine: Bool?
     private var pendingWindow: Bool?
+    private var pendingSunroof: (op: String, name: String)?
     private var pendingAirOrders: [AirOrder]?
     private var pendingAirLabel = ""
 
@@ -171,7 +172,7 @@ final class AppStore: ObservableObject {
         for (key, has) in marks { tripDayMarks[key] = has }
     }
 
-    // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火 / 车窗通风-关闭 / 空调-座椅）
+    // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火 / 车窗通风-关闭 / 空调-座椅 / 天窗）
 
     /// 四窗是否有任一处于通风（状态 1 = 通风，LdkWindowState）：车窗通风开关语义与瓷砖高亮口径
     var windowsVentilating: Bool {
@@ -179,6 +180,13 @@ final class AppStore: ObservableObject {
          "backLeftWindowState", "backRightWindowState"]
             .contains { condStr($0) == "1" }
     }
+
+    /// 天窗状态（状态 sunroofOperateState 实测枚举：2=关闭、1=翘起、7=已打开、3/5=动作中；
+    /// 与命令枚举同名不同义，别混——命令 "2"=翘起、"1"=打开、"0"=关闭）
+    var sunroofStatus: String { condStr("sunroofOperateState") }
+    var sunroofClosed: Bool { sunroofStatus == "2" }
+    var sunroofTilted: Bool { sunroofStatus == "1" }
+    var sunroofOpened: Bool { sunroofStatus == "7" }
 
     /// 空调是否开着（状态枚举 LdkAirState：0=开 / 1=关，与命令枚举相反，别混）
     var airOn: Bool { condStr("airState") == "0" }
@@ -260,6 +268,31 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// 点天窗（op = 命令值："1" 打开 / "2" 翘起 / "0" 关闭，name 用于反馈文案）：
+    /// 与 requestWindow 同一套 PIN 门
+    func requestSunroof(op: String, name: String) {
+        guard session != nil else { return }
+        if case .running = doorPhase { return }
+        if pinStillValid {
+            Task { await executeSunroof(op: op, name: name) }
+        } else if let saved = PinVault.load() {
+            pendingSunroof = (op, name)
+            doorPhase = .running("正在验证车控密码…")
+            Task { await submitPin(saved, silent: true) }
+        } else {
+            pendingSunroof = (op, name)
+            pinError = nil
+            pinSheetPresented = true
+        }
+    }
+
+    /// 天窗翘起时点「开天窗」：照官方 App 本地拦截——不发命令、不走 PIN，直接提示先关闭
+    /// （2026-11-29 抓包实证：官方 App 是本地拦截，抓包里没有对应的服务端 codeMsg）
+    func notifySunroofTiltedBlock() {
+        if case .running = doorPhase { return }
+        setTerminalPhase(.failed("请先关闭天窗"), clearAfter: 2.5)
+    }
+
     /// 座椅单的基础块照当时空调语境带全（抓包实证的是空调开着时的语境）：
     /// 空调开 → airState "1" + 当前目标温度；空调关 → airState "0" + 温度 "0"（同关空调单），
     /// 避免只切座椅时顺带把空调打开
@@ -319,6 +352,7 @@ final class AppStore: ObservableObject {
         pendingLock = nil
         pendingEngine = nil
         pendingWindow = nil
+        pendingSunroof = nil
         pendingAirOrders = nil
         pinSheetPresented = false
         pinError = nil
@@ -346,26 +380,37 @@ final class AppStore: ObservableObject {
                 pendingLock = nil
                 pendingEngine = nil
                 pendingWindow = nil
+                pendingSunroof = nil
                 pendingAirOrders = nil
                 await executeDoor(lock: lock)
             } else if let start = pendingEngine {
                 pendingEngine = nil
                 pendingLock = nil
                 pendingWindow = nil
+                pendingSunroof = nil
                 pendingAirOrders = nil
                 await executeEngine(start: start)
             } else if let ventilate = pendingWindow {
                 pendingWindow = nil
                 pendingLock = nil
                 pendingEngine = nil
+                pendingSunroof = nil
                 pendingAirOrders = nil
                 await executeWindow(ventilate: ventilate)
+            } else if let roof = pendingSunroof {
+                pendingSunroof = nil
+                pendingLock = nil
+                pendingEngine = nil
+                pendingWindow = nil
+                pendingAirOrders = nil
+                await executeSunroof(op: roof.op, name: roof.name)
             } else if let orders = pendingAirOrders {
                 let label = pendingAirLabel
                 pendingAirOrders = nil
                 pendingLock = nil
                 pendingEngine = nil
                 pendingWindow = nil
+                pendingSunroof = nil
                 await executeAir(orders, label: label)
             }
         } catch {
@@ -442,6 +487,36 @@ final class AppStore: ObservableObject {
         doorPhase = .running("\(name)指令已下发，等待车辆执行…")
         do {
             let seq = try await CheryAPI.windowCommand(sess, ventilate: ventilate)
+            var confirmed = false
+            var failureMsg: String?
+            for _ in 0..<10 {
+                await CheryAPI.sleep(ms: 2000)
+                let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
+                if detail.result == 0 { confirmed = true; break }
+                if detail.result == 1, let msg = detail.codeMsg {
+                    failureMsg = msg
+                    break
+                }
+            }
+            if confirmed {
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+                await refresh()
+            } else if let failureMsg {
+                setTerminalPhase(.failed(failureMsg), clearAfter: 4)
+            } else {
+                setTerminalPhase(.failed("执行结果未确认"), clearAfter: 4)
+            }
+        } catch {
+            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+        }
+    }
+
+    /// 天窗执行：轮询与失败呈现与 executeWindow 同口径（codeMsg 原样展示、1008 继续轮询）
+    private func executeSunroof(op: String, name: String) async {
+        guard let sess = session else { return }
+        doorPhase = .running("\(name)指令已下发，等待车辆执行…")
+        do {
+            let seq = try await CheryAPI.sunroofCommand(sess, op: op)
             var confirmed = false
             var failureMsg: String?
             for _ in 0..<10 {

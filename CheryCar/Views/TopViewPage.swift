@@ -6,9 +6,12 @@ import SwiftUI
 /// 通风中点按 = 关闭，否则 = 通风；高亮按真实通风状态）。空调 / 座椅加热 /
 /// 座椅通风 v94 接通（2026-11-29 08:39 抓包实证，统一端点 airState：空调 = 开/关
 /// 切换、高亮按状态 airState==0；座椅加热 = 主+副驾一起开关、高亮按任一加热开；
-/// 座椅通风 = 主驾通风开关、高亮按 dSeatVentilateState>0）。其余功能已按 Lu 要求
-/// 「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通（后备箱 / 寻车 /
-/// 开车窗 / 开天窗 / 天窗翘起），不做假功能。
+/// 座椅通风 = 主驾通风开关、高亮按 dSeatVentilateState>0）。天窗 v95 接通
+/// （2026-11-29 08:59 抓包实证：开天窗 = 关闭→打开 / 已打开→关闭 / 翘起→本地拦截
+/// 提示「请先关闭天窗」；天窗翘起 = 关闭→翘起 / 翘起或已打开→关闭；高亮按状态
+/// sunroofOperateState——开天窗按 7=已打开、天窗翘起按 1=翘起）。其余功能已按
+/// Lu 要求「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通（后备箱 /
+/// 寻车 / 开车窗），不做假功能。
 /// v89：瓷砖可长按拖动换位（顺序持久化 app.controlTileOrder），瓷砖整体收小一档。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
@@ -110,19 +113,22 @@ struct ControlPanelView: View {
     }
 
     /// 瓷砖高亮口径：全部按真实状态（vent=任一窗通风、ac=空调开、
-    /// seatHeat=任一座椅加热开、seatVent=主驾通风开），未接通的瓷砖不高亮
+    /// seatHeat=任一座椅加热开、seatVent=主驾通风开、sunroof=天窗已打开、
+    /// sunroofTilt=天窗翘起），未接通的瓷砖不高亮
     private func tileIndicator(_ id: String) -> Bool {
         switch id {
         case "vent": return store.windowsVentilating
         case "ac": return store.airOn
         case "seatHeat": return store.anySeatHeatingOn
         case "seatVent": return store.driverSeatVentilatingOn
+        case "sunroof": return store.sunroofOpened
+        case "sunroofTilt": return store.sunroofTilted
         default: return false
         }
     }
 
-    /// 瓷砖动作：已抓包实证的接真动作（vent v93、ac/seatHeat/seatVent v94），
-    /// 其余未抓包瓷砖保持空动作（不做假功能）
+    /// 瓷砖动作：已抓包实证的接真动作（vent v93、ac/seatHeat/seatVent v94、
+    /// sunroof/sunroofTilt v95），其余未抓包瓷砖保持空动作（不做假功能）
     private func tileAction(_ id: String) {
         switch id {
         case "vent":
@@ -134,6 +140,23 @@ struct ControlPanelView: View {
         case "seatVent":
             store.requestSeat(key: "dSeatVentilateState",
                               on: !store.driverSeatVentilatingOn, name: "主驾座椅通风")
+        case "sunroof":
+            // 开天窗：关闭→打开；已打开→关闭；翘起→照官方 App 本地拦截，
+            // 不发命令、直接提示「请先关闭天窗」
+            if store.sunroofTilted {
+                store.notifySunroofTiltedBlock()
+            } else if store.sunroofOpened {
+                store.requestSunroof(op: "0", name: "天窗关闭")
+            } else {
+                store.requestSunroof(op: "1", name: "天窗打开")
+            }
+        case "sunroofTilt":
+            // 天窗翘起：关闭→翘起；翘起 / 已打开→关闭
+            if store.sunroofTilted || store.sunroofOpened {
+                store.requestSunroof(op: "0", name: "天窗关闭")
+            } else {
+                store.requestSunroof(op: "2", name: "天窗翘起")
+            }
         default:
             break
         }

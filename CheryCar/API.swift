@@ -291,6 +291,23 @@ enum CheryAPI {
         return seq
     }
 
+    /// 天窗命令（参数经 Lu 2026-11-29 08:59 抓包时间线实证）。端点路径与命令字段同名
+    /// sunroofOperateState，但命令枚举与状态枚举不同，别混：命令 "2"=翘起、"1"=打开、
+    /// "0"=关闭；状态实测 2=关闭、1=翘起、7=已打开、3/5=动作中。data 顺序照抓包：
+    /// {sunroofOperateState, sunroofState, sunroofType, userId, vin}，其中
+    /// sunroofState="11"、sunroofType="0" 全程恒定，照抄。
+    static func sunroofCommand(_ sess: Session, op: String) async throws -> String {
+        let d = try await cloudrive(sess,
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/sunroofOperateState",
+                                    dataPairs: [("sunroofOperateState", op),
+                                                ("sunroofState", "11"),
+                                                ("sunroofType", "0"),
+                                                ("userId", sess.dtspId), ("vin", sess.vin)])
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
+        return seq
+    }
+
     /// 轮询指令结果，同时带回失败原因 codeMsg（抓包实证：result=1 且 codeMsg 非空 = 终局失败，
     /// 如「车内有钥匙，无法远控」，须原样展示）。resultCode=1008（无数据）= 结果还没出，
     /// cloudrive 会把它当拒绝抛出，这里转成 (-1, nil)，由调用方继续轮询。
