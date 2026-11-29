@@ -132,23 +132,12 @@ struct HomeView: View {
         }
         .animation(.easeInOut(duration: 0.35), value: topMode)
         .animation(.easeInOut(duration: 0.35), value: demoMode)
-        // v98 修复「动态跟随打开后不生效」：根因不在合并层——跟随开时 demoOverride
-        // 已为 nil、Coordinator 也确实吃 lastRawState；卡在数据侧：全 App 没有首页
-        // 常驻轮询，condition 只在登录 / 命令后 / 子页出现时刷新，演示模式一直停在
-        // 首页，Coordinator 里的真实快照自进入演示那刻起冻结，车端实际变化（手开
-        // 车门、官方 App 操作等）永远到不了 App，跟随自然纹丝不动。修法：演示 +
-        // 跟随期间起 5 秒轮询（.task(id:) 随开关值自动启停：开跟随立即先刷一次、
-        // 之后每 5 秒一次；关跟随 / 退出演示即取消），模型数秒内镜像真实车况；
-        // 手动模式不轮询，行为与现状一致。refresh() 自带 isRefreshing 防重入。
-        .task(id: demoMode && demoFollowReal) {
-            guard demoMode && demoFollowReal else { return }
-            await store.refresh()
-            while !Task.isCancelled {
-                try? await Task.sleep(nanoseconds: 5_000_000_000)
-                if Task.isCancelled { break }
-                await store.refresh()
-            }
-        }
+        // v98「动态跟随打开后不生效」的修复在数据层：根因不在合并层——跟随开时
+        // demoOverride 已为 nil、Coordinator 也确实吃 lastRawState；卡的是全 App
+        // 没有前台常驻轮询，condition 自进入演示那刻起冻结，车端实际变化永远到
+        // 不了 App。修法是壳层（MainShellView）前台 10 秒常驻轮询 + 回前台立即
+        // 补拉，演示跟随直接吃这条数据流：开跟随数秒内镜像真实车况、切开关立即
+        // 生效（合并层本来就即时重算），本页不再单独起轮询，免得双路重复拉取。
     }
 
     // MARK: 顶栏

@@ -85,15 +85,41 @@ final class AppStore: ObservableObject {
 
     // MARK: - 状态
 
-    func refresh() async {
+    /// silent = 前台常驻轮询用（v98）：失败不写 refreshError、不弹错，免得轮询
+    /// 把偶发网络抖动刷成界面红字；手动 / 进页刷新照旧呈现错误。
+    /// 取消类错误（宿主 Task 被取消）一律静默——其 localizedDescription 是
+    /// 一句「cancelled」，曾被当失败展示（v98 Lu 报，见 isCancellation）。
+    func refresh(silent: Bool = false) async {
         guard let sess = session, !isRefreshing else { return }
         isRefreshing = true
-        refreshError = nil
+        if !silent { refreshError = nil }
         defer { isRefreshing = false }
         do {
             condition = try await CheryAPI.getCondition(sess)
         } catch {
-            refreshError = (error as? APIError)?.message ?? error.localizedDescription
+            if !silent, !isCancellation(error) {
+                refreshError = (error as? APIError)?.message ?? error.localizedDescription
+            }
+        }
+    }
+
+    /// 取消类错误判定：连点、切页、视图重建、PIN 流程切换等让宿主 Task 被取消时，
+    /// 在途的 URLSession 调用抛 URLError.cancelled、协程检查点抛 CancellationError，
+    /// 两者的 localizedDescription 都是光秃秃一句「cancelled」——不是车端失败，
+    /// 绝不能进失败文案（v98 Lu 在车控界面实测弹过）。
+    func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if let e = error as? URLError, e.code == .cancelled { return true }
+        return false
+    }
+
+    /// 命令流程统一失败收尾：取消 → 静默回 idle；真错误（网络失败、车端
+    /// codeMsg、628 等）→ 照旧 setTerminalPhase 原样呈现，口径不变
+    private func failOrSilence(_ error: Error) {
+        if isCancellation(error) {
+            doorPhase = .idle
+        } else {
+            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
         }
     }
 
@@ -520,7 +546,11 @@ final class AppStore: ObservableObject {
                 await executeTrunk()
             }
         } catch {
-            if silent {
+            if isCancellation(error) {
+                // 取消不是密码错：不清预存 PIN、不弹 pinError，静默清挂起收尾
+                cancelPin()
+                doorPhase = .idle
+            } else if silent {
                 PinVault.delete()
                 doorPhase = .idle
                 pinError = "已保存的车控密码不正确（可能已修改），已清除，请重新输入"
@@ -550,7 +580,7 @@ final class AppStore: ObservableObject {
                 setTerminalPhase(.failed("执行结果未确认（result=\(result)）"), clearAfter: 4)
             }
         } catch {
-            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+            failOrSilence(error)
         }
     }
 
@@ -582,7 +612,7 @@ final class AppStore: ObservableObject {
                 setTerminalPhase(.failed("执行结果未确认"), clearAfter: 4)
             }
         } catch {
-            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+            failOrSilence(error)
         }
     }
 
@@ -613,7 +643,7 @@ final class AppStore: ObservableObject {
                 setTerminalPhase(.failed("执行结果未确认"), clearAfter: 4)
             }
         } catch {
-            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+            failOrSilence(error)
         }
     }
 
@@ -627,7 +657,7 @@ final class AppStore: ObservableObject {
             _ = try await CheryAPI.findCarCommand(sess)
             setTerminalPhase(.success("寻车成功"), clearAfter: 2.5)
         } catch {
-            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+            failOrSilence(error)
         }
     }
 
@@ -642,7 +672,7 @@ final class AppStore: ObservableObject {
             setTerminalPhase(.success("后备箱已解锁"), clearAfter: 2.5)
             await refresh()
         } catch {
-            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+            failOrSilence(error)
         }
     }
 
@@ -672,7 +702,7 @@ final class AppStore: ObservableObject {
                 setTerminalPhase(.failed("执行结果未确认"), clearAfter: 4)
             }
         } catch {
-            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+            failOrSilence(error)
         }
     }
 
@@ -704,7 +734,7 @@ final class AppStore: ObservableObject {
             setTerminalPhase(.success("\(label)成功"), clearAfter: 2.5)
             await refresh()
         } catch {
-            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+            failOrSilence(error)
         }
     }
 
