@@ -3,9 +3,12 @@ import SwiftUI
 /// 车控面板（首页俯视模式下在展示区下方原地切换出来）：执行反馈 + 全部控制项网格。
 /// 解锁 / 上锁 / 启动-熄火已接通（A 线，PIN 流程），但入口只留首页——v88 应 Lu 要求
 /// 删掉本页的重复瓷砖。车窗通风/关闭 v93 接通（2026-11-29 抓包实证，开关语义：
-/// 通风中点按 = 关闭，否则 = 通风；高亮按真实通风状态）。其余功能已按 Lu 要求
-/// 「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通（后备箱 / 空调 / 寻车 /
-/// 开车窗 / 开天窗 / 天窗翘起 / 座椅加热 / 座椅通风），不做假功能。
+/// 通风中点按 = 关闭，否则 = 通风；高亮按真实通风状态）。空调 / 座椅加热 /
+/// 座椅通风 v94 接通（2026-11-29 08:39 抓包实证，统一端点 airState：空调 = 开/关
+/// 切换、高亮按状态 airState==0；座椅加热 = 主+副驾一起开关、高亮按任一加热开；
+/// 座椅通风 = 主驾通风开关、高亮按 dSeatVentilateState>0）。其余功能已按 Lu 要求
+/// 「点亮」（正常亮度、可按压），A 线参数等 Lu 抓包后接通（后备箱 / 寻车 /
+/// 开车窗 / 开天窗 / 天窗翘起），不做假功能。
 /// v89：瓷砖可长按拖动换位（顺序持久化 app.controlTileOrder），瓷砖整体收小一档。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
@@ -91,11 +94,8 @@ struct ControlPanelView: View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 9), count: 3), spacing: 9) {
             ForEach(orderedTiles) { spec in
                 tile(icon: spec.icon, label: spec.label,
-                     indicator: spec.id == "vent" && store.windowsVentilating) {
-                    // v93：车窗通风接真动作（开关语义）；其余未抓包瓷砖保持空动作
-                    if spec.id == "vent" {
-                        store.requestWindow(ventilate: !store.windowsVentilating)
-                    }
+                     indicator: tileIndicator(spec.id)) {
+                    tileAction(spec.id)
                 }
                     // v89：长按拖起、拖到目标瓷砖上松手即交换位置（顺序持久化）；
                     // 短按仍是原来的瓷砖点按，动作逻辑零改动
@@ -106,6 +106,36 @@ struct ControlPanelView: View {
                         return true
                     } isTargeted: { _ in }
             }
+        }
+    }
+
+    /// 瓷砖高亮口径：全部按真实状态（vent=任一窗通风、ac=空调开、
+    /// seatHeat=任一座椅加热开、seatVent=主驾通风开），未接通的瓷砖不高亮
+    private func tileIndicator(_ id: String) -> Bool {
+        switch id {
+        case "vent": return store.windowsVentilating
+        case "ac": return store.airOn
+        case "seatHeat": return store.anySeatHeatingOn
+        case "seatVent": return store.driverSeatVentilatingOn
+        default: return false
+        }
+    }
+
+    /// 瓷砖动作：已抓包实证的接真动作（vent v93、ac/seatHeat/seatVent v94），
+    /// 其余未抓包瓷砖保持空动作（不做假功能）
+    private func tileAction(_ id: String) {
+        switch id {
+        case "vent":
+            store.requestWindow(ventilate: !store.windowsVentilating)
+        case "ac":
+            store.requestAirPower()
+        case "seatHeat":
+            store.requestSeatHeatPair(on: !store.anySeatHeatingOn)
+        case "seatVent":
+            store.requestSeat(key: "dSeatVentilateState",
+                              on: !store.driverSeatVentilatingOn, name: "主驾座椅通风")
+        default:
+            break
         }
     }
 

@@ -265,6 +265,32 @@ enum CheryAPI {
         return seq
     }
 
+    /// 空调 / 座椅命令族（参数经 Lu 2026-11-29 08:39 抓包时间线实证，统一端点 airState）。
+    /// data 顺序照抓包：{airState, airTemperature, airTime, airType, [座椅字段], userId, vin}，
+    /// 其中 airTime="15"、airType="1" 全程未变，照抄。注意命令枚举与状态枚举相反：
+    /// 命令 airState "1"=开 / "0"=关，而状态 airState 是 0=开 / 1=关（同门/窗的老坑）。
+    /// 关空调时温度位传 "0"（抓包原样）；开 / 调温传目标温度（"18.0" 式一位小数）。
+    /// 座椅字段每单最多带一个（dSeatHeatingState / pSeatHeatingState / dSeatVentilateState /
+    /// pSeatVentilateState），开="2"、关="0"；注意加热命令值 "2" 与状态档位不同（发 "2" 后
+    /// 状态回 3=最高档），只做开关两档、不做多档。其中副驾通风 pSeatVentilateState 本次
+    /// 未抓到命令，按与主驾通风同字段名同格式同构接入（待实测，非抓包实证）。
+    static func airCommand(_ sess: Session, on: Bool, temperature: String,
+                           seat: (key: String, value: String)? = nil) async throws -> String {
+        var pairs: [(String, Any)] = [("airState", on ? "1" : "0"),
+                                      ("airTemperature", temperature),
+                                      ("airTime", "15"),
+                                      ("airType", "1")]
+        if let seat { pairs.append((seat.key, seat.value)) }
+        pairs.append(("userId", sess.dtspId))
+        pairs.append(("vin", sess.vin))
+        let d = try await cloudrive(sess,
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/airState",
+                                    dataPairs: pairs)
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
+        return seq
+    }
+
     /// 轮询指令结果，同时带回失败原因 codeMsg（抓包实证：result=1 且 codeMsg 非空 = 终局失败，
     /// 如「车内有钥匙，无法远控」，须原样展示）。resultCode=1008（无数据）= 结果还没出，
     /// cloudrive 会把它当拒绝抛出，这里转成 (-1, nil)，由调用方继续轮询。

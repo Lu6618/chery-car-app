@@ -32,6 +32,8 @@ final class AppStore: ObservableObject {
     private var pendingLock: Bool?
     private var pendingEngine: Bool?
     private var pendingWindow: Bool?
+    private var pendingAirOrders: [AirOrder]?
+    private var pendingAirLabel = ""
 
     init() {
         session = CheryAPI.loadSession()
@@ -169,13 +171,36 @@ final class AppStore: ObservableObject {
         for (key, has) in marks { tripDayMarks[key] = has }
     }
 
-    // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火 / 车窗通风-关闭）
+    // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火 / 车窗通风-关闭 / 空调-座椅）
 
     /// 四窗是否有任一处于通风（状态 1 = 通风，LdkWindowState）：车窗通风开关语义与瓷砖高亮口径
     var windowsVentilating: Bool {
         ["frontLeftWindowState", "frontRightWindowState",
          "backLeftWindowState", "backRightWindowState"]
             .contains { condStr($0) == "1" }
+    }
+
+    /// 空调是否开着（状态枚举 LdkAirState：0=开 / 1=关，与命令枚举相反，别混）
+    var airOn: Bool { condStr("airState") == "0" }
+
+    /// 当前目标温度：以状态 lAreaTemp 为准（抓包实证开空调后 l/rAreaTemp 跟到命令温度）；
+    /// 无值时兜底 20.0（抓包里 Lu 的常用温度带）
+    var airTemperatureValue: Double { Double(condStr("lAreaTemp")) ?? 20.0 }
+    private var airTemperatureText: String { String(format: "%.1f", airTemperatureValue) }
+
+    /// 座椅状态（>0 为开；加热状态档位发 "2" 后回 3=最高档，命令只做开关两档）
+    var driverSeatHeatingOn: Bool { (Int(condStr("dSeatHeatingState")) ?? 0) > 0 }
+    var passengerSeatHeatingOn: Bool { (Int(condStr("pSeatHeatingState")) ?? 0) > 0 }
+    var anySeatHeatingOn: Bool { driverSeatHeatingOn || passengerSeatHeatingOn }
+    var driverSeatVentilatingOn: Bool { (Int(condStr("dSeatVentilateState")) ?? 0) > 0 }
+    var passengerSeatVentilatingOn: Bool { (Int(condStr("pSeatVentilateState")) ?? 0) > 0 }
+
+    /// 一单空调/座椅命令（字段与抓包一一对应；seatKey 非空时本单带一个座椅字段）
+    struct AirOrder {
+        var on: Bool
+        var temperature: String
+        var seatKey: String? = nil
+        var seatValue: String? = nil
     }
 
     private var pinStillValid: Bool {
@@ -235,10 +260,66 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// 座椅单的基础块照当时空调语境带全（抓包实证的是空调开着时的语境）：
+    /// 空调开 → airState "1" + 当前目标温度；空调关 → airState "0" + 温度 "0"（同关空调单），
+    /// 避免只切座椅时顺带把空调打开
+    private func seatOrder(key: String, on: Bool) -> AirOrder {
+        AirOrder(on: airOn, temperature: airOn ? airTemperatureText : "0",
+                 seatKey: key, seatValue: on ? "2" : "0")
+    }
+
+    /// 空调开关（AC 页按钮与车控页瓷砖共用）：开时带当前目标温度，关时温度位传 "0"
+    func requestAirPower() {
+        if airOn {
+            enqueueAir([AirOrder(on: false, temperature: "0")], label: "空调关闭")
+        } else {
+            enqueueAir([AirOrder(on: true, temperature: airTemperatureText)], label: "空调开启")
+        }
+    }
+
+    /// 调温（空调开着时）：发一单开命令带新目标温度（步进/范围由调用方钳制）
+    func requestAirTemperature(_ value: Double) {
+        let t = String(format: "%.1f", value)
+        enqueueAir([AirOrder(on: true, temperature: t)], label: "温度调至 \(t)°")
+    }
+
+    /// 单个座椅开关（key = 抓包字段名，name 用于反馈文案）
+    func requestSeat(key: String, on: Bool, name: String) {
+        enqueueAir([seatOrder(key: key, on: on)], label: "\(name)\(on ? "开启" : "关闭")")
+    }
+
+    /// 座椅加热（车控页瓷砖）：主+副驾一起开关，照官方顺序先主驾后副驾、两单顺序执行
+    func requestSeatHeatPair(on: Bool) {
+        enqueueAir([seatOrder(key: "dSeatHeatingState", on: on),
+                    seatOrder(key: "pSeatHeatingState", on: on)],
+                   label: "座椅加热\(on ? "开启" : "关闭")")
+    }
+
+    /// 空调/座椅统一入口：与 requestWindow 同一套 PIN 门
+    /// （有效期内直接执行；预存 PIN 静默验证；都没有才弹 PIN 输入）
+    private func enqueueAir(_ orders: [AirOrder], label: String) {
+        guard session != nil else { return }
+        if case .running = doorPhase { return }
+        if pinStillValid {
+            Task { await executeAir(orders, label: label) }
+        } else if let saved = PinVault.load() {
+            pendingAirOrders = orders
+            pendingAirLabel = label
+            doorPhase = .running("正在验证车控密码…")
+            Task { await submitPin(saved, silent: true) }
+        } else {
+            pendingAirOrders = orders
+            pendingAirLabel = label
+            pinError = nil
+            pinSheetPresented = true
+        }
+    }
+
     func cancelPin() {
         pendingLock = nil
         pendingEngine = nil
         pendingWindow = nil
+        pendingAirOrders = nil
         pinSheetPresented = false
         pinError = nil
     }
@@ -265,17 +346,27 @@ final class AppStore: ObservableObject {
                 pendingLock = nil
                 pendingEngine = nil
                 pendingWindow = nil
+                pendingAirOrders = nil
                 await executeDoor(lock: lock)
             } else if let start = pendingEngine {
                 pendingEngine = nil
                 pendingLock = nil
                 pendingWindow = nil
+                pendingAirOrders = nil
                 await executeEngine(start: start)
             } else if let ventilate = pendingWindow {
                 pendingWindow = nil
                 pendingLock = nil
                 pendingEngine = nil
+                pendingAirOrders = nil
                 await executeWindow(ventilate: ventilate)
+            } else if let orders = pendingAirOrders {
+                let label = pendingAirLabel
+                pendingAirOrders = nil
+                pendingLock = nil
+                pendingEngine = nil
+                pendingWindow = nil
+                await executeAir(orders, label: label)
             }
         } catch {
             if silent {
@@ -370,6 +461,38 @@ final class AppStore: ObservableObject {
             } else {
                 setTerminalPhase(.failed("执行结果未确认"), clearAfter: 4)
             }
+        } catch {
+            setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
+        }
+    }
+
+    /// 空调/座椅执行：可多单顺序执行（如座椅加热主+副驾两单），每单轮询与失败呈现
+    /// 与 executeWindow 同口径（codeMsg 原样展示、1008 继续轮询、上限 10 次）；
+    /// 任一单终局失败或未确认即停，不再继续后面的单
+    private func executeAir(_ orders: [AirOrder], label: String) async {
+        guard let sess = session else { return }
+        doorPhase = .running("\(label)指令已下发，等待车辆执行…")
+        do {
+            for order in orders {
+                let seq = try await CheryAPI.airCommand(
+                    sess, on: order.on, temperature: order.temperature,
+                    seat: order.seatKey.map { (key: $0, value: order.seatValue ?? "0") })
+                var confirmed = false
+                var failureMsg: String?
+                for _ in 0..<10 {
+                    await CheryAPI.sleep(ms: 2000)
+                    let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
+                    if detail.result == 0 { confirmed = true; break }
+                    if detail.result == 1, let msg = detail.codeMsg {
+                        failureMsg = msg
+                        break
+                    }
+                }
+                if let failureMsg { throw APIError(message: failureMsg) }
+                if !confirmed { throw APIError(message: "执行结果未确认") }
+            }
+            setTerminalPhase(.success("\(label)成功"), clearAfter: 2.5)
+            await refresh()
         } catch {
             setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
         }
