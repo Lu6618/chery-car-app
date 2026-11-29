@@ -82,6 +82,22 @@ struct RootView: View {
             }
         }
         .animation(.easeInOut(duration: 0.35), value: store.session == nil)
+        // 语音快捷指令（v120）：Siri 以 NSUserActivity 拉起 App 时
+        // 按 activityType 路由到对应车控动作（VoiceShortcuts.swift；
+        // 执行走 AppStore 既有 request* 入口，PIN 门/控制确认照常）
+        .onContinueUserActivity("com.lu6618.cherycar.voice.lock") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.unlock") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.start") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.stop") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.find") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.vent") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.closeWindows") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.openWindows") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.acOn") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.acOff") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.sunroofOpen") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.sunroofTilt") { voiceRoute($0) }
+        .onContinueUserActivity("com.lu6618.cherycar.voice.sunroofClose") { voiceRoute($0) }
         .onAppear {
             // v112：启动动画 = Lu 的壁纸图全屏 + 光带扫过标志带（总时长
             // 1.8s）——扫过约 1.1s + 定格 0.3s，此处 1.4s 触发整页淡出、
@@ -96,6 +112,14 @@ struct RootView: View {
                 NotificationCenter.default.post(name: .cherySplashDone, object: nil)
             }
         }
+    }
+
+    /// 语音快捷指令的 activity 路由（v120）：类型 → 动作目录项 →
+    /// 执行（未登录时 execute 内部静默不发）
+    private func voiceRoute(_ activity: NSUserActivity) {
+        guard let item = VoiceShortcutCatalog.item(forActivityType: activity.activityType)
+        else { return }
+        VoiceShortcutCatalog.execute(item, store: store)
     }
 }
 

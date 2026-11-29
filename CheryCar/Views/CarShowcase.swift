@@ -722,10 +722,34 @@ private struct SceneCarView: UIViewRepresentable {
         /// 上移）。v119 回调（Lu 实机：v118 的 0.65 下移 + ×0.85 缩小
         /// 叠加过高的控制层，展开后整车被顶出画面看不见）：平移收到
         /// 0.35、缩放到 ×0.88，配合 v119 紧凑控制层（总高约 350pt），
-        /// 展开态整车完整落在状态卡与控制层之间的带内。updateUIView
-        /// 逐帧下发，拖动跟手、吸附动画同拍；按值去重，无变化不碰
-        /// 相机（不打扰手势中的相机）
+        /// 展开态整车完整落在状态卡与控制层之间的带内。
+        /// v120 平滑化（Lu 实机：点按切换时车模大小一跳一跳）：liftP
+        /// 是平滑后的当前值、只由场景侧 DisplayLink 逐帧推进
+        /// （liftTick）；setLift 只记目标 liftTarget，与 SwiftUI 侧
+        /// layerProgress 的步进下发彻底解耦
         private var liftP: Float = 0
+        /// setLift 记下的目标值（0 收起 / 1 展开）
+        private var liftTarget: Float = 0
+        /// 相机手势（拖动旋转 / 捏合）进行中：平滑器不直接写相机
+        /// （手势自己按 rest 基准写，lift 是 pos/target 等量平移、
+        /// 相对偏移不变，手势写出的相机自动跟随漂移，不打架）
+        private var cameraGestureActive = false
+        /// 手势松手恢复事务（SCNTransaction 0.55 / 0.35s）的截止
+        /// 时刻：此前平滑器不写相机，免得逐帧落位与事务动画抢相机
+        private var cameraRestoreUntil: TimeInterval = 0
+        private var liftLink: CADisplayLink?
+        private lazy var liftLinkProxy: LiftLinkProxy = {
+            let proxy = LiftLinkProxy()
+            proxy.owner = self
+            return proxy
+        }()
+
+        /// DisplayLink 弱引用转发（CADisplayLink 强持 target，
+        /// Coordinator 直接当 target 会循环引用）
+        private final class LiftLinkProxy: NSObject {
+            weak var owner: Coordinator?
+            @objc func tick(_ link: CADisplayLink) { owner?.liftTick(link) }
+        }
 
         /// 展开进度 p 下的静止相机位：基准位整体下移 0.35p（pos 与
         /// target 同步平移 = 纯取景平移，车仍贴地、不悬空）
@@ -735,21 +759,46 @@ private struct SceneCarView: UIViewRepresentable {
                     SCNVector3(Self.homeRestTarget.x, Self.homeRestTarget.y + dy, Self.homeRestTarget.z))
         }
 
-        /// 控制层展开进度下发（updateUIView 调用）：同步插值三件事——
-        /// 相机取景平移（rest 基准 + 立即落位）、模型 scale（applyModelScale
-        /// 读 liftP）。不在手势进行中被调用（手势不触发 updateUIView），
-        /// 故直接落位不与拖动旋转/捏合抢相机
+        /// 控制层展开进度下发（updateUIView 调用）：v120 起只记
+        /// 目标值并启动逐帧平滑（liftTick），不再立即落位——
+        /// SwiftUI 侧 layerProgress 是步进式下发的，立即落位会让
+        /// 车模大小与位置一跳一跳（Lu 实测）
         func setLift(_ p: Float) {
             let v = min(max(p, 0), 1)
-            guard v != liftP else { return }
+            guard v != liftTarget else { return }
+            liftTarget = v
+            if liftLink == nil {
+                let link = CADisplayLink(target: liftLinkProxy,
+                                         selector: #selector(LiftLinkProxy.tick(_:)))
+                link.preferredFramesPerSecond = 120
+                link.add(to: .main, forMode: .common)
+                liftLink = link
+            }
+        }
+
+        /// 逐帧平滑（主线程 DisplayLink）：指数趋近目标，τ = 0.11s
+        /// → 约 0.4s 收敛，与控制层弹簧（response 0.42）观感同拍，
+        /// 收敛后停表。rest 基准与模型 scale 每帧按平滑值更新；
+        /// 相机本体只在无手势、无松手恢复事务时由这里落位。自转
+        /// 是 pivot 上的 SCNAction，与本平滑器互不相干
+        fileprivate func liftTick(_ link: CADisplayLink) {
+            let dt = Float(min(max(link.targetTimestamp - link.timestamp, 0.001), 0.05))
+            let k = 1 - expf(-dt / 0.11)
+            var v = liftP + (liftTarget - liftP) * k
+            if abs(liftTarget - v) < 0.0015 { v = liftTarget }
             liftP = v
             let rest = liftedRest(v)
             restPos = rest.pos
             restTarget = rest.target
-            if let cam = cameraNode {
+            if !cameraGestureActive, CACurrentMediaTime() > cameraRestoreUntil,
+               let cam = cameraNode {
                 Self.setCamera(cam, position: rest.pos, target: rest.target, up: restUp)
             }
             applyModelScale()
+            if v == liftTarget {
+                link.invalidate()
+                liftLink = nil
+            }
         }
         weak var cameraNode: SCNNode?
         private weak var carPivot: SCNNode?
@@ -847,6 +896,8 @@ private struct SceneCarView: UIViewRepresentable {
         @objc private func handlePinch(_ g: UIPinchGestureRecognizer) {
             guard let cam = cameraNode else { return }
             switch g.state {
+            case .began:
+                cameraGestureActive = true
             case .changed:
                 let dx = restPos.x - restTarget.x, dy = restPos.y - restTarget.y, dz = restPos.z - restTarget.z
                 let restDist = sqrt(dx * dx + dy * dy + dz * dz)
@@ -865,6 +916,8 @@ private struct SceneCarView: UIViewRepresentable {
                                    restTarget.z + (restPos.z - restTarget.z) / f)
                 Self.setCamera(cam, position: p, target: restTarget, up: restUp)
             case .ended, .cancelled, .failed:
+                cameraGestureActive = false
+                cameraRestoreUntil = CACurrentMediaTime() + 0.35
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = 0.35
                 SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeOut)
@@ -1372,10 +1425,13 @@ private struct SceneCarView: UIViewRepresentable {
             guard let pivot = carPivot, let view = g.view else { return }
             switch g.state {
             case .began:
+                cameraGestureActive = true
                 pivot.removeAction(forKey: "spin")
                 cancelIntro(pivot)
                 yaw = pivot.eulerAngles.y
             case .ended, .cancelled, .failed:
+                cameraGestureActive = false
+                cameraRestoreUntil = CACurrentMediaTime() + 0.55
                 lastPanEnd = Date()
                 startAutoRotate(pivot)
                 // 松手恢复固定角度：飞回当前展开进度下的标准 3/4 视角

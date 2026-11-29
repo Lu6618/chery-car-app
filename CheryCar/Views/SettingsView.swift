@@ -1,7 +1,6 @@
 import SwiftUI
 import UIKit
 import UserNotifications
-import AppIntents
 
 /// 设置页（Lu v43 建页 / v44 加车控密码预存 / v45 美化）。
 /// v70：车漆与模型大小收进「车模设置」组，新增内饰/氛围灯/玻璃膜/轮毂/卡钳。
@@ -668,78 +667,97 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 快捷指令（v118：13 个动作清单，与 CarIntents 一一对应；
-    // v120：跳转改官方 ShortcutsLink 直达本 App 页面，清单行改纯展示）
+    // MARK: 快捷指令（v118 清单 / v120 改官方同款逐条添加）
 
-    /// 动作清单：名称 / 图标 / Siri 短语与 CarIntents.swift 的 13 个
-    /// Intent 严格一致（前 10 个有 AppShortcut 短语；天窗 3 个系统
-    /// 短语位已满、无预置短语，副文案给手动添加路径）
-    private static let shortcutItems: [(name: String, icon: String, phrase: String?)] = [
-        ("锁车", "lock.fill", "用奇瑞车控锁车"),
-        ("解锁", "lock.open.fill", "用奇瑞车控解锁"),
-        ("远程启动", "power", "用奇瑞车控启动车辆"),
-        ("熄火", "power", "用奇瑞车控熄火"),
-        ("寻车", "megaphone.fill", "用奇瑞车控寻车"),
-        ("车窗通风", "wind", "用奇瑞车控车窗通风"),
-        ("关闭车窗", "rectangle.inset.filled", "用奇瑞车控关闭车窗"),
-        ("打开车窗", "rectangle.inset.filled", "用奇瑞车控打开车窗"),
-        ("开空调", "snowflake", "用奇瑞车控开空调"),
-        ("关空调", "snowflake", "用奇瑞车控关空调"),
-        ("打开天窗", "sun.max.fill", nil),
-        ("天窗翘起", "sun.max.fill", nil),
-        ("关闭天窗", "sun.max.fill", nil),
-    ]
+    /// 语音快捷指令状态（已添加查询走 INVoiceShortcutCenter，
+    /// VoiceShortcuts.swift）：卡片出现时刷新
+    @StateObject private var voiceStatus = VoiceShortcutStatus()
+    /// 正在添加的动作（非 nil 时弹系统「添加到 Siri」sheet）
+    @State private var voiceAddItem: VoiceShortcutCatalog.Item?
+    /// 正在编辑的已添加语音快捷指令（非 nil 时弹系统编辑 sheet）
+    @State private var voiceEditRef: VoiceShortcutRef?
 
+    /// 快捷指令卡（v120，照官方 App「Siri 快捷指令」页）：13 条
+    /// 动作逐条列，右侧「添加到 Siri」→ 系统添加 sheet 录短语；
+    /// 已添加的行显示「已添加 · 当前短语」，点行开系统编辑 sheet
+    /// （改短语/删除）。动作目录与执行路由在 VoiceShortcuts.swift
+    /// （NSUserActivity 包装 + INVoiceShortcutCenter 状态）
     private var shortcutsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            // 跳转深度如实（v120 改，废 v118 的 create-shortcut 空白
-            // 新建页）：iOS 没有「从 App 内把某一条指令直接加好」的
-            // 系统 sheet；公开 API 的最深落点是官方 ShortcutsLink——
-            // 直达快捷指令 App 里**本 App 的快捷指令页**，带短语的
-            // 10 条在那里逐条点 + 即加进「我的快捷指令」。带短语的
-            // 本来装好 App 就能直接喊 Siri、不用先添加；天窗 3 条无
-            // 预置短语（系统短语位上限 10），只能在快捷指令里新建
-            // 时从 App 动作列表里选。下方列表只是对照清单、不再是按钮
-            Text("带短语的 10 条装好 App 就能直接喊 Siri，不用先添加。想加进「我的快捷指令」（放主屏幕、编自动化）时，点下方按钮去快捷指令 App 里奇瑞车控的页面，逐条点 + 添加；天窗 3 条没有预置短语，要在快捷指令里新建时从动作列表选「奇瑞车控」添加。")
+            Text("添加指令词，对 Siri 说出即可控制车辆。点「添加到 Siri」为每条动作录制指令词；已添加的点该行可修改短语或删除。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
-            // 官方 ShortcutsLink（AppIntents）：系统按钮，直达快捷
-            // 指令 App 中本 App 的 App Shortcuts 页
-            ShortcutsLink()
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
-                .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-                .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
             ScrollView {
                 VStack(spacing: 10) {
-                    ForEach(Self.shortcutItems, id: \.name) { item in
-                        HStack(spacing: 12) {
-                            ZStack {
-                                Circle()
-                                    .fill(Color.softWhite.opacity(0.10))
-                                    .frame(width: 36, height: 36)
-                                Image(systemName: item.icon)
-                                    .font(.system(size: 15, weight: .light))
-                                    .foregroundStyle(Color.titanium)
-                            }
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name)
-                                    .font(.system(size: 15))
-                                    .foregroundStyle(Color.softWhite)
-                                Text(item.phrase ?? "无预置短语，在快捷指令中选「奇瑞车控 → \(item.name)」添加")
-                                    .font(.system(size: 12))
-                                    .foregroundStyle(Color.dimText)
-                                    .lineLimit(1)
-                            }
-                            Spacer()
-                        }
-                        .padding(12)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-                        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+                    ForEach(VoiceShortcutCatalog.items) { item in
+                        voiceShortcutRow(item)
                     }
                 }
             }
+        }
+        .onAppear {
+            VoiceShortcutCatalog.donateAll()
+            voiceStatus.reload()
+        }
+        .sheet(item: $voiceAddItem, onDismiss: { voiceStatus.reload() }) { item in
+            AddVoiceShortcutSheet(item: item) { voiceAddItem = nil }
+        }
+        .sheet(item: $voiceEditRef, onDismiss: { voiceStatus.reload() }) { ref in
+            EditVoiceShortcutSheet(voiceShortcut: ref.voiceShortcut) { voiceEditRef = nil }
+        }
+    }
+
+    /// 一条动作行：未添加 = 建议短语 + 「添加到 Siri」按钮；
+    /// 已添加 = 「已添加 · 『当前短语』」+ 整行可点开编辑 sheet
+    private func voiceShortcutRow(_ item: VoiceShortcutCatalog.Item) -> some View {
+        let added = voiceStatus.added[item.activityType]
+        return HStack(spacing: 12) {
+            ZStack {
+                Circle()
+                    .fill(Color.softWhite.opacity(0.10))
+                    .frame(width: 36, height: 36)
+                Image(systemName: item.icon)
+                    .font(.system(size: 15, weight: .light))
+                    .foregroundStyle(Color.titanium)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name)
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                if let added {
+                    Text("已添加 · 「\(added.invocationPhrase)」")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.mint)
+                        .lineLimit(1)
+                } else {
+                    Text(item.defaultPhrase)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .lineLimit(1)
+                }
+            }
+            Spacer()
+            if added == nil {
+                Button("添加到 Siri") { voiceAddItem = item }
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.softWhite)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                    .buttonStyle(PressableButtonStyle())
+            } else {
+                Text("已添加")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.mint)
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 20))
+        .onTapGesture {
+            if let added { voiceEditRef = VoiceShortcutRef(voiceShortcut: added) }
         }
     }
 }
