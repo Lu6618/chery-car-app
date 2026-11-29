@@ -30,11 +30,16 @@ struct HomeView: View {
     @State private var layerDragBase: CGFloat? = nil
     private var layerOpen: Bool { layerProgress > 0.5 }
 
-    /// 空调面板（控制层内常设槽位，v115 定版沿用）：点「空调」瓷砖，
-    /// 相机完全不动，ACControlCard 出现在九宫格上方的槽位里原地淡入；
-    /// 关闭两法（v115 删卡上 ✕）：再点一次瓷砖、点场景空白（场景单击
-    /// 经 CarShowcase 的 onBlankTap 回到这里）。ACView 独立页保留不动
+    /// 空调面板（v119 新呼出，替换 v115–v118 的常设槽位模式）：点
+    /// 「空调」瓷砖 → 三按钮与九宫格整组隐藏，ACControlCard 以瓷砖
+    /// frame 为锚（matchedGeometry acGrow）从瓷砖里长出来占满控制
+    /// 区；收起反向缩回瓷砖、按钮组淡入恢复。关法只剩单击面板以外
+    /// 的区域（场景空白经 CarShowcase 的 onBlankTap、层内空白经
+    /// controlLayer 的兜底点按）。ACView 独立页保留不动
     @State private var acPanel = false
+    /// 空调面板生长动画的 matchedGeometry 命名空间（本视图持有，
+    /// 下传 ControlPanelView 给「空调」瓷砖做源锚点）
+    @Namespace private var acNS
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
     // 手动值不持久化：冷启动恒 false；进模式时按当前真实状态初始化，模型不跳变
@@ -113,7 +118,7 @@ struct HomeView: View {
                         demoLights: (demoMode && !demoFollowReal) ? demoLightsOn : nil,
                         onEnterDemo: enterDemo,
                         acPanelOpen: acPanel,
-                        onBlankTap: { acPanel = false })
+                        onBlankTap: { closeACPanel() })
                 .ignoresSafeArea()
                 .entrance(1)
             VStack(spacing: 0) {
@@ -411,19 +416,26 @@ struct HomeView: View {
     private var layerDragGesture: some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { v in
-                // 一次手势只记一次起始进度；300pt 位移 = 全程（跟手换算）
+                // 一次手势只记一次起始进度；200pt 位移 = 全程（v119
+                // 放宽：v118 的 300pt 分母要拖很远才满格，实机显苛刻）
                 if layerDragBase == nil { layerDragBase = layerProgress }
                 let base = layerDragBase ?? layerProgress
-                layerProgress = min(max(base - v.translation.height / 300, 0), 1)
+                layerProgress = min(max(base - v.translation.height / 200, 0), 1)
             }
             .onEnded { v in
                 let wasTap = abs(v.translation.height) < 6 && abs(v.translation.width) < 6
                 layerDragBase = nil
                 if wasTap {
                     toggleLayer()
-                } else if v.predictedEndTranslation.height < -120 {
+                } else if v.predictedEndTranslation.height < -50 {
+                    // v119 吸附放宽：预测落点阈值 120 → 50pt，短拖即展开
                     snapLayer(to: 1)
-                } else if v.predictedEndTranslation.height > 120 {
+                } else if v.predictedEndTranslation.height > 50 {
+                    snapLayer(to: 0)
+                } else if v.velocity.height < -400 {
+                    // 速度优先：快速上甩（位移虽短）也展开
+                    snapLayer(to: 1)
+                } else if v.velocity.height > 400 {
                     snapLayer(to: 0)
                 } else {
                     snapLayer(to: layerProgress >= 0.5 ? 1 : 0)
@@ -443,34 +455,76 @@ struct HomeView: View {
         if target == 0 { acPanel = false }
     }
 
-    /// 控制层（v118）：与三按钮浮岛坞同一个容器——展开时容器纵向拉长，
-    /// 三按钮在顶部原位，九宫格从下方升进容器下半部（空调面板槽位在
-    /// 九宫格上方，关时空着、九宫格不位移）。容器背景只此一份，视觉上
-    /// 是「坞被拉长」，不是两块拼接
+    /// 控制层（v118 合并 / v119 紧凑化）：与三按钮浮岛坞同一个容器——
+    /// 展开时容器纵向拉长，三按钮在顶部原位、九宫格紧随其下（v119
+    /// 删掉 v118 的 208pt 空调预留槽，Lu 明说不用预留；九宫格瓷砖
+    /// 同步收小到定高 58，展开总高从约 600 压到约 350）。
+    /// 「两层」感整治（v119，Lu 实机反馈）：审计后本层表面只剩一份——
+    /// 容器的一张背景 fill + 一圈描边 + 一次投影；瓷砖去掉各自的投影
+    /// （见 TopViewPage），不再有第二张浮面；删槽后坞与格之间也没有
+    /// 空带把容器读成两张卡。演示面板是另一模式、不与本层同屏。
+    /// 空调面板（v119 生长式呼出）：acPanel 时按钮组整组淡出卸载，
+    /// 面板以「空调」瓷砖 frame 为锚（matchedGeometry acGrow）从瓷砖
+    /// 里长出来占满控制区；收起反向缩回、按钮组淡入恢复
     private var controlLayer: some View {
-        VStack(spacing: 0) {
-            heroControls
-            // 空调面板常设槽位：高度只随展开进度（关时空着）
-            ZStack {
-                if acPanel {
-                    ACControlCard()
-                        .transition(.opacity)
+        ZStack(alignment: .top) {
+            if !acPanel {
+                VStack(spacing: 0) {
+                    heroControls
+                    gridZone
                 }
+                .transition(.opacity)
+            } else {
+                ACControlCard()
+                    .frame(maxWidth: .infinity)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 16)
+                    .contentShape(Rectangle())
+                    // 面板自身的点按在此吸收、不穿透到下面的收起兜底；
+                    // 卡内按钮（电源/步进）的手势优先级更高、不受影响
+                    .onTapGesture { }
+                    .matchedGeometryEffect(id: "acGrow", in: acNS, properties: .frame)
             }
-            .frame(height: 208 * layerProgress)
-            .clipped()
-            .allowsHitTesting(acPanel && layerProgress > 0.9)
-            // 九宫格（自原控制页整体迁入：9 瓷砖 + 长按换位持久化都在
-            // ControlPanelView 内部，未动）
-            ControlPanelView(go: go, onACPanel: { acPanel.toggle() })
-                .frame(height: 248 * layerProgress)
-                .opacity(layerProgress)
-                .clipped()
-                .allowsHitTesting(layerProgress > 0.9)
+        }
+        .contentShape(RoundedRectangle(cornerRadius: 32))
+        .onTapGesture {
+            // 层内空白（面板以外的区域）单击收起面板；面板关时无操作。
+            // 按钮点按优先于容器点按，且面板开时按钮组已卸载、无冲突
+            if acPanel { closeACPanel() }
         }
         .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
         .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
+        // 九宫格区高度随命令反馈行伸缩，与 ControlPanelView 内部同拍
+        .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
+    }
+
+    /// 九宫格区（自原控制页整体迁入：9 瓷砖 + 长按换位持久化都在
+    /// ControlPanelView 内部）：高度随展开进度开合，收起时裁掉
+    private var gridZone: some View {
+        ControlPanelView(go: go, onACPanel: { openACPanel() }, acNamespace: acNS)
+            .frame(height: gridZoneHeight * layerProgress)
+            .opacity(layerProgress)
+            .clipped()
+            .allowsHitTesting(layerProgress > 0.9)
+    }
+
+    /// 九宫格区总高（v119 紧凑）：顶距 10 + 三行定高 58×3 + 行距
+    /// 12×2 = 208；命令反馈行出现时 +26（反馈行约 18 + 行距）
+    private var gridZoneHeight: CGFloat {
+        if case .idle = store.doorPhase { return 208 }
+        return 234
+    }
+
+    /// 呼出空调面板：从「空调」瓷砖生长（弹簧与缩回同参数）
+    private func openACPanel() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        withAnimation(.spring(response: 0.48, dampingFraction: 0.86)) { acPanel = true }
+    }
+
+    /// 收起空调面板：反向缩回瓷砖，按钮组随事务淡入恢复
+    private func closeACPanel() {
+        withAnimation(.spring(response: 0.48, dampingFraction: 0.86)) { acPanel = false }
     }
 
     // MARK: 快捷入口行（Lu v58 追加：主控制坞上方两枚——车辆位置 / 行程记录）

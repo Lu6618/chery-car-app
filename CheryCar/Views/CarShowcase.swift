@@ -718,15 +718,19 @@ private struct SceneCarView: UIViewRepresentable {
         private var restTarget = SCNVector3(0, -0.8, 0)
         private var restUp = SCNVector3(0, 1, 0)
         /// 控制层展开进度（v118，0 收起 / 1 展开）：模型 scale 乘
-        /// (1 − 0.15p) 缩小、相机取景下移 0.65p 世界单位（车在画面里
-        /// 上移约 8% 屏高）。updateUIView 逐帧下发，拖动跟手、吸附
-        /// 动画同拍；按值去重，无变化不碰相机（不打扰手势中的相机）
+        /// (1 − 0.12p) 缩小、相机取景下移 0.35p 世界单位（车在画面里
+        /// 上移）。v119 回调（Lu 实机：v118 的 0.65 下移 + ×0.85 缩小
+        /// 叠加过高的控制层，展开后整车被顶出画面看不见）：平移收到
+        /// 0.35、缩放到 ×0.88，配合 v119 紧凑控制层（总高约 350pt），
+        /// 展开态整车完整落在状态卡与控制层之间的带内。updateUIView
+        /// 逐帧下发，拖动跟手、吸附动画同拍；按值去重，无变化不碰
+        /// 相机（不打扰手势中的相机）
         private var liftP: Float = 0
 
-        /// 展开进度 p 下的静止相机位：基准位整体下移 0.65p（pos 与
+        /// 展开进度 p 下的静止相机位：基准位整体下移 0.35p（pos 与
         /// target 同步平移 = 纯取景平移，车仍贴地、不悬空）
         private func liftedRest(_ p: Float) -> (pos: SCNVector3, target: SCNVector3) {
-            let dy = -0.65 * p
+            let dy = -0.35 * p
             return (SCNVector3(Self.homeRestPos.x, Self.homeRestPos.y + dy, Self.homeRestPos.z),
                     SCNVector3(Self.homeRestTarget.x, Self.homeRestTarget.y + dy, Self.homeRestTarget.z))
         }
@@ -751,17 +755,17 @@ private struct SceneCarView: UIViewRepresentable {
         private weak var carPivot: SCNNode?
         weak var scnView: SCNView?
 
-        // MARK: 空调面板（v114 面板落位 / v118 迁入首页控制层）
+        // MARK: 空调面板（v114 面板落位 / v118 迁入首页控制层 / v119 生长式）
         //
         // v111–v113 的控制页钻入（flyInteriorCamera 单段弧线 + 内饰
         // 玻璃/打光切换 + 本场景 InteriorCoordinator 气流/环视）经 Lu
-        // 22:00 改定全部拆除：点「空调」改为面板直接出现在车模与
-        // 九宫格之间的空带里（HomeView 布局），相机完全不动。空调页
-        // （ACView / InteriorSceneView）的内饰视角是另一套，不受影响。
-        // v118 控制层合并后，面板随九宫格一起住进首页控制层（槽位在
-        // 九宫格上方），落法不变。本场景只保留单击落法对账：面板打开
-        // 时场景单击 = 点空白收面板（面板与九宫格是 SwiftUI 浮层、
-        // 点不到场景）。
+        // 22:00 改定全部拆除。空调页（ACView / InteriorSceneView）的
+        // 内饰视角是另一套，不受影响。
+        // v119（Lu 定）：面板改从「空调」瓷砖里生长出来占满控制层、
+        // 按钮组全隐，收起缩回瓷砖（HomeView 的 matchedGeometry）；
+        // v114–v118 的「九宫格上方常设槽位」正式作废。本场景只保留
+        // 单击落法对账：面板打开时场景单击 = 点空白收面板（面板是
+        // SwiftUI 浮层、点不到场景层）。
 
         /// 空调面板是否打开（updateUIView 注入，handleTap 据此分流）
         var acPanelOpen = false
@@ -874,6 +878,27 @@ private struct SceneCarView: UIViewRepresentable {
         func gestureRecognizer(_ g: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
+        /// 旋转触区收窄到车模本身（v119，Lu 实机反馈）：此前整个场景
+        /// 平面都能拖动旋转，拖黑条/划空白经常误触成转车模。改为——
+        /// 平移（旋转）识别器开始前先对落点做 SceneKit hitTest，只有
+        /// 命中 carPivot 子树（车身本体）才允许开始；落在背景 / 地板 /
+        /// 空白处直接不开始（什么都不发生；空调面板开着时空白处仍由
+        /// 单击 handleTap 收面板，不受影响）。黑条是 SwiftUI 浮层、
+        /// 手势天然不到场景层。捏合与双指双击演示入口不受此限。
+        func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
+            guard g is UIPanGestureRecognizer,
+                  let view = scnView, let pivot = carPivot else { return true }
+            let hits = view.hitTest(g.location(in: view), options: nil)
+            return hits.contains { hit in
+                var node: SCNNode? = hit.node
+                while let cur = node {
+                    if cur === pivot { return true }
+                    node = cur.parent
+                }
+                return false
+            }
+        }
+
         func setCarPivot(_ pivot: SCNNode) {
             carPivot = pivot
             homePosition = pivot.position
@@ -883,8 +908,9 @@ private struct SceneCarView: UIViewRepresentable {
 
         /// 模型大小：normalize 归一化系数（baseScale）× 有效系数。用户系数
         /// （userScale，设置页 app.modelScale，0.85–1.25）作用于首页；
-        /// v118 起再乘控制层展开系数 (1 − 0.15 × liftP)：展开时模型缩到
-        /// 约 ×0.85（Lu 定）。v118 前的俯视恒 0.7 已随俯视取消作废。
+        /// v118 起再乘控制层展开系数 (1 − 0.12 × liftP)：展开时模型缩到
+        /// 约 ×0.88（v119 回调，v118 的 ×0.85 过头）。v118 前的俯视恒
+        /// 0.7 已随俯视取消作废。
         /// 有效 scale 统一在 applyModelScale() 里计算，setCarPivot /
         /// setModelScale / setLift 三处都走它。只改 pivot.scale，与驶入
         /// 动画动的 position/eulerAngles、自转的旋转都互不冲突。
@@ -905,7 +931,7 @@ private struct SceneCarView: UIViewRepresentable {
             // rig 全挂同一 pivot 继承此缩放，自洽。ACView 的
             // InteriorSceneView 是独立场景、不经此函数，内饰实测机位
             // 不受影响。
-            let v = baseScale * userScale * (1 - 0.15 * liftP)
+            let v = baseScale * userScale * (1 - 0.12 * liftP)
             pivot.scale = SCNVector3(v, v * 0.93, v * 1.04)
         }
 

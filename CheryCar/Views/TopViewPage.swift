@@ -30,12 +30,24 @@ import SwiftUI
 /// 间距统一 12pt、三行等高填满可用高度，不再贴底抱团。v115 定格
 /// （Lu 22:35）：九宫格永久保持面板打开时的让位态、留白恒 40%，
 /// 面板槽位常设，开关面板不再有布局动画（详见 HomeView）。
+/// v119（Lu 实机修正单）：槽位模式正式作废——点「空调」= 按钮组全隐、
+/// 面板以本页「空调」瓷砖为锚（matchedGeometry acGrow，命名空间由
+/// HomeView 下传 acNamespace）从瓷砖里长出来占满控制层，收起缩回；
+/// 关法只剩单击面板以外的区域。九宫格改定高紧凑：三行各 58pt、
+/// 瓷砖内容收紧；瓷砖去掉各自投影（控制层只留容器一份表面，治
+/// 「两层」感）。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
     /// 页间导航（MainShellView 的 navigate 经 HomeView 下传）
     let go: (ShellPage) -> Void
-    /// 空调瓷砖的空带面板开关回调（v114，HomeView 注入）：非 nil 时优先于跳页
+    /// 空调瓷砖的面板呼出回调（v114 起 HomeView 注入，v119 改生长式）：
+    /// 非 nil 时优先于跳页；面板打开期间瓷砖随按钮组整组隐藏，本回调
+    /// 只负责「开」，收起走点按面板以外区域
     var onACPanel: (() -> Void)? = nil
+    /// 空调面板生长动画的 matchedGeometry 命名空间（v119，HomeView
+    /// 持有并下传）：「空调」瓷砖以它做源锚点，面板在 HomeView 侧以
+    /// 同 id 做目标
+    var acNamespace: Namespace.ID? = nil
     // 订阅背景色（v53）：主题色变化时本面板直接重绘，前景 token 跟着翻转（同 HomeView 的修复）
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
@@ -90,10 +102,10 @@ struct ControlPanelView: View {
             feedback
             controlGrid
                 .padding(.top, 10)
-                .frame(maxHeight: .infinity)
         }
         // v114：命令反馈出现/消失时网格高度随之伸缩，与反馈行同拍动画
-        // 不跳变（面板开合引起的高度变化由 HomeView 的 acPanel 动画驱动）
+        // 不跳变（v119：总高由 HomeView 的 gridZoneHeight 按 doorPhase
+        // 同口径让位，反馈行高约 24 已计入）
         .animation(.easeInOut(duration: 0.25), value: store.doorPhase)
     }
 
@@ -118,10 +130,10 @@ struct ControlPanelView: View {
 
     // MARK: 全部控制项（3×3，长按拖动换位）
 
-    /// 九宫格（v114 均匀分布）：手动 3×3 行列栈——三行等高填满可用
-    /// 高度，行间距与列间距统一 12pt，瓷砖纵向随行高伸缩（内容居中
-    /// 不变）。长按拖动换位（v89）的承载从 LazyVGrid 换到行列栈，
-    /// 拖放与点按逻辑零改动
+    /// 九宫格（v114 手动 3×3 行列栈 / v119 定高紧凑）：行列间距统一
+    /// 12pt、三行各定高 58pt（v119，Lu 定：瓷砖缩小、整体更矮，把
+    /// 空间让给车模；不再随可用高度拉伸）。长按拖动换位（v89）的
+    /// 承载与拖放/点按逻辑零改动
     private var controlGrid: some View {
         VStack(spacing: 12) {
             ForEach(Array(tileRows.enumerated()), id: \.offset) { _, row in
@@ -131,7 +143,10 @@ struct ControlPanelView: View {
                              indicator: tileIndicator(spec.id)) {
                             tileAction(spec.id)
                         }
-                            .frame(maxHeight: .infinity)
+                            .frame(height: 58)
+                            // v119：仅「空调」瓷砖挂生长动画的源锚点
+                            // （命名空间缺省时为空操作）
+                            .modifier(ACTileAnchor(tileID: spec.id, namespace: acNamespace))
                             // v89：长按拖起、拖到目标瓷砖上松手即交换位置（顺序持久化）；
                             // 短按仍是原来的瓷砖点按，动作逻辑零改动
                             .draggable(spec.id)
@@ -142,7 +157,6 @@ struct ControlPanelView: View {
                             } isTargeted: { _ in }
                     }
                 }
-                .frame(maxHeight: .infinity)
             }
         }
     }
@@ -187,7 +201,7 @@ struct ControlPanelView: View {
             // 开车窗：未全开→全开（"3"）；全开→关闭（"0"）
             store.requestWindow(store.windowsFullyOpen ? .close : .open)
         case "ac":
-            // v114：空带面板开合（HomeView 接管）；无回调才跳页兜底
+            // v119：呼出空调面板（HomeView 接管生长动画）；无回调才跳页兜底
             if let onACPanel { onACPanel() } else { go(.ac) }
         case "seatHeat":
             store.requestSeatHeatPair(on: !store.anySeatHeatingOn)
@@ -220,30 +234,32 @@ struct ControlPanelView: View {
     /// 填充，与首页按钮（渐变填充圆/坞）不是一个语言。改按首页口径：
     /// softWhite 同色系深浅渐变填充（topLeading → bottomTrailing，与首页
     /// 大圆钮 0.20→0.05 / 侧圆钮 0.14→0.04 同族）、圆角 18、hairline
-    /// 极淡描边、柔和投影；图标 .light + 标签 12pt .medium 与首页侧钮
-    /// 逐项看齐。双态（indicator = 当前状态命中，如已解锁/已锁）只靠
-    /// 填充加深区分（0.24→0.09 vs 常规 0.10→0.03），不引入新颜色；
-    /// 原状态小横条保留。只改样式：网格布局、动作与状态逻辑一律不动。
-    /// v89：整体收小一档——竖向内边距 12→9、图标 24→22（框高 28→25）、
-    /// 内距 6→5。v114：瓷砖加纵向拉伸（maxHeight），随九宫格行高填满
-    /// 可用高度、内容居中不变；其余样式口径一字未动。
+    /// 极淡描边；图标 .light + 标签与首页侧钮同族。双态（indicator =
+    /// 当前状态命中，如已解锁/已锁）只靠填充加深区分（0.24→0.09 vs
+    /// 常规 0.10→0.03），不引入新颜色；原状态小横条保留。只改样式：
+    /// 网格布局、动作与状态逻辑一律不动。
+    /// v89：整体收小一档。v114：曾加纵向拉伸随行高填满。
+    /// v119（Lu 定）：定高 58 紧凑版——图标 22→19（框高 25→21）、
+    /// 标签 12→11、行距 5→3、竖向内边距 9→6；**去掉瓷砖各自的投影**
+    /// （v86 起的 shadow 0.14/r10/y4）：控制层只留容器一份投影，
+    /// 瓷砖不再读作浮在层上的第二张面（治「两层」感）。
     private func tile(icon: String, label: String, indicator: Bool = false,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 5) {
+            VStack(spacing: 3) {
                 Image(systemName: icon)
-                    .font(.system(size: 22, weight: .light))
+                    .font(.system(size: 19, weight: .light))
                     .foregroundStyle(Color.softWhite)
-                    .frame(height: 25)
+                    .frame(height: 21)
                 Text(label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(Color.titanium)
                 RoundedRectangle(cornerRadius: 1)
                     .fill(indicator ? Color.softWhite : Color.clear)
                     .frame(width: 18, height: 2)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.vertical, 9)
+            .padding(.vertical, 6)
             .background(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .fill(LinearGradient(
@@ -256,9 +272,25 @@ struct ControlPanelView: View {
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(Color.hairline, lineWidth: 1)
             )
-            .shadow(color: .black.opacity(0.14), radius: 10, y: 4)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())
+    }
+}
+
+/// 空调瓷砖的生长动画源锚点（v119）：仅 id == "ac" 且命名空间存在时
+/// 挂 matchedGeometryEffect(isSource: true)，其余瓷砖/缺省情形原样
+/// 返回（面板目标在 HomeView 侧以同 id "acGrow" 承接）
+private struct ACTileAnchor: ViewModifier {
+    let tileID: String
+    let namespace: Namespace.ID?
+
+    func body(content: Content) -> some View {
+        if tileID == "ac", let namespace {
+            content.matchedGeometryEffect(id: "acGrow", in: namespace,
+                                           properties: .frame, isSource: true)
+        } else {
+            content
+        }
     }
 }
