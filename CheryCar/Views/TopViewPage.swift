@@ -16,8 +16,12 @@ import SwiftUI
 /// trunkLock 命令、data 只有 {userId, vin}、官方不轮询 find；高亮按状态
 /// trunkDoor==1，实测枚举 0=关闭 / 1=已解锁）。至此 9 块瓷砖全部接通真命令。
 /// v89：瓷砖可长按拖动换位（顺序持久化 app.controlTileOrder），瓷砖整体收小一档。
+/// v109：「空调」瓷砖改跳转空调页（ShellPage.ac）——Lu 指出瓷砖纯开关调不了
+/// 温度；高亮仍按 airState 显示。小组件 / 控制中心 / 快捷指令的空调开关不动。
 struct ControlPanelView: View {
     @EnvironmentObject private var store: AppStore
+    /// 页间导航（MainShellView 的 navigate 经 HomeView 下传）：空调瓷砖跳页用
+    let go: (ShellPage) -> Void
     // 订阅背景色（v53）：主题色变化时本面板直接重绘，前景 token 跟着翻转（同 HomeView 的修复）
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
@@ -147,7 +151,8 @@ struct ControlPanelView: View {
             // 开车窗：未全开→全开（"3"）；全开→关闭（"0"）
             store.requestWindow(store.windowsFullyOpen ? .close : .open)
         case "ac":
-            store.requestAirPower()
+            // v109：改跳转空调页（调温在页内），不再直接开关
+            go(.ac)
         case "seatHeat":
             store.requestSeatHeatPair(on: !store.anySeatHeatingOn)
         case "seatVent":

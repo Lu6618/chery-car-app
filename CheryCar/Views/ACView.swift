@@ -1,79 +1,41 @@
 import SwiftUI
 
-/// 空调页：内饰图页头 + 空调/座椅真控制。
-/// v94 接通（2026-11-29 08:39 抓包实证，统一端点 vehicleCommand/airState）：
-/// 空调开关、温度调节（0.5 步进、16–30°）、主驾/副驾座椅加热、主驾座椅通风。
-/// 副驾通风（pSeatVentilateState）本次未抓到命令，按与主驾通风同字段名同格式
-/// 同构接入（待实测，非抓包实证）。主驾通风已由 Lu 在车上实测有效：
-/// 加热开着时开通风，加热自动关、通风打开（同座加热/通风互斥）。
+/// 空调页 v109 整体重做（Lu 定，参照官方空调页构图、用本 App 设计语言）：
+/// 上半部车内视角（同模型进座舱，见 InteriorSceneView），下半部一张大玻璃卡
+/// ——「智能空调」标题 + 电源钮、中央大号温度数字（官方式滚轮观感：左右
+/// ‹ › 步进、两侧半透明邻值）、底部功能行。座椅按 Lu 指示不进本页
+/// （加热 / 通风留在控制页瓷砖）。
+/// 命令面与 v94 一字未改（2026-11-29 08:39 抓包实证，统一端点
+/// vehicleCommand/airState）：开关走 store.requestAirPower、调温走
+/// store.requestAirTemperature（0.5 步进、16–30°、关时步进禁用），
+/// 全部经现有 Store.requestAir 队列与 API.airCommand，本次只动展示层。
+/// 前除霜 / 空气净化是诚实占位（Lu 2026-11-29 补的规格）：官方有此二钮，
+/// 我们的参数未抓包——样式与真钮同套、带「待开放」角标，点击只弹
+/// 「参数待抓包，暂不可用」，不发任何命令、不改任何状态，等抓包后接真协议。
+/// 空调开时车内视角带出风口气流（展示层，只读 condition 的 airState）。
 struct ACView: View {
     @EnvironmentObject private var store: AppStore
+    // 外观订阅（与 CarShowcase 同一组键）：车内视角的车漆 / 内饰 / 氛围灯跟随用户设置
+    @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
+    @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
+    @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
+    @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
+    @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
+    @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
+    @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
+    /// 占位按钮的本地提示（不走 doorPhase——那是真命令的反馈通道；占位不发
+    /// 命令，只在本页反馈区显示一行 note、2.5 秒自动消，与天窗拦截提示同口径）
+    @State private var placeholderHint: String?
+    @State private var hintTask: Task<Void, Never>?
+    /// 电源钮风扇旋转角（开时匀速转，关时无动画归零）
+    @State private var fanAngle: Double = 0
 
-    var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                headerImage
-                    .entrance(0)
-                VStack(spacing: 0) {
-                    StatusRow(label: "空调状态", value: airStateText,
-                              valueColor: airRunning ? .mint : .titanium)
-                    Divider().overlay(Color.hairline)
-                    StatusRow(label: "发动机", value: engineText)
-                    Divider().overlay(Color.hairline)
-                    StatusRow(label: "数据时间", value: store.condStr("time"))
-                }
-                .padding(.horizontal, Space.pagePad)
-                .entrance(1)
-
-                airButton
-                    .padding(.horizontal, Space.pagePad)
-                    .padding(.top, 22)
-                    .entrance(2)
-
-                tempControl
-                    .padding(.horizontal, Space.pagePad)
-                    .padding(.top, 14)
-                    .entrance(3)
-
-                seatGrid
-                    .padding(.horizontal, Space.pagePad)
-                    .padding(.top, 14)
-                    .entrance(4)
-
-                feedback
-                    .padding(.top, 14)
-
-                Text("座椅通风与同座加热互斥：开通风会关掉同座的加热。")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 44)
-                    .padding(.top, 18)
-            }
-            .padding(.bottom, 34)
-        }
-        .refreshable {
-            await store.refresh()
-        }
-    }
-
-    // MARK: 页头图（显式宽度容器：宽度由父级决定，图片内部填充裁切，不反撑布局）
-
-    private var headerImage: some View {
-        Color.clear
-            .frame(height: 208)
-            .overlay {
-                Image("InteriorAC")
-                    .resizable()
-                    .scaledToFill()
-            }
-            .overlay {
-                LinearGradient(
-                    colors: [Color.bg0.opacity(0.35), Color.clear, Color.bg0],
-                    startPoint: .top, endPoint: .bottom
-                )
-            }
-            .clipped()
+    private var appearance: ModelAppearance {
+        ModelAppearance(
+            interior: InteriorTint(rawValue: interiorTint) ?? .original,
+            ambient: AmbientColor(rawValue: ambientColor) ?? .off,
+            rim: RimColor(rawValue: rimColor) ?? .silver,
+            caliper: CaliperColor(rawValue: caliperColor) ?? .original)
     }
 
     private var airRunning: Bool {
@@ -81,74 +43,148 @@ struct ACView: View {
         store.condStr("airState") == "0"
     }
 
-    private var airStateText: String {
-        switch store.condStr("airState") {
-        case "0": return "已开启"
-        case "1": return "已关闭"
-        default: return "—"
-        }
-    }
-
-    private var engineText: String {
-        switch store.condStr("engineState") {
-        case "0": return "熄火"
-        case "-": return "—"
-        default: return "运行中"
-        }
-    }
-
-    // MARK: 空调开关（开 = 带当前目标温度发一单；关 = 温度位传 "0"）
-
-    private var airButton: some View {
-        Button {
-            store.requestAirPower()
-        } label: {
-            HStack(spacing: 8) {
-                Image(systemName: "fan.fill")
-                    .font(.system(size: 16, weight: .semibold))
-                Text(airRunning ? "关闭空调" : "开启空调")
-                    .font(.system(size: 17, weight: .semibold))
-            }
-            .foregroundStyle(Color.bg0)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 15)
-            .background(Color.softWhite, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        }
-        .buttonStyle(PressableButtonStyle())
-    }
-
-    // MARK: 温度调节（空调开时可调：步进 0.5，范围 16.0–30.0，改完即发一单）
-
-    private var tempControl: some View {
-        HStack(spacing: 0) {
-            tempStepButton(systemName: "minus", delta: -0.5)
-            VStack(spacing: 2) {
-                Text(String(format: "%.1f°", store.airTemperatureValue))
-                    .font(.system(size: 30, weight: .semibold))
-                    .foregroundStyle(Color.softWhite)
-                Text(airRunning ? "目标温度" : "空调未开启")
-                    .font(.system(size: 12))
+    var body: some View {
+        GeometryReader { geo in
+            VStack(spacing: 0) {
+                interiorHeader(height: geo.size.height * 0.45)
+                card
+                    .padding(.horizontal, Space.pagePad)
+                    .padding(.top, 16)
+                feedback
+                    .padding(.top, 12)
+                Spacer(minLength: 0)
+                Text("数据时间 \(store.condStr("time"))")
+                    .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
+                    .padding(.bottom, 10)
             }
-            .frame(maxWidth: .infinity)
-            tempStepButton(systemName: "plus", delta: 0.5)
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 14)
+        .onChange(of: airRunning) { _, on in
+            if on {
+                withAnimation(.linear(duration: 2.2).repeatForever(autoreverses: false)) {
+                    fanAngle = 360
+                }
+            } else {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { fanAngle = 0 }
+            }
+        }
+    }
+
+    // MARK: 车内视角页头（底部一条渐变与页面背景衔接）
+
+    private func interiorHeader(height: CGFloat) -> some View {
+        InteriorSceneView(
+            bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
+            paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
+            appearance: appearance,
+            airflowOn: airRunning)
+            .frame(height: height)
+            .overlay(alignment: .bottom) {
+                LinearGradient(
+                    colors: [Color.clear, BgPalette.color(choice: bgChoice, customHex: bgCustomHex)],
+                    startPoint: .top, endPoint: .bottom)
+                    .frame(height: 42)
+                    .allowsHitTesting(false)
+            }
+            .clipped()
+            .entrance(0)
+    }
+
+    // MARK: 空调卡
+
+    private var card: some View {
+        VStack(spacing: 0) {
+            HStack(alignment: .center) {
+                Text("智能空调")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                Spacer()
+                powerButton
+            }
+            tempWheel
+                .padding(.top, 24)
+            Divider()
+                .overlay(Color.hairline)
+                .padding(.top, 24)
+            HStack(spacing: 30) {
+                placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
+                placeholderButton(icon: "leaf", label: "空气净化")
+                Spacer()
+            }
+            .padding(.top, 18)
+        }
+        .padding(20)
         .background(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .fill(LinearGradient(
                     colors: [Color.softWhite.opacity(0.10), Color.softWhite.opacity(0.03)],
                     startPoint: .topLeading, endPoint: .bottomTrailing))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
+            RoundedRectangle(cornerRadius: 24, style: .continuous)
                 .strokeBorder(Color.hairline, lineWidth: 1)
         )
+        .shadow(color: .black.opacity(0.14), radius: 12, y: 5)
+        .entrance(1)
+    }
+
+    /// 电源钮：开 = softWhite 实心圆 + 风扇匀速旋转；关 = 淡填充描边圆
+    private var powerButton: some View {
+        Button {
+            store.requestAirPower()
+        } label: {
+            Image(systemName: "fan.fill")
+                .font(.system(size: 19, weight: .semibold))
+                .foregroundStyle(airRunning ? Color.bg0 : Color.softWhite)
+                .rotationEffect(.degrees(fanAngle))
+                .frame(width: 46, height: 46)
+                .background(
+                    airRunning ? AnyShapeStyle(Color.softWhite)
+                               : AnyShapeStyle(Color.softWhite.opacity(0.07)),
+                    in: Circle())
+                .overlay(
+                    Circle().strokeBorder(Color.hairline, lineWidth: airRunning ? 0 : 1)
+                )
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    // MARK: 温度滚轮（大数字 + 两侧邻值 + ‹ › 步进；语义与 v94 完全一致）
+
+    private var tempWheel: some View {
+        HStack(spacing: 0) {
+            stepButton(systemName: "chevron.left", delta: -0.5)
+            Spacer(minLength: 4)
+            ghostTemp(delta: -0.5)
+            Text(String(format: "%.1f°", store.airTemperatureValue))
+                .font(.system(size: 62, weight: .light))
+                .foregroundStyle(Color.softWhite)
+                .frame(minWidth: 158)
+                .multilineTextAlignment(.center)
+            ghostTemp(delta: 0.5)
+            Spacer(minLength: 4)
+            stepButton(systemName: "chevron.right", delta: 0.5)
+        }
         .opacity(airRunning ? 1 : 0.45)
     }
 
-    private func tempStepButton(systemName: String, delta: Double) -> some View {
+    /// 邻值（滚轮感）：±0.5 的半透明小字；到界（16 / 30）时留空位保持大数字居中
+    @ViewBuilder
+    private func ghostTemp(delta: Double) -> some View {
+        let v = store.airTemperatureValue + delta
+        if v >= 16.0, v <= 30.0 {
+            Text(String(format: "%.1f°", v))
+                .font(.system(size: 19, weight: .light))
+                .foregroundStyle(Color.dimText.opacity(0.5))
+                .frame(width: 54)
+        } else {
+            Color.clear.frame(width: 54, height: 1)
+        }
+    }
+
+    private func stepButton(systemName: String, delta: Double) -> some View {
         Button {
             let next = min(30.0, max(16.0, store.airTemperatureValue + delta))
             if next != store.airTemperatureValue {
@@ -156,74 +192,61 @@ struct ACView: View {
             }
         } label: {
             Image(systemName: systemName)
-                .font(.system(size: 16, weight: .semibold))
+                .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
                 .frame(width: 44, height: 44)
-                .background(Color.softWhite.opacity(0.10), in: Circle())
+                .background(Color.softWhite.opacity(0.08), in: Circle())
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(!airRunning)
     }
 
-    // MARK: 座椅（加热：主/副驾抓包实证；通风：主驾命令实证、副驾同构推断）
+    // MARK: 占位功能钮（前除霜 / 空气净化：未抓包，诚实占位）
 
-    private var seatGrid: some View {
-        LazyVGrid(columns: [GridItem(.flexible(), spacing: 9), GridItem(.flexible(), spacing: 9)], spacing: 9) {
-            seatChip(icon: "flame.fill", label: "主驾加热", on: store.driverSeatHeatingOn) {
-                store.requestSeat(key: "dSeatHeatingState", on: !store.driverSeatHeatingOn, name: "主驾座椅加热")
-            }
-            seatChip(icon: "flame.fill", label: "副驾加热", on: store.passengerSeatHeatingOn) {
-                store.requestSeat(key: "pSeatHeatingState", on: !store.passengerSeatHeatingOn, name: "副驾座椅加热")
-            }
-            seatChip(icon: "snowflake", label: "主驾通风", on: store.driverSeatVentilatingOn) {
-                store.requestSeat(key: "dSeatVentilateState", on: !store.driverSeatVentilatingOn, name: "主驾座椅通风")
-            }
-            // 副驾通风：pSeatVentilateState 未抓到命令，同构推断接入（待实测）
-            seatChip(icon: "snowflake", label: "副驾通风", on: store.passengerSeatVentilatingOn) {
-                store.requestSeat(key: "pSeatVentilateState", on: !store.passengerSeatVentilatingOn, name: "副驾座椅通风")
-            }
-        }
-    }
-
-    /// 座椅开关格（样式与车控页瓷砖同族：softWhite 渐变填充，开态加深）
-    private func seatChip(icon: String, label: String, on: Bool,
-                          action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: icon)
-                    .font(.system(size: 18, weight: .light))
-                    .foregroundStyle(Color.softWhite)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(label)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Color.titanium)
-                    Text(on ? "已开启" : "已关闭")
-                        .font(.system(size: 11))
-                        .foregroundStyle(on ? Color.mint : Color.dimText)
+    /// 与真钮同套样式（圆钮 + 标签），靠「待开放」角标与图标降亮区分状态；
+    /// 点击只出本地提示，绝不发命令（见类型头注）
+    private func placeholderButton(icon: String, label: String) -> some View {
+        Button {
+            showPlaceholderHint()
+        } label: {
+            VStack(spacing: 7) {
+                ZStack(alignment: .topTrailing) {
+                    Image(systemName: icon)
+                        .font(.system(size: 21, weight: .light))
+                        .foregroundStyle(Color.softWhite.opacity(0.70))
+                        .frame(width: 54, height: 54)
+                        .background(Color.softWhite.opacity(0.05), in: Circle())
+                        .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
+                    Text("待开放")
+                        .font(.system(size: 8, weight: .medium))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(Color.softWhite.opacity(0.10), in: Capsule())
+                        .offset(x: 12, y: -3)
                 }
-                Spacer()
+                Text(label)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.titanium.opacity(0.8))
             }
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 11)
-            .padding(.horizontal, 13)
-            .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: on
-                            ? [Color.softWhite.opacity(0.24), Color.softWhite.opacity(0.09)]
-                            : [Color.softWhite.opacity(0.10), Color.softWhite.opacity(0.03)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(Color.hairline, lineWidth: 1)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())
     }
 
-    // MARK: 执行反馈（A 线 doorPhase，与车控页同呈现）
+    private func showPlaceholderHint() {
+        hintTask?.cancel()
+        withAnimation(.easeInOut(duration: 0.2)) {
+            placeholderHint = "参数待抓包，暂不可用"
+        }
+        hintTask = Task {
+            try? await Task.sleep(nanoseconds: 2_500_000_000)
+            if !Task.isCancelled {
+                withAnimation(.easeInOut(duration: 0.2)) { placeholderHint = nil }
+            }
+        }
+    }
+
+    // MARK: 执行反馈（真命令走 A 线 doorPhase；占位提示是本页本地行）
 
     @ViewBuilder
     private var feedback: some View {
@@ -237,6 +260,9 @@ struct ACView: View {
                 PhaseFeedbackLine(kind: .success, text: m)
             case .failed(let m):
                 PhaseFeedbackLine(kind: .failed, text: m)
+            }
+            if let hint = placeholderHint {
+                PhaseFeedbackLine(kind: .note, text: hint)
             }
         }
         .animation(.easeInOut(duration: 0.25), value: store.doorPhase)

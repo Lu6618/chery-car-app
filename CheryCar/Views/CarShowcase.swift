@@ -1047,6 +1047,30 @@ private struct SceneCarView: UIViewRepresentable {
             return paintMats
         }
 
+        /// v109 空调页车内视角：把一棵刚加载的模型树处理成可直接摆进内饰
+        /// 场景的 pivot——与首页 makeUIView 同一条管线（归一化 → pristine
+        /// 捕获 → 外观重建 → 氛围光带），但不装骨架 / 车灯 / 牌照 / 驶入
+        /// 动画：内饰是静态视角，那些状态系统用不到，且 rig 会改节点父子
+        /// 关系、徒增风险。氛围判定靠 appliedAppearance（rebuildAppearance
+        /// 收尾的 updateAmbientStrips 读它），故先赋值再重建；光带建于重建
+        /// 之后，再显式刷新一次发光状态。
+        static func prepareInteriorPivot(from carScene: SCNScene, paint: UIColor,
+                                         appearance: ModelAppearance) -> SCNNode {
+            let pivot = SCNNode()
+            for child in carScene.rootNode.childNodes {
+                child.removeFromParentNode()
+                pivot.addChildNode(child)
+            }
+            SceneCarView.normalize(pivot)
+            let c = Coordinator(onTopViewChange: { _ in })
+            c.capturePristine(pivot)
+            c.appliedAppearance = appearance
+            c.rebuildAppearance(pivot, paint: paint, appearance: appearance)
+            c.setupAmbientStrips(pivot)
+            c.updateAmbientStrips()
+            return pivot
+        }
+
         /// 灯材质安装（v78）：setupModelState 开头调一次（capturePristine 之后）。
         /// 为每个灯几何（token 沿用现表；含 v78 新拆的 trunk_weideng_* 中间段，
         /// 名字带 weideng token 天然命中）新建一个代码 SCNMaterial——与氛围灯
@@ -2081,6 +2105,285 @@ private struct SceneCarView: UIViewRepresentable {
                     rig.pivot.eulerAngles = SCNVector3(0, s.mirrorsFolded ? rig.foldedAngle : 0, 0)
                 }
                 SCNTransaction.commit()
+            }
+        }
+    }
+}
+
+// MARK: - 空调页车内视角（v109）
+
+/// 车内视角（空调页页头）：与首页同一台 arrizo8 模型、同一套外观管线
+/// （Coordinator.prepareInteriorPivot），相机搬进座舱——前排两座椅之间、
+/// 靠背上方，越过中控看仪表台 / 方向盘 / 中控屏（构图对官方空调页）。
+/// 相机参数由 usd-core 离线实测内饰几何推导（归一化 carRoot 空间，
+/// 2026-11-29 measure_interior.py）：整车 z ∈ [−2.2, 2.2]、高 1.336；
+/// 前排靠背顶 y 1.130（顶部 z ∈ [−0.215, −0.067]）、座椅间隙内中控
+/// 最高 y 0.881；车顶内衬 y ≈ 1.26；仪表台顶面 y ≈ 0.93、朝舱面
+/// z ≈ 0.54（主驾侧）–0.75（副驾侧）；方向盘中心 ≈ (0.39, 0.78, 0.62)。
+/// 相机 (0, 1.17, −0.32) → 目标 (0, 0.80, 1.00)：在靠背顶上方 0.04、
+/// 头枕后方约 0.1，既越过靠背又不顶头衬；FOV 57，近平面 0.05 防靠背穿模。
+/// 玻璃在外观重建后整体换成内饰专用浅透材质（新建材质整体替换，沿全 App
+/// 材质纪律）：D_glass 的车外口径是 0.92 深膜，从车内看会把风挡糊成黑墙；
+/// 换浅透后能看穿风挡 / 侧窗，构图才成立。灯组玻璃（light_glass）不碰。
+/// 出风口气流（展示层）：airflowOn（= condition 的 airState 为开）时从四个
+/// 出风口发出半透明流线粒子，朝座舱缓缓漂移、边走边长、首尾淡入淡出；
+/// 关时整体约 0.8 秒淡出。粒子锚点同为实测值（仪表台朝舱面逐区求得）。
+struct InteriorSceneView: UIViewRepresentable {
+    let bg: UIColor
+    let paint: UIColor
+    let appearance: ModelAppearance
+    let airflowOn: Bool
+
+    func makeCoordinator() -> InteriorCoordinator { InteriorCoordinator() }
+
+    func makeUIView(context: Context) -> SCNView {
+        let view = SCNView()
+        view.backgroundColor = .clear
+        view.antialiasingMode = .multisampling4X
+        view.allowsCameraControl = false
+        view.autoenablesDefaultLighting = false
+        view.rendersContinuously = true
+        view.preferredFramesPerSecond = 60
+        view.delegate = context.coordinator
+
+        let scene = SCNScene()
+        scene.background.contents = bg
+        scene.lightingEnvironment.contents = Self.environmentImage()
+        scene.lightingEnvironment.intensity = Self.envIntensity(bg)
+        view.scene = scene
+
+        // 相机：车内定点（参数依据见类型头注）
+        let camNode = SCNNode()
+        camNode.camera = SCNCamera()
+        camNode.camera?.fieldOfView = 57
+        camNode.camera?.zNear = 0.05
+        camNode.camera?.zFar = 30
+        SceneCarView.Coordinator.setCamera(camNode,
+            position: SCNVector3(0, 1.17, -0.32),
+            target: SCNVector3(0, 0.80, 1.00),
+            up: SCNVector3(0, 1, 0))
+        scene.rootNode.addChildNode(camNode)
+
+        // 灯光：环境 + 主方向光（与首页同路）+ 座舱内一点柔光，提亮仪表台阴影面
+        let ambient = SCNNode()
+        ambient.light = SCNLight()
+        ambient.light?.type = .ambient
+        ambient.light?.intensity = 140
+        scene.rootNode.addChildNode(ambient)
+
+        let key = SCNNode()
+        key.light = SCNLight()
+        key.light?.type = .directional
+        key.light?.intensity = 520
+        key.position = SCNVector3(6, 10, 4)
+        key.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(key)
+
+        let cabin = SCNNode()
+        cabin.light = SCNLight()
+        cabin.light?.type = .point
+        cabin.light?.intensity = 240
+        cabin.light?.attenuationStartDistance = 0.4
+        cabin.light?.attenuationEndDistance = 3.4
+        cabin.position = SCNVector3(0, 1.12, -0.15)
+        scene.rootNode.addChildNode(cabin)
+
+        // 模型：与首页同一文件、同一外观管线；玻璃再换内饰浅透口径
+        if let url = CarShowcase.modelURL,
+           let carScene = try? SCNScene(url: url, options: nil) {
+            let pivot = SceneCarView.Coordinator.prepareInteriorPivot(
+                from: carScene, paint: paint, appearance: appearance)
+            Self.applyInteriorGlass(pivot)
+            scene.rootNode.addChildNode(pivot)
+        }
+        context.coordinator.buildAirflow(in: scene)
+        context.coordinator.setAirflow(on: airflowOn, animated: false)
+        return view
+    }
+
+    func updateUIView(_ uiView: SCNView, context: Context) {
+        if let scene = uiView.scene,
+           (scene.background.contents as? UIColor)?.isEqual(bg) != true {
+            scene.background.contents = bg
+            scene.lightingEnvironment.intensity = Self.envIntensity(bg)
+        }
+        context.coordinator.setAirflow(on: airflowOn, animated: true)
+    }
+
+    /// 玻璃内饰化：把车窗玻璃几何（节点名带 glass 的 D_glass 系：风挡 /
+    /// 侧窗 / 天窗）的材质整体换成一枚浅透玻璃；灯组玻璃（weideng /
+    /// qiandadeng 节点）保持原样。
+    private static func applyInteriorGlass(_ root: SCNNode) {
+        let mat = SCNMaterial()
+        mat.lightingModel = .physicallyBased
+        mat.diffuse.contents = UIColor(red: 0.62, green: 0.70, blue: 0.76, alpha: 1)
+        mat.metalness.contents = 0.1
+        mat.roughness.contents = 0.05
+        mat.transparency = 0.20
+        mat.transparent.contents = nil
+        mat.transparencyMode = .aOne
+        mat.isDoubleSided = true
+        func walk(_ node: SCNNode) {
+            if node.geometry != nil {
+                let name = (node.name ?? "").lowercased()
+                if name.contains("glass"),
+                   !name.contains("weideng"), !name.contains("qiandadeng") {
+                    node.geometry?.materials = [mat]
+                }
+            }
+            node.childNodes.forEach(walk)
+        }
+        walk(root)
+    }
+
+    /// 环境图（与 SceneCarView.environmentImage 同构的暗底亮带渐变，
+    /// 那份是 private 无法跨类型调用，这里自带一份）
+    private static func environmentImage() -> UIImage {
+        let size = CGSize(width: 256, height: 128)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let stops: [(CGFloat, UIColor)] = [
+                (0.0, UIColor(white: 0.05, alpha: 1)),
+                (0.40, UIColor(red: 0.13, green: 0.16, blue: 0.20, alpha: 1)),
+                (0.50, UIColor(red: 0.80, green: 0.85, blue: 0.92, alpha: 1)),
+                (0.58, UIColor(red: 0.10, green: 0.11, blue: 0.13, alpha: 1)),
+                (1.0, UIColor(white: 0.02, alpha: 1)),
+            ]
+            let colors = stops.map { $0.1.cgColor } as CFArray
+            let locations = stops.map { $0.0 }
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                                     colors: colors, locations: locations) {
+                ctx.cgContext.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0),
+                                                 end: CGPoint(x: 0, y: size.height), options: [])
+            }
+        }
+    }
+
+    /// 深色背景下提一点环境光强（与首页 envIntensity 同口径）
+    private static func envIntensity(_ bg: UIColor) -> CGFloat {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        guard bg.getRed(&r, green: &g, blue: &b, alpha: &a) else { return 0.38 }
+        let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        return lum < 0.45 ? 0.7 : 0.38
+    }
+}
+
+/// 车内视角的气流协调器（v109）：只管出风口流线粒子。空调开 → 整体约
+/// 0.8 秒淡入、粒子持续循环漂移；空调关 → 淡出后停更（渲染回调里直接
+/// 跳过，零持续开销）。粒子克制：4 个出风口 × 12 条 = 48 条小流线。
+final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
+    private struct Particle {
+        let node: SCNNode
+        let origin: SCNVector3
+        let dir: SCNVector3
+        let phase: Float
+        var progress: Float
+        let speed: Float
+    }
+    private var particles: [Particle] = []
+    private var level: Float = 0
+    private var targetLevel: Float = 0
+    private var lastTime: TimeInterval = 0
+
+    /// 出风口锚点（归一化 carRoot 空间，usd-core 实测仪表台朝舱面分区求得）：
+    /// origin 贴出风口口沿、dir 朝座舱（−Z 为主，带轻微下沉与外扩）、
+    /// angle 是流线在屏幕面内的倾角（气流朝观者下方散开的观感）。
+    private static let vents: [(origin: SCNVector3, dir: SCNVector3, angle: Float)] = [
+        (SCNVector3( 0.50, 0.90, 0.60), SCNVector3( 0.10, -0.10, -1), -0.42),
+        (SCNVector3(-0.50, 0.90, 0.74), SCNVector3(-0.10, -0.10, -1),  0.42),
+        (SCNVector3( 0.17, 0.80, 0.55), SCNVector3( 0.04, -0.13, -1), -0.14),
+        (SCNVector3(-0.17, 0.80, 0.55), SCNVector3(-0.04, -0.13, -1),  0.14),
+    ]
+    /// 单条流线的漂移行程（归一化单位）
+    private static let travel: Float = 0.52
+
+    func buildAirflow(in scene: SCNScene) {
+        let texture = Self.streakTexture()
+        for vent in Self.vents {
+            let l = sqrt(vent.dir.x * vent.dir.x + vent.dir.y * vent.dir.y + vent.dir.z * vent.dir.z)
+            let dir = SCNVector3(vent.dir.x / l, vent.dir.y / l, vent.dir.z / l)
+            for i in 0..<12 {
+                let mat = SCNMaterial()
+                mat.lightingModel = .constant
+                mat.diffuse.contents = texture
+                mat.transparent.contents = texture
+                mat.blendMode = .add
+                mat.writesToDepthBuffer = false
+                mat.isDoubleSided = true
+                let geo = SCNPlane(width: 0.17, height: 0.030)
+                geo.materials = [mat]
+                let node = SCNNode(geometry: geo)
+                node.eulerAngles.z = CGFloat(vent.angle)
+                node.opacity = 0
+                scene.rootNode.addChildNode(node)
+                particles.append(Particle(
+                    node: node, origin: vent.origin, dir: dir,
+                    phase: Float(i) * 1.7,
+                    progress: Float(i) / 12.0,
+                    speed: 0.30 + 0.13 * Float((i * 37) % 10) / 10.0))
+            }
+        }
+    }
+
+    func setAirflow(on: Bool, animated: Bool) {
+        targetLevel = on ? 1 : 0
+        if !animated { level = targetLevel }
+    }
+
+    func renderer(_ renderer: SCNSceneRenderer, didRenderScene scene: SCNScene,
+                  atTime time: TimeInterval) {
+        let dt = lastTime == 0 ? 0.016 : min(time - lastTime, 0.05)
+        lastTime = time
+        if level != targetLevel {
+            let step = Float(dt) / 0.8
+            level = targetLevel > level ? min(targetLevel, level + step)
+                                        : max(targetLevel, level - step)
+        }
+        guard level > 0.002 else {
+            for p in particles where p.node.opacity != 0 { p.node.opacity = 0 }
+            return
+        }
+        for i in particles.indices {
+            var p = particles[i]
+            p.progress += Float(dt) * p.speed
+            if p.progress >= 1 { p.progress -= 1 }
+            let d = p.progress * Self.travel
+            // 横向轻摆：越往后散得越开，幅度随行程放大，克制不飘
+            let sway = sin(p.progress * 9 + p.phase) * 0.010 * p.progress
+            p.node.position = SCNVector3(
+                p.origin.x + p.dir.x * d + (p.dir.z) * sway,
+                p.origin.y + p.dir.y * d,
+                p.origin.z + p.dir.z * d - (p.dir.x) * sway)
+            let env = powf(sin(.pi * p.progress), 0.9)
+            p.node.opacity = CGFloat(level * 0.30 * env)
+            let s = CGFloat(0.7 + 0.55 * p.progress)
+            p.node.scale = SCNVector3(s, s, 1)
+            particles[i] = p
+        }
+    }
+
+    /// 流线贴图：横向两端羽化、纵向收边的淡蓝白光条（程序生成，无素材文件）
+    private static func streakTexture() -> UIImage {
+        let size = CGSize(width: 96, height: 24)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let cs = CGColorSpaceCreateDeviceRGB()
+            if let g = CGGradient(colorsSpace: cs,
+                                  colors: [UIColor(white: 1, alpha: 0).cgColor,
+                                           UIColor(red: 0.78, green: 0.88, blue: 1.0, alpha: 0.85).cgColor,
+                                           UIColor(white: 1, alpha: 0).cgColor] as CFArray,
+                                  locations: [0, 0.5, 1]) {
+                ctx.cgContext.drawLinearGradient(g, start: CGPoint(x: 0, y: 12),
+                                                 end: CGPoint(x: 96, y: 12), options: [])
+            }
+            ctx.cgContext.setBlendMode(.destinationIn)
+            if let g2 = CGGradient(colorsSpace: cs,
+                                   colors: [UIColor(white: 0, alpha: 0).cgColor,
+                                            UIColor(white: 0, alpha: 1).cgColor,
+                                            UIColor(white: 0, alpha: 0).cgColor] as CFArray,
+                                   locations: [0, 0.5, 1]) {
+                ctx.cgContext.drawLinearGradient(g2, start: CGPoint(x: 0, y: 0),
+                                                 end: CGPoint(x: 0, y: 24), options: [])
             }
         }
     }

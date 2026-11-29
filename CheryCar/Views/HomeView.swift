@@ -115,7 +115,7 @@ struct HomeView: View {
                 if topMode {
                     // 俯视模式：底部换成车控面板（淡入 + 上浮，与相机飞行动画同步）；
                     // 演示模式与俯视独立：俯视时演示按钮组不渲染，但手动覆盖继续生效
-                    ControlPanelView()
+                    ControlPanelView(go: go)
                         .transition(.opacity.combined(with: .move(edge: .bottom)))
                 } else if demoMode {
                     // 演示模式：底部五键（快捷入口两枚 + 浮岛坞三枚）隐藏，换成演示按钮组
