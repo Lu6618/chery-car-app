@@ -490,6 +490,9 @@ struct BleProbeView: View {
     @State private var dk62nResult: String = ""
     @State private var dk62nSending: Bool = false
     @State private var dk62nCopied: Bool = false
+    @State private var dkLiveResult: String = ""
+    @State private var dkLiveBusyOp: String = ""
+    @State private var dkLiveCopied: Bool = false
 
     private var sortedDevices: [BleProbe.Found] {
         probe.devices.sorted {
@@ -1186,6 +1189,51 @@ struct BleProbeView: View {
                     }
                 }
 
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("DKtrans 每日可测（运行时签名）")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.dimText)
+                        .tracking(1.2)
+                        .padding(.leading, 4)
+                    Text("同一批请求的运行时签名版：日期、签名、Nonce 点按时按当天现算，不受预构造日期限制，每天可测。op 01 / op 62 是写操作，op 13 / op 14 / op 64 只读。响应带 resData 时自动解密附在末尾。点按钮，把结果复制发我。")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.horizontal, 4)
+                    dkLiveButton(op: "01", label: "op 01（新设备）", params: DkLive.params01)
+                    dkLiveButton(op: "13", label: "op 13 权限（VIN）", params: DkLive.params13)
+                    dkLiveButton(op: "62", label: "op 62 签发（新设备）", params: DkLive.params62)
+                    dkLiveButton(op: "64", label: "op 64 下载（新设备 CSR）", params: DkLive.params64)
+                    dkLiveButton(op: "14", label: "op 14 权限（新记录）", params: DkLive.params14)
+                    if !dkLiveResult.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text(dkLiveResult)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundStyle(Color.titanium)
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(14)
+                                .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
+                                .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+                            Button {
+                                UIPasteboard.general.string = dkLiveResult
+                                dkLiveCopied = true
+                            } label: {
+                                HStack {
+                                    Spacer()
+                                    Text(dkLiveCopied ? "已复制" : "复制结果")
+                                        .font(.system(size: 15, weight: .semibold))
+                                    Spacer()
+                                }
+                                .foregroundStyle(Color.softWhite)
+                                .padding(.vertical, 13)
+                                .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                                .contentShape(Capsule())
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                        }
+                    }
+                }
+
                 Button {
                     UIPasteboard.general.string = probe.report()
                     copied = true
@@ -1211,6 +1259,32 @@ struct BleProbeView: View {
             probe.stopScan()
             probe.disconnect()
         }
+    }
+
+    private func dkLiveButton(op: String, label: String, params: String) -> some View {
+        Button {
+            dkLiveBusyOp = op
+            dkLiveCopied = false
+            Task {
+                let r = await DkLive.sendLive(operation: op, parametersHex: params)
+                dkLiveResult = r
+                dkLiveBusyOp = ""
+            }
+        } label: {
+            HStack {
+                Spacer()
+                Text(dkLiveBusyOp == op ? "发送中…" : label)
+                    .font(.system(size: 15, weight: .semibold))
+                Spacer()
+            }
+            .foregroundStyle(Color.softWhite)
+            .padding(.vertical, 13)
+            .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(!dkLiveBusyOp.isEmpty)
+        .opacity(dkLiveBusyOp == op ? 0.45 : 1)
     }
 
     private func deviceRow(_ d: BleProbe.Found) -> some View {
