@@ -10,6 +10,9 @@ import UserNotifications
 /// 内饰颜色 / 氛围灯颜色 / 轮毂颜色 / 卡钳颜色）做成一行三个的按钮网格；
 /// 玻璃膜深浅整项删除（玻璃不透明度固定 0.92）；蓝牙钥匙 / 账号本来就是
 /// 跳转页，保持整行按钮跳转。与「我的」页共用同一套 AppStorage，实时同步。
+/// v138：「卡钳颜色」入口删除（app.caliperColor 已存值与上色代码保留、
+/// 继续生效，只删入口），原位换「灯光设置」——不是 sheet，点按直接循环
+/// 首页外观光照的灯数量（1/2/3 盏，存 app.lightCount，默认 2）。
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
@@ -22,6 +25,10 @@ struct SettingsView: View {
     @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
+    /// 灯光设置（v138）：首页外观光照的灯数量 1/2/3（点按循环，默认 2 =
+    /// 现状）；CarShowcase 同键订阅、即时生效。注：app.caliperColor 入口
+    /// 已删，但已存值保留、上色照旧（本属性留作存储声明，不再有 UI 写它）
+    @AppStorage("app.lightCount") private var lightCount = 2
     @AppStorage("app.amapKey") private var amapKey = ""
     /// 自定义车名（v118）：非空时全 App 显示它（解析出口 CarNameDisplay）
     @AppStorage("app.customCarName") private var customCarName = ""
@@ -47,7 +54,7 @@ struct SettingsView: View {
 
     /// 弹出设置的项（蓝牙钥匙 / 账号是跳转页，不在此列）
     private enum SheetKind: String, Identifiable {
-        case modelScale, paint, interior, ambient, rim, caliper
+        case modelScale, paint, interior, ambient, rim
         case plate, pin, background, amap, notify, carName, shortcuts, widgetButtons
         var id: String { rawValue }
         var title: String {
@@ -57,7 +64,6 @@ struct SettingsView: View {
             case .interior: return "内饰颜色"
             case .ambient: return "氛围灯颜色"
             case .rim: return "轮毂颜色"
-            case .caliper: return "卡钳颜色"
             case .plate: return "车牌号码"
             case .pin: return "车控密码"
             case .background: return "App 背景色"
@@ -149,8 +155,11 @@ struct SettingsView: View {
                 menuButton("轮毂颜色", value: (RimColor(rawValue: rimColor) ?? .silver).label) {
                     activeSheet = .rim
                 }
-                menuButton("卡钳颜色", value: (CaliperColor(rawValue: caliperColor) ?? .original).label) {
-                    activeSheet = .caliper
+                // v138：原「卡钳颜色」位改「灯光设置」——不弹 sheet，点按
+                // 直接循环灯数量（1 仅环境光 → 2 加主方向光 → 3 再加顶部
+                // 聚光 → 回 1），摘要即当前盏数；卡钳已存颜色继续生效
+                menuButton("灯光设置", value: "\(lightCount) 盏") {
+                    lightCount = lightCount % 3 + 1
                 }
             }
         }
@@ -269,7 +278,6 @@ struct SettingsView: View {
             case .interior: interiorCard
             case .ambient: ambientCard
             case .rim: rimCard
-            case .caliper: caliperCard
             case .plate: plateCard
             case .pin: pinCard
             case .background: bgCard
@@ -490,19 +498,6 @@ struct SettingsView: View {
                 swatch(ui: choice.uiColor, label: choice.label, size: 36,
                        selected: rimColor == choice.rawValue) {
                     rimColor = choice.rawValue
-                }
-            }
-        }
-    }
-
-    // MARK: 卡钳颜色（multiply 染色：原色 = 不变）
-
-    private var caliperCard: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 8) {
-            ForEach(CaliperColor.allCases, id: \.rawValue) { choice in
-                swatch(ui: choice.uiColor, label: choice.label, size: 36,
-                       selected: caliperColor == choice.rawValue) {
-                    caliperColor = choice.rawValue
                 }
             }
         }

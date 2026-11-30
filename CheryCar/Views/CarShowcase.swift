@@ -38,6 +38,10 @@ struct CarShowcase: View {
     @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
+    /// 灯光设置（v138，设置页点按循环）：首页外观光照的灯数量 1/2/3，
+    /// 默认 2 = 现状（环境光 + 主方向光）；经 SceneCarView 下发
+    /// Coordinator.applyLightCount，即时生效；只管外观页，内饰页不走
+    @AppStorage("app.lightCount") private var lightCount = 2
     // 首页演示模式（v71）：演示状态是 HomeView 的内存态，经 props 下发——
     // demoState 非 nil = 手动模式全量覆盖；nil = 零覆盖（真实跟随 / 退出演示 / 动态跟随开）
     var demoState: CarModelState? = nil
@@ -114,6 +118,7 @@ struct CarShowcase: View {
                              paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
                              appearance: appearance,
+                             lightCount: lightCount,
                              demoState: demoState,
                              demoLights: demoLights,
                              onTwoFingerDoubleTap: onEnterDemo,
@@ -254,6 +259,9 @@ private struct SceneCarView: UIViewRepresentable {
     var modelScale: Double = 1.0
     /// 车模外观参数组（interiorTint / ambientColor / rimColor / caliperColor；glassTint v89 起固定默认）
     var appearance: ModelAppearance = ModelAppearance()
+    /// 灯光设置（v138；app.lightCount，1/2/3，默认 2 = 现状）：updateUIView
+    /// 下发 Coordinator.applyLightCount，即时切换外观光照的灯数量
+    var lightCount: Int = 2
     /// 首页演示模式的手动覆盖快照（v71；nil = 零覆盖，模型跟随真实状态）
     var demoState: CarModelState? = nil
     /// 演示车灯直连通道（v79；非 nil = 演示手动模式的车灯值，updateUIView
@@ -317,6 +325,8 @@ private struct SceneCarView: UIViewRepresentable {
 
         // 灯光：环境 + 主方向光（v116：顶部 spot 已按 Lu 要求整盏移除——
         // 它的高光落在车顶/尾箱盖上，看着像车顶悬了盏灯；只留环境光 + 方向光）
+        // v138：spot 借「灯光设置」复活——节点常驻，仅 3 盏档开启（强度由
+        // Coordinator.applyLightCount 按档开关）；默认 2 盏仍是上面这套现状。
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
@@ -330,6 +340,25 @@ private struct SceneCarView: UIViewRepresentable {
         key.position = SCNVector3(6, 10, 4)
         key.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(key)
+        context.coordinator.keyLightNode = key
+
+        // 顶部聚光（v138，3 盏档专用）：参数 = v117 删除前的原量级
+        //（400 / 内角 28 / 外角 62 / (0, 9, 2.5) / 不投阴影——落影当年就
+        // 关着，车底柔影由 blob 负责）；初始强度 0，applyLightCount 接管
+        let spot = SCNNode()
+        spot.light = SCNLight()
+        spot.light?.type = .spot
+        spot.light?.intensity = 0
+        spot.light?.spotInnerAngle = 28
+        spot.light?.spotOuterAngle = 62
+        spot.light?.castsShadow = false
+        spot.light?.shadowRadius = 6
+        spot.light?.shadowMapSize = CGSize(width: 1024, height: 1024)
+        spot.position = SCNVector3(0, 9, 2.5)
+        spot.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(spot)
+        context.coordinator.spotNode = spot
+        context.coordinator.applyLightCount(lightCount)
 
         // 镜面反射地面（Lu v33 要求，展厅倒影效果）：SCNFloor 实时反射车身，反射随距离衰减；
         // 地面色跟随用户自选背景色，与页面无缝一体。从车底下方看时地板单面剔除，不挡底盘视角。
@@ -400,6 +429,8 @@ private struct SceneCarView: UIViewRepresentable {
             cam.fieldOfView = CGFloat(2 * atan(0.5206 / aspect) * 180 / .pi)
         }
         uiView.scene?.lightingEnvironment.intensity = Self.envIntensity(bg)
+        // 灯光设置（v138）：灯数量变化即时落到场景（Coordinator 按值去重）
+        context.coordinator.applyLightCount(lightCount)
         // 空调面板开合对账（v114）：场景单击的落法由 Coordinator
         // .handleTap 按此分流（开 = 收面板、关 = 切换控制层）
         context.coordinator.acPanelOpen = acPanelOpen
@@ -430,8 +461,8 @@ private struct SceneCarView: UIViewRepresentable {
         //（Coordinator 内部按值去重，变了才调 setLights；放在 applyModelState
         // 之后，让同一次更新里直连通道拥有最终话语权）
         context.coordinator.applyDemoLights(demoLights)
-        // 小组件用的本车模型渲染图：车漆/车牌变了才重渲（Coordinator 内部去重）
-        context.coordinator.renderWidgetCarIfNeeded(paint: paint, plate: plate)
+        // 小组件用的本车模型渲染图：车漆/车牌/灯数量变了才重渲（Coordinator 内部去重）
+        context.coordinator.renderWidgetCarIfNeeded(paint: paint, plate: plate, lightCount: lightCount)
     }
 
     /// 深色背景下提一点环境光强，保证银车在黑底上不发暗
@@ -834,6 +865,11 @@ private struct SceneCarView: UIViewRepresentable {
         var currentPlate: String = ""
         /// 当前背景色对应的环境光基准强度（updateUIView 据此设环境反射强度）
         var baseEnvIntensity: CGFloat = 0.38
+        /// 灯光设置（v138）：主方向光 / 顶部聚光节点（makeUIView 注入），
+        /// 强度由 applyLightCount 按档开关；已落地档位（-1 = 尚未落地）
+        var keyLightNode: SCNNode?
+        var spotNode: SCNNode?
+        var appliedLightCount = -1
         private var yaw: Float = 0
         private var lastPanEnd: Date = .distantPast
         /// 开场驶入（Lu v40）：启动动画结束后车从右侧驶入，停稳才开始自转；只播一次
@@ -843,6 +879,7 @@ private struct SceneCarView: UIViewRepresentable {
         private var homePosition = SCNVector3(0, 0, 0)
         private var lastRenderPaint: UIColor?
         private var lastRenderPlate: String?
+        private var lastRenderLightCount: Int?
 
         /// 手动设定相机位置与朝向：由 position/target/up 唯一确定旋转矩阵。
         /// 不用 look(at:)——它对相机节点的 localFront 约定在 v9 把相机转得背对场景（看不到车），
@@ -1244,6 +1281,19 @@ private struct SceneCarView: UIViewRepresentable {
         /// 色 = 背景色，不拉地平线色块）
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
         /// 只遍历 carPivot，天然不碰
+        /// 灯光设置（v138）：首页外观光照的灯数量——1 = 仅环境光（环境反射
+        /// + 环境光节点），2 = 再加主方向光 600（= v117 起的现状，默认），
+        /// 3 = 再加回顶部聚光 400（v117 删除前的原量级）。设置页点按循环
+        /// 切换，经 updateUIView 下发、按值去重、即时生效；只管首页外观
+        /// 场景，内饰页（InteriorSceneView）光照不走这里。
+        func applyLightCount(_ n: Int) {
+            let count = min(max(n, 1), 3)
+            guard count != appliedLightCount else { return }
+            appliedLightCount = count
+            keyLightNode?.light?.intensity = count >= 2 ? 600 : 0
+            spotNode?.light?.intensity = count >= 3 ? 400 : 0
+        }
+
         func applyBackground(bg: UIColor, view: SCNView) {
             guard appliedBgColor?.isEqual(bg) != true,
                   let scene = view.scene else { return }
@@ -1373,19 +1423,23 @@ private struct SceneCarView: UIViewRepresentable {
             }
         }
 
-        /// 小组件车图去重：车漆或车牌变了才重渲（updateUIView 高频调用，靠这里挡住）
-        func renderWidgetCarIfNeeded(paint: UIColor, plate: String) {
-            if let p = lastRenderPaint, p.isEqual(paint), lastRenderPlate == plate { return }
+        /// 小组件车图去重：车漆、车牌或灯数量变了才重渲（updateUIView 高频调用，靠这里挡住）
+        func renderWidgetCarIfNeeded(paint: UIColor, plate: String, lightCount: Int) {
+            if let p = lastRenderPaint, p.isEqual(paint), lastRenderPlate == plate,
+               lastRenderLightCount == lightCount { return }
             lastRenderPaint = paint
             lastRenderPlate = plate
-            renderWidgetCar()
+            lastRenderLightCount = lightCount
+            renderWidgetCar(lightCount: lightCount)
         }
 
         /// 把 3D 模型离线渲成白底图写进 App Group，小组件读它显示「本车模型」，
         /// 不再用通用图标/别的车照片（Lu v42）。克隆模型节点（与原车共享材质，
         /// 车漆染色与牌照图集自动一致），独立场景：白底（与小组件白底一致）、
         /// 同款环境光 + 主光、车底一张径向柔影、首页同款前 3/4 机位。
-        func renderWidgetCar() {
+        /// v138：环境强度与首页深底口径对齐（治组件车图发黑，见下）；灯的
+        /// 构成跟随「灯光设置」档位（lightCount：主光开关 + 3 盏档加聚光）。
+        func renderWidgetCar(lightCount: Int) {
             guard let pivot = carPivot else { return }
             let clone = pivot.clone()
             clone.position = homePosition
@@ -1393,7 +1447,12 @@ private struct SceneCarView: UIViewRepresentable {
             let scene = SCNScene()
             scene.background.contents = UIColor.white
             scene.lightingEnvironment.contents = SceneCarView.environmentImage()
-            scene.lightingEnvironment.intensity = 0.55
+            // v138：组件车图发黑根因——车漆 metalness 0.85，漫反射被压掉，
+            // 车身亮度几乎全靠这张（本身偏暗的）环境图反射，环境强度就是
+            // 亮度主开关；这里曾写死 0.55，而首页 Lu 的石墨底走 envIntensity
+            // = 0.7，组件凭空少了约两成环境光、银漆发黑，再叠白底反差更显
+            // 暗。改与首页深底口径一致的 0.7，观感与 App 内对齐。
+            scene.lightingEnvironment.intensity = 0.7
             scene.rootNode.addChildNode(clone)
             let ambient = SCNNode()
             ambient.light = SCNLight()
@@ -1403,10 +1462,24 @@ private struct SceneCarView: UIViewRepresentable {
             let key = SCNNode()
             key.light = SCNLight()
             key.light?.type = .directional
-            key.light?.intensity = 700
+            // 灯光设置跟随（v138）：组件车图与首页共用灯数量口径——主光
+            // 量级保持组件渲染自己的 700，只按档开关（1 盏 = 关）
+            key.light?.intensity = lightCount >= 2 ? 700 : 0
             key.position = SCNVector3(6, 10, 4)
             key.look(at: SCNVector3(0, 0, 0))
             scene.rootNode.addChildNode(key)
+            // 3 盏档同样加顶部聚光（参数与首页一致：400 / 内 28 外 62 /
+            // (0, 9, 2.5) / 不投阴影）
+            let wSpot = SCNNode()
+            wSpot.light = SCNLight()
+            wSpot.light?.type = .spot
+            wSpot.light?.intensity = lightCount >= 3 ? 400 : 0
+            wSpot.light?.spotInnerAngle = 28
+            wSpot.light?.spotOuterAngle = 62
+            wSpot.light?.castsShadow = false
+            wSpot.position = SCNVector3(0, 9, 2.5)
+            wSpot.look(at: SCNVector3(0, 0, 0))
+            scene.rootNode.addChildNode(wSpot)
             let shadowMat = SCNMaterial()
             shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
             shadowMat.lightingModel = .constant
@@ -1426,7 +1499,13 @@ private struct SceneCarView: UIViewRepresentable {
             let renderer = SCNRenderer(device: nil, options: nil)
             renderer.scene = scene
             renderer.pointOfView = cam
-            let img = renderer.snapshot(atTime: 0, with: CGSize(width: 960, height: 600),
+            // v138：先预热渲一帧丢弃再正式截——全新渲染器首帧的环境立方图 /
+            // 纹理可能还没生成上传完，直接截会比稳态更暗一截；正式截改用
+            // 当前时刻（稳态求值），不再 atTime: 0 冷截。
+            _ = renderer.snapshot(atTime: 0, with: CGSize(width: 960, height: 600),
+                                  antialiasingMode: .multisampling4X)
+            let img = renderer.snapshot(atTime: CACurrentMediaTime(),
+                                        with: CGSize(width: 960, height: 600),
                                         antialiasingMode: .multisampling4X)
             guard let data = img.pngData(),
                   let dir = FileManager.default.containerURL(
