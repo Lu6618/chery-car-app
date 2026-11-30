@@ -2,14 +2,14 @@ import ActivityKit
 import SwiftUI
 import WidgetKit
 
-/// 灵动岛 / 锁屏呈现（v151 视觉重做，扩展独占——只有渲染职责在
-/// 本进程，活动的起 / 更新 / 收尾都在 App 进程的 CarActivity
-/// Manager）。设计按 Lu 批准的预览（island-v151-preview）原样
-/// 实现：
-/// - 展开面约 96pt：左侧 60pt 车图砖（CarFront 前脸方裁嵌进石
-///   墨渐变砖、右下叠 R 标徽章），中部三级字阶（动作名 17pt
-///   semibold／状态 13pt 白 62%／车辆语境 11.5pt 白 38%），右
-///   侧 46pt 状态徽章。
+/// 灵动岛 / 锁屏呈现（v151 视觉重做、v152 左侧改直图，扩展独
+/// 占——只有渲染职责在本进程，活动的起 / 更新 / 收尾都在 App
+/// 进程的 CarActivity Manager）：
+/// - 展开面：左侧直接放 App 图标整图（素材 AppIconMark，无底
+///   衬、无砖——v152 按 Lu 口径撤掉 v151 的车图砖），中部三级
+///   字阶（动作名 17pt semibold／状态 13pt 白 62%／车辆语境
+///   11.5pt 白 38%），右侧 46pt 状态徽章；动作的区别由标题文
+///   字与徽章环心的动作图标承担。
 /// - 状态徽章不用默认 ProgressView（v150 它被系统撑成约 90pt
 ///   的粗灰圆环，是「廉价感」的元凶）：执行中 = Circle trim
 ///   自绘细环（轨道白 13%、弧白、线宽约 3pt、圆头）+ 旋转动
@@ -17,9 +17,9 @@ import WidgetKit
 ///   勾；失败 = 琥珀 #EFA63C 实心盘 + 白叹号。
 /// - 锁屏面：activityBackgroundTint 只吃单色，石墨渐变改在内
 ///   容视图里自绘（竖向渐变 + 左上径向高光 + 白 12% 发丝
-///   边），内容与展开面同构（54pt 车图砖 + 字阶略提亮 +
-///   42pt 徽章）。
-/// - 岛体纯黑是系统强制，渐变只落在锁屏面与车图砖上。
+///   边），内容与展开面同构（App 图标 + 字阶略提亮 + 42pt
+///   徽章）。
+/// - 岛体纯黑是系统强制，渐变只落在锁屏面上。
 /// 行为 / 时序 / 文案口径与 v150 一律未动，本文件只管视觉。
 struct CarControlLiveActivity: Widget {
     /// App 主题薄荷绿 #1E9E5A（成功态 / keyline）
@@ -32,9 +32,13 @@ struct CarControlLiveActivity: Widget {
 
     var body: some WidgetConfiguration {
         ActivityConfiguration(for: CarControlActivityAttributes.self) { context in
-            // 锁屏 / 横幅面：自绘石墨渐变底 + 车图砖 + 三级字阶 + 42pt 徽章
+            // 锁屏 / 横幅面：自绘石墨渐变底 + App 图标 + 三级字阶 + 42pt 徽章
             HStack(spacing: 12) {
-                CarTile(size: 54, radius: 15)
+                Image("AppIconMark")
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 54, height: 54)
+                    .clipShape(RoundedRectangle(cornerRadius: 12))
                 VStack(alignment: .leading, spacing: 3) {
                     Text(context.attributes.actionTitle)
                         .font(.system(size: 15.5, weight: .semibold))
@@ -77,7 +81,11 @@ struct CarControlLiveActivity: Widget {
         } dynamicIsland: { context in
             DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    CarTile(size: 60, radius: 17)
+                    Image("AppIconMark")
+                        .resizable()
+                        .scaledToFill()
+                        .frame(width: 58, height: 58)
+                        .clipShape(RoundedRectangle(cornerRadius: 13))
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -211,52 +219,6 @@ struct CarControlLiveActivity: Widget {
                     .foregroundStyle(.white)
             }
             .frame(width: 36, height: 36)
-        }
-    }
-}
-
-/// 车图砖：石墨渐变底（竖向渐变 + 左上径向高光 + 白 12% 发丝
-/// 边）+ 内嵌 CarFront 前脸方裁（四周留 1.5pt 渐变描边）+ 右
-/// 下角 R 标徽章（边长约砖的 32%，向外溢 3pt，圆角 30% + 白
-/// 18% 描边）。素材与预览同一裁切：hero.jpg 的 (480,300)-
-/// (1120,940) 方裁、App 图标的 R 标碎片。
-private struct CarTile: View {
-    let size: CGFloat
-    let radius: CGFloat
-
-    var body: some View {
-        let badge = size * 0.32
-        ZStack {
-            RoundedRectangle(cornerRadius: radius)
-                .fill(LinearGradient(
-                    colors: [Color(red: 59.0 / 255, green: 64.0 / 255, blue: 77.0 / 255),
-                             Color(red: 34.0 / 255, green: 35.0 / 255, blue: 41.0 / 255)],
-                    startPoint: .top, endPoint: .bottom))
-            RoundedRectangle(cornerRadius: radius)
-                .fill(RadialGradient(
-                    colors: [.white.opacity(0.25), .white.opacity(0)],
-                    center: UnitPoint(x: 0.18, y: 0.05),
-                    startRadius: 0, endRadius: size * 0.95))
-            Image("CarFront")
-                .resizable()
-                .scaledToFill()
-                .frame(width: size - 3, height: size - 3)
-                .clipShape(RoundedRectangle(cornerRadius: radius - 1.5))
-            RoundedRectangle(cornerRadius: radius)
-                .strokeBorder(.white.opacity(0.12), lineWidth: 1)
-        }
-        .frame(width: size, height: size)
-        .overlay(alignment: .bottomTrailing) {
-            Image("RBadge")
-                .resizable()
-                .scaledToFill()
-                .frame(width: badge, height: badge)
-                .clipShape(RoundedRectangle(cornerRadius: badge * 0.30))
-                .overlay {
-                    RoundedRectangle(cornerRadius: badge * 0.30)
-                        .strokeBorder(.white.opacity(0.18), lineWidth: 1)
-                }
-                .offset(x: 3, y: 3)
         }
     }
 }

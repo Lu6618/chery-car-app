@@ -5,8 +5,9 @@ import Foundation
 /// 之间，组件格自身的 busy 呈现要等 Intent 的 perform 返回才落
 /// 地（Lu 在 v137、v149 两版真机复现「执行期间没变化、完成才
 /// 变」）——Live Activity 是系统保证实时刷新的表面，专补这段
-/// 空窗：点下即起活动显示「〈动作〉执行中」，完成变成功态、
-/// 失败显原因摘要，停留约 4 秒后自动结束。
+/// 空窗：点下即起活动显示「〈动作〉执行中」，完成时先 update
+/// 推终态（成功态 / 失败显原因摘要），停留约 4.5 秒后再 end
+/// 收尾（v152 两步走，见 finish）。
 ///
 /// 为什么起活动必须走 App 进程（实据）：苹果 Activity 文档明载
 /// 「Live Activity 只能在 app 处于前台时启动，除非通过
@@ -87,9 +88,14 @@ enum CarActivityManager {
         return try? Activity.request(attributes: attributes, content: content, pushType: nil)
     }
 
-    /// 收尾：把活动推到终态（成功/失败 + 文案），停留约 4 秒后
-    /// 由系统自动移除（dismissalPolicy .after）——进程不必为这
-    /// 4 秒存活。
+    /// 收尾（v152 改两步走）：先 activity.update 把岛明确推到
+    /// 终态面（成功绿盘 / 失败琥珀盘 + 结果文案，三面齐翻），
+    /// 停留约 4.5 秒后再 activity.end 收尾。v150/v151 的一步式
+    /// end(终态内容, .after 4s) 在 Lu 真机上终态没被注意到——
+    /// 终态内容随 end 一起下发时系统可能直接按结束处理、终态
+    /// 面一闪而过甚至不展示；update 是独立的内容推送，送达
+    /// 不依赖结束时机。代价：App 进程要为这 4.5 秒保活（组件
+    /// Intent 在 App 进程后台执行，短时保活可接受）。
     static func finish(_ activity: Activity<CarControlActivityAttributes>?,
                        success: Bool, message: String) async {
         guard let activity else { return }
@@ -97,7 +103,9 @@ enum CarActivityManager {
             state: CarControlActivityAttributes.ContentState(
                 phase: success ? .succeeded : .failed, message: message),
             staleDate: nil)
-        await activity.end(content, dismissalPolicy: .after(Date().addingTimeInterval(4)))
+        await activity.update(content)
+        try? await Task.sleep(nanoseconds: 4_500_000_000)
+        await activity.end(content, dismissalPolicy: .immediate)
     }
 
     /// v151 车辆语境：从 App Group 快照（与 WidgetBridge.write
