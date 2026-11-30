@@ -115,3 +115,52 @@ enum WidgetButtonsConfig {
         WidgetCenter.shared.reloadAllTimelines()
     }
 }
+
+/// 小组件数据配置（v140，设置页「组件数据」）：用户选哪些车辆数据、
+/// 什么顺序显示在组件的数据网格里，存 App Group 供小组件 Provider
+/// 读（组件侧 Provider.loadDataIDs 同键同缺省）；每次变更立刻
+/// reloadAllTimelines 生效。数据池 = 快照已有字段（油量 / 续航 /
+/// 平均油耗 / 总里程 / 车门 / 车窗 / 空调），不造新数据；与「小组件
+/// 按钮」同一套多选 + ≡ 拖柄整行排序交互。缺省 = 现状集合四项
+/// （油量 / 续航 / 平均油耗 / 总里程——大号原数据区与中号分栏的并集，
+/// 车门 / 车窗默认仍走大号状态徽标行，不重复显示）。
+enum WidgetDataConfig {
+    static let key = "widgetData.v1"
+    static let defaultIDs = ["oil", "range", "fuel", "odometer"]
+
+    struct Item: Identifiable {
+        let id: String
+        let name: String
+        let icon: String
+    }
+
+    /// 数据池（顺序 = 设置页「全部数据」的陈列序）
+    static let pool: [Item] = [
+        Item(id: "oil", name: "油量", icon: "fuelpump"),
+        Item(id: "range", name: "续航里程", icon: "road.lanes"),
+        Item(id: "fuel", name: "平均油耗", icon: "gauge"),
+        Item(id: "odometer", name: "总里程", icon: "speedometer"),
+        Item(id: "door", name: "车门状态", icon: "door.left.hand.closed"),
+        Item(id: "window", name: "车窗状态", icon: "macwindow"),
+        Item(id: "air", name: "空调状态", icon: "snowflake"),
+    ]
+
+    static func item(_ id: String) -> Item? { pool.first { $0.id == id } }
+
+    /// 当前选定序：键不存在 → 缺省四项；存在（含空数组）→ 照存的读
+    /// （空 = 用户明确一个都不显示），顺手滤掉已下线的 ID
+    static func load() -> [String] {
+        guard let defaults = UserDefaults(suiteName: WidgetBridge.groupID),
+              let arr = defaults.array(forKey: key) as? [String] else {
+            return defaultIDs
+        }
+        let valid = Set(pool.map(\.id))
+        return arr.filter { valid.contains($0) }
+    }
+
+    static func save(_ ids: [String]) {
+        guard let defaults = UserDefaults(suiteName: WidgetBridge.groupID) else { return }
+        defaults.set(ids, forKey: key)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+}

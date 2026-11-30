@@ -46,6 +46,18 @@ struct SettingsView: View {
     /// v137 小组件按钮：选定动作 ID 序（存 App Group，进页时读回；
     /// 每次增删/排序立刻落盘 + 重载组件时间线）
     @State private var widgetButtonIDs: [String] = WidgetButtonsConfig.defaultIDs
+    /// v140 组件数据：选定数据 ID 序（存 App Group，进页时读回；
+    /// 与小组件按钮同一套多选 + 拖动排序、立刻落盘生效）
+    @State private var widgetDataIDs: [String] = WidgetDataConfig.defaultIDs
+    /// v140 车模姿态：组件车图的方位 / 俯仰增量（存本机，与
+    /// CarShowcase 的 @AppStorage 同键；默认 (0, 0) = 出厂取景）。
+    /// 姿态卡里拖动先改草稿值（预览实时跟随），松手才写这两个
+    /// 存储值——CarShowcase 收到变化才重渲组件车图，不逐帧重渲
+    @AppStorage("app.widgetPoseYaw") private var poseYaw = 0.0
+    @AppStorage("app.widgetPosePitch") private var posePitch = 0.0
+    @State private var poseDraftYaw = 0.0
+    @State private var poseDraftPitch = 0.0
+    @State private var poseDragStart: (yaw: Double, pitch: Double)?
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
 
     /// 结果通知开关的 App Group 落点（与扩展 ControlClient 同组同键）
@@ -56,6 +68,7 @@ struct SettingsView: View {
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim
         case plate, pin, background, amap, notify, carName, shortcuts, widgetButtons
+        case widgetData, carPose
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -72,6 +85,8 @@ struct SettingsView: View {
             case .carName: return "自定义车名"
             case .shortcuts: return "快捷指令"
             case .widgetButtons: return "小组件按钮"
+            case .widgetData: return "组件数据"
+            case .carPose: return "车模姿态"
             }
         }
     }
@@ -108,6 +123,12 @@ struct SettingsView: View {
                     menuRow("小组件按钮", value: "\(widgetButtonIDs.count) 个") {
                         activeSheet = .widgetButtons
                     }
+                    menuRow("组件数据", value: "\(widgetDataIDs.count) 项") {
+                        activeSheet = .widgetData
+                    }
+                    menuRow("车模姿态", value: poseSummary) {
+                        activeSheet = .carPose
+                    }
                     navRow(title: "账号", value: "账号 / 退出登录") { go(.profile) }
                 }
                 .entrance(1)
@@ -123,6 +144,7 @@ struct SettingsView: View {
                 notifyEnabled = v
             }
             widgetButtonIDs = WidgetButtonsConfig.load()
+            widgetDataIDs = WidgetDataConfig.load()
             Task { await refreshAuthStatus() }
         }
         .sheet(item: $activeSheet) { kind in
@@ -286,6 +308,8 @@ struct SettingsView: View {
             case .carName: carNameCard
             case .shortcuts: shortcutsCard
             case .widgetButtons: widgetButtonsCard
+            case .widgetData: widgetDataCard
+            case .carPose: carPoseCard
             }
             Spacer(minLength: 0)
         }
@@ -299,34 +323,26 @@ struct SettingsView: View {
 
     // MARK: 小组件按钮（v137：多选 + 拖动排序，存 App Group 立刻生效）
 
-    /// 已选区（按渲染序，v139 起排序只走行右「≡」拖动柄：只有柄挂
-    /// draggable、按住柄拖动换位，行身不是按钮、点按不误触；取消选择
+    /// 已选区（按渲染序，排序走行右「≡」拖动柄——v140 改整行跟手
+    /// 拖拽，见 DragReorderList；行身不是按钮、点按不误触；取消选择
     /// 走下方全部动作区）+ 全部动作池（点按切换选/不选）；每次增删/
     /// 排序立刻落盘 App Group 并重载组件时间线，不用等。截断口径在卡尾注明
     private var widgetButtonsCard: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("已选按钮 · 按住 ≡ 拖动排序")
+                Text("已选按钮 · 按住 ≡ 拖动整行排序")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.dimText)
                     .tracking(1.2)
-                VStack(spacing: 8) {
-                    if widgetButtonIDs.isEmpty {
-                        Text("未选择任何按钮，组件上不显示按钮行")
-                            .font(.system(size: 13))
-                            .foregroundStyle(Color.dimText)
-                            .padding(.vertical, 6)
-                    }
-                    ForEach(widgetButtonIDs, id: \.self) { id in
-                        if let item = WidgetButtonsConfig.item(id) {
-                            selectedWidgetButtonRow(item)
-                                .dropDestination(for: String.self) { dropped, _ in
-                                    guard let dragged = dropped.first else { return false }
-                                    swapWidgetButtons(dragged, with: id)
-                                    return true
-                                } isTargeted: { _ in }
-                        }
-                    }
+                if widgetButtonIDs.isEmpty {
+                    Text("未选择任何按钮，组件上不显示按钮行")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.vertical, 6)
+                } else {
+                    DragReorderList(ids: $widgetButtonIDs, nameIcon: { id in
+                        WidgetButtonsConfig.item(id).map { ($0.name, $0.icon) }
+                    }, onCommit: { WidgetButtonsConfig.save(widgetButtonIDs) })
                 }
                 Text("全部动作")
                     .font(.system(size: 12, weight: .medium))
@@ -342,38 +358,6 @@ struct SettingsView: View {
                     .foregroundStyle(Color.dimText)
             }
         }
-    }
-
-    /// 已选区行（v139）：行身不是按钮（点按既不切换也不触发拖动），
-    /// 右侧「≡」拖动柄占掉原绿勾的位置——只有柄挂 draggable，按住柄
-    /// 直接拖动换位、无需先进编辑模式；取消选择走下方「全部动作」区
-    private func selectedWidgetButtonRow(_ item: WidgetButtonsConfig.Item) -> some View {
-        HStack(spacing: 10) {
-            Image(systemName: item.icon)
-                .font(.system(size: 15, weight: .light))
-                .frame(width: 24)
-            Text(item.name)
-                .font(.system(size: 14.5))
-            Spacer()
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(Color.dimText)
-                .frame(width: 44, height: 30)
-                .contentShape(Rectangle())
-                .draggable(item.id)
-        }
-        .foregroundStyle(Color.softWhite)
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .background(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .fill(Color.softWhite.opacity(0.10))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14, style: .continuous)
-                .strokeBorder(Color.hairline, lineWidth: 1)
-        )
-        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func widgetButtonRow(_ item: WidgetButtonsConfig.Item, selected: Bool) -> some View {
@@ -416,13 +400,173 @@ struct SettingsView: View {
         WidgetButtonsConfig.save(widgetButtonIDs)
     }
 
-    /// 拖放落位：与九宫格 swapTiles 同口径，交换两项并立刻落盘
-    private func swapWidgetButtons(_ dragged: String, with target: String) {
-        guard dragged != target,
-              let from = widgetButtonIDs.firstIndex(of: dragged),
-              let to = widgetButtonIDs.firstIndex(of: target) else { return }
-        widgetButtonIDs.swapAt(from, to)
-        WidgetButtonsConfig.save(widgetButtonIDs)
+    // MARK: 组件数据（v140：多选 + 拖动排序，与小组件按钮同机制同交互）
+
+    /// 已选区（整行跟手拖拽，DragReorderList）+ 全部数据池（点按
+    /// 切换）；每次增删/排序立刻落盘 App Group 并重载组件时间线。
+    /// 数据池只含快照已有字段，不造数。截断与让位口径在卡尾注明
+    private var widgetDataCard: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("已选数据 · 按住 ≡ 拖动整行排序")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.dimText)
+                    .tracking(1.2)
+                if widgetDataIDs.isEmpty {
+                    Text("未选择任何数据，组件上不显示数据区")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.vertical, 6)
+                } else {
+                    DragReorderList(ids: $widgetDataIDs, nameIcon: { id in
+                        WidgetDataConfig.item(id).map { ($0.name, $0.icon) }
+                    }, onCommit: { WidgetDataConfig.save(widgetDataIDs) })
+                }
+                Text("全部数据")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.dimText)
+                    .tracking(1.2)
+                VStack(spacing: 8) {
+                    ForEach(WidgetDataConfig.pool) { item in
+                        widgetDataRow(item, selected: widgetDataIDs.contains(item.id))
+                    }
+                }
+                Text("小号组件显示前 4 项、中号与大号前 6 项，超出的按顺序截断。车门状态选入数据区后，组件顶部的锁车徽章与状态徽标自动让位，不重复显示。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.dimText)
+            }
+        }
+    }
+
+    private func widgetDataRow(_ item: WidgetDataConfig.Item, selected: Bool) -> some View {
+        Button {
+            toggleWidgetData(item.id)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 15, weight: .light))
+                    .frame(width: 24)
+                Text(item.name)
+                    .font(.system(size: 14.5))
+                Spacer()
+                Image(systemName: selected ? "checkmark.circle.fill" : "plus.circle")
+                    .font(.system(size: 17))
+                    .foregroundStyle(selected ? Color.mint : Color.dimText)
+            }
+            .foregroundStyle(Color.softWhite)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.softWhite.opacity(selected ? 0.10 : 0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.hairline, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    private func toggleWidgetData(_ id: String) {
+        if let idx = widgetDataIDs.firstIndex(of: id) {
+            widgetDataIDs.remove(at: idx)
+        } else {
+            widgetDataIDs.append(id)
+        }
+        WidgetDataConfig.save(widgetDataIDs)
+    }
+
+    // MARK: 车模姿态（v140：拖定组件车图的渲染角度）
+
+    /// 姿态预览（与组件车图同管线同机位公式，所见即所得）+ 拖动
+    /// 手势：横拖转方位（全周）、纵拖调俯仰（增量钳 −12…30）。拖动
+    /// 中只改草稿值驱动预览，松手才写 @AppStorage——CarShowcase
+    /// 经 SceneCarView 把角度透传给离屏渲染、去重后重渲一次组件
+    /// 车图并重载时间线，不逐帧重渲
+    private var carPoseCard: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let url = CarShowcase.modelURL {
+                WidgetCarPosePreview(
+                    modelURL: url,
+                    paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
+                    plate: posePlate,
+                    appearance: poseAppearance,
+                    lightCount: lightCount,
+                    yawDeg: poseDraftYaw,
+                    pitchDeg: poseDraftPitch)
+                    .frame(height: 190)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                        .strokeBorder(Color.hairline, lineWidth: 1))
+                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .gesture(poseDragGesture)
+                Text("拖动车模选角度：左右拖转一圈、上下拖调俯仰。松手即保存，桌面小组件上的车图随之换成这个姿态；首页车模不受影响。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+                HStack {
+                    Text("方位 \(Int(poseDraftYaw.rounded()))° · 俯仰 \(Int(poseDraftPitch.rounded()))°")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                    Spacer()
+                    Button("恢复默认") {
+                        poseDraftYaw = 0
+                        poseDraftPitch = 0
+                        poseYaw = 0
+                        posePitch = 0
+                    }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                    .buttonStyle(PressableButtonStyle())
+                }
+            } else {
+                Text("模型文件缺失，无法预览姿态")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.dimText)
+            }
+        }
+        .onAppear {
+            poseDraftYaw = poseYaw
+            poseDraftPitch = posePitch
+        }
+    }
+
+    /// 预览车牌：与首页 CarShowcase.effectivePlate 同口径（自设优先）
+    private var posePlate: String {
+        plateNumber.isEmpty ? (store.session?.plate ?? "苏U·5WX81") : plateNumber
+    }
+
+    /// 预览外观参数组：与首页 CarShowcase.appearance 同口径
+    private var poseAppearance: ModelAppearance {
+        ModelAppearance(
+            interior: InteriorTint(rawValue: interiorTint) ?? .original,
+            ambient: AmbientColor(rawValue: ambientColor) ?? .off,
+            rim: RimColor(rawValue: rimColor) ?? .silver,
+            caliper: CaliperColor(rawValue: caliperColor) ?? .original)
+    }
+
+    private var poseDragGesture: some Gesture {
+        DragGesture(minimumDistance: 2)
+            .onChanged { v in
+                if poseDragStart == nil {
+                    poseDragStart = (yaw: poseDraftYaw, pitch: poseDraftPitch)
+                }
+                guard let start = poseDragStart else { return }
+                var y = (start.yaw + Double(v.translation.width) * 0.45)
+                    .truncatingRemainder(dividingBy: 360)
+                if y < 0 { y += 360 }
+                poseDraftYaw = y
+                poseDraftPitch = min(max(start.pitch + Double(v.translation.height) * 0.22, -12), 30)
+            }
+            .onEnded { _ in
+                poseDragStart = nil
+                poseYaw = poseDraftYaw
+                posePitch = poseDraftPitch
+            }
     }
 
     // MARK: 色圈（车漆与背景色共用）
@@ -696,6 +840,11 @@ struct SettingsView: View {
         }
     }
 
+    /// 车模姿态条目摘要（v140）：出厂角度与已自定义两态
+    private var poseSummary: String {
+        (poseYaw == 0 && posePitch == 0) ? "默认角度" : "已自定义"
+    }
+
     // MARK: 通知（v111：结果通知开关存 App Group，扩展发通知前读；系统权限只读展示）
 
     /// 条目摘要：「结果通知 开 / 系统 已允许」口径
@@ -905,5 +1054,120 @@ struct SettingsView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+    }
+}
+
+// MARK: - 已选区整行拖拽（v140，Lu 定：拖动排序时整行跟手）
+
+/// 已选列表的整行跟手拖拽（「小组件按钮」「组件数据」两处共用）：
+/// 行右「≡」柄长按 0.18 秒激活拖拽——被拖的**整行**浮起（底色
+/// 加深 + 阴影 + 微放大 + zIndex 置顶），严格跟随手指纵向位移；
+/// 手指跨过一行行距时数组即时重排、其余行带动画让位，拖行偏移
+/// 按新旧序号差逐行补偿，行身始终贴在手指下不脱节；松手落位。
+/// v139 的 .draggable 只把柄图标做拖影、落位才 swap 两项，
+/// 不是整行跟手，本组件整套替换之。行高定值（44）+ 行距定值
+/// （8）使行距步长确定，跨行判定不依赖运行时测量。
+private struct DragReorderList: View {
+    @Binding var ids: [String]
+    /// ID →（名称, 图标）：两个配置池的行内容都只是图标 + 名称
+    let nameIcon: (String) -> (name: String, icon: String)?
+    /// 每次换位与落位后调用（父视图落盘 + 重载组件）
+    let onCommit: () -> Void
+
+    @State private var dragID: String?
+    @State private var startIndex = 0
+    @State private var translation: CGFloat = 0
+
+    private let rowHeight: CGFloat = 44
+    private let rowSpacing: CGFloat = 8
+    private var stride: CGFloat { rowHeight + rowSpacing }
+
+    var body: some View {
+        VStack(spacing: rowSpacing) {
+            ForEach(ids, id: \.self) { id in
+                if let ni = nameIcon(id) {
+                    row(id: id, name: ni.name, icon: ni.icon)
+                }
+            }
+        }
+    }
+
+    private func row(id: String, name: String, icon: String) -> some View {
+        let isDragging = dragID == id
+        let idx = ids.firstIndex(of: id) ?? 0
+        // 拖行偏移 = 手指位移 − 已跨行数 × 行距：数组重排后布局位置
+        // 每跨一行跳一格，偏移同步补偿，行身不跳、不与手指脱节
+        let yOff = isDragging ? translation - CGFloat(idx - startIndex) * stride : 0
+        return HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .light))
+                .frame(width: 24)
+            Text(name)
+                .font(.system(size: 14.5))
+            Spacer()
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color.dimText)
+                .frame(width: 44, height: 30)
+                .contentShape(Rectangle())
+                .gesture(dragGesture(for: id))
+        }
+        .foregroundStyle(Color.softWhite)
+        .padding(.horizontal, 12)
+        .frame(height: rowHeight)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.softWhite.opacity(isDragging ? 0.16 : 0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.hairline, lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .scaleEffect(isDragging ? 1.02 : 1)
+        .shadow(color: .black.opacity(isDragging ? 0.35 : 0),
+                radius: isDragging ? 10 : 0, y: isDragging ? 4 : 0)
+        .offset(y: yOff)
+        .zIndex(isDragging ? 1 : 0)
+    }
+
+    /// 长按激活 + 拖动（长按先行让外层 ScrollView 的滚动手势
+    /// 让位）；跨行即重排（带动画让位）并回调落盘，落位再存一次
+    private func dragGesture(for id: String) -> some Gesture {
+        LongPressGesture(minimumDuration: 0.18)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .global))
+            .onChanged { value in
+                switch value {
+                case .first(true):
+                    if dragID == nil {
+                        dragID = id
+                        startIndex = ids.firstIndex(of: id) ?? 0
+                        translation = 0
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    }
+                case .second(true, let drag):
+                    guard dragID == id, let drag else { return }
+                    translation = drag.translation.height
+                    let steps = Int((translation / stride).rounded())
+                    let target = min(max(startIndex + steps, 0), ids.count - 1)
+                    if let cur = ids.firstIndex(of: id), cur != target {
+                        withAnimation(.easeInOut(duration: 0.18)) {
+                            ids.move(fromOffsets: IndexSet(integer: cur),
+                                     toOffset: target > cur ? target + 1 : target)
+                        }
+                        onCommit()
+                    }
+                default:
+                    break
+                }
+            }
+            .onEnded { _ in
+                guard dragID == id else { return }
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    dragID = nil
+                    translation = 0
+                }
+                onCommit()
+            }
     }
 }

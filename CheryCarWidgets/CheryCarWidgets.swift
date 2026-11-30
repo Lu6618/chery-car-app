@@ -48,6 +48,39 @@ struct Snapshot: Codable {
     }
     var windowText: String { windowsClosed ? "已关闭" : "未关闭" }
     var fuelRangeText: String { "油量 \(oilSurplus)% · 续航 \(mileageSurplus) km" }
+
+    // MARK: v140 可配置数据网格（设置页「组件数据」选定项 → 网格格子；
+    // ID 与主 App WidgetDataConfig.pool 一致，值全部取快照已有字段）
+
+    /// 数据项短标签（网格格内 label，比设置页池名更短）
+    func dataLabel(_ id: String) -> String {
+        switch id {
+        case "oil": return "油量"
+        case "range": return "续航"
+        case "fuel": return "平均油耗"
+        case "odometer": return "总里程"
+        case "door": return "车门"
+        case "window": return "车窗"
+        case "air": return "空调"
+        default: return ""
+        }
+    }
+
+    /// 数据项显示值 + 单位（单位 nil = 纯文本值，如状态类）
+    func dataValue(_ id: String) -> (value: String, unit: String?) {
+        switch id {
+        case "oil": return (oilSurplus, "%")
+        case "range": return (mileageSurplus, "km")
+        case "fuel":
+            let v = averageFuel ?? ""
+            return ((v.isEmpty || v == "-") ? "—" : v, "L/100km")
+        case "odometer": return (odometer, "km")
+        case "door": return (doorText, nil)
+        case "window": return (windowText, nil)
+        case "air": return (airText, nil)
+        default: return ("—", nil)
+        }
+    }
 }
 
 // MARK: - Timeline
@@ -64,6 +97,9 @@ struct Entry: TimelineEntry {
     let busy: String?
     /// v137 可配置按钮：设置页选定的动作 ID 序（App Group 读，缺省四件）
     let buttons: [String]
+    /// v140 可配置数据：设置页「组件数据」选定的数据 ID 序
+    /// （App Group 读，缺省 = 油量/续航/平均油耗/总里程）
+    let dataIDs: [String]
 }
 
 struct Provider: TimelineProvider {
@@ -116,18 +152,36 @@ struct Provider: TimelineProvider {
         return arr.filter { knownButtons.contains($0) }
     }
 
+    /// v140 可配置数据（设置页「组件数据」写 App Group，主 App 侧
+    /// WidgetDataConfig 与此处同键同缺省）：缺省 = 现状四项；
+    /// 键存在但为空数组 = 用户明确一个都不显示，照空渲染不回退缺省
+    static let dataKey = "widgetData.v1"
+    static let defaultDataIDs = ["oil", "range", "fuel", "odometer"]
+    static let knownDataIDs: Set<String> = ["oil", "range", "fuel", "odometer",
+                                            "door", "window", "air"]
+    static func loadDataIDs() -> [String] {
+        guard let defaults = UserDefaults(suiteName: groupID),
+              let arr = defaults.array(forKey: dataKey) as? [String] else {
+            return defaultDataIDs
+        }
+        return arr.filter { knownDataIDs.contains($0) }
+    }
+
     func placeholder(in context: Context) -> Entry {
-        Entry(date: Date(), snap: nil, car: nil, busy: nil, buttons: Self.defaultButtons)
+        Entry(date: Date(), snap: nil, car: nil, busy: nil,
+              buttons: Self.defaultButtons, dataIDs: Self.defaultDataIDs)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
         completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
-                         busy: Self.busyAction(), buttons: Self.loadButtons()))
+                         busy: Self.busyAction(), buttons: Self.loadButtons(),
+                         dataIDs: Self.loadDataIDs()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
         let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
-                          busy: Self.busyAction(), buttons: Self.loadButtons())
+                          busy: Self.busyAction(), buttons: Self.loadButtons(),
+                          dataIDs: Self.loadDataIDs())
         let next = Date().addingTimeInterval(1800) // 30 分钟兜底刷新
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -210,6 +264,53 @@ struct WidgetView: View {
         return "更新于 \(f.string(from: Date(timeIntervalSince1970: s.updatedAt)))"
     }
 
+    // MARK: v140 数据网格（Lu 定：规整等宽网格替掉主次悬殊的艺术排版；
+    // label 在上、值在下，等宽分栏对齐成线；油量格内带量条。
+    // 渲染集合 = 设置页「组件数据」选定序，各尺寸按格数截断：
+    // 小号 2 列 × 2 行 = 前 4 项 / 中号 2 列 × 3 行 = 前 6 项 /
+    // 大号 3 列 × 2 行 = 前 6 项）
+
+    /// 数据格：label（上）→ 值 + 单位（下）→ 油量格再挂一条量条
+    private func dataCell(_ id: String, _ s: Snapshot, valueSize: CGFloat) -> some View {
+        let dv = s.dataValue(id)
+        return VStack(alignment: .leading, spacing: 1) {
+            Text(s.dataLabel(id))
+                .font(.system(size: 9.5))
+                .foregroundStyle(sub)
+                .lineLimit(1)
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(dv.value)
+                    .font(.system(size: valueSize, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                if let unit = dv.unit {
+                    Text(unit)
+                        .font(.system(size: 9))
+                        .foregroundStyle(sub)
+                        .lineLimit(1)
+                }
+            }
+            if id == "oil" {
+                fuelBar(s)
+                    .frame(height: 4)
+                    .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    /// 等宽网格本体：列数与字号由各尺寸传入，行距统一
+    private func dataGrid(_ s: Snapshot, ids: [String], columns: Int,
+                          valueSize: CGFloat) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns),
+                  alignment: .leading, spacing: 7) {
+            ForEach(ids, id: \.self) { id in
+                dataCell(id, s, valueSize: valueSize)
+            }
+        }
+    }
+
     private var emptyView: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text("瑞云智行")
@@ -227,40 +328,27 @@ struct WidgetView: View {
         .widgetURL(URL(string: "cherycar://status"))
     }
 
-    // 小号（v137 重排、v139 油量组改纵排）：车名 + 锁车徽章一行 /
-    // 车图独占一行 / 油量组（大字 % 一行 → 量条整行宽 → 续航一行，
-    // 三者成组左对齐）/ 图标行（可配置按钮）收底。
-    // v139：旧版油量三件挤一行（% + 50pt 短量条 + 续航），量条孤零零；
-    // 改纵排后量条吃整行宽、三件成组。纵排多占的高由车图 38→30 与
-    // 全局间距 6→5 匀回，总高仍入小号框
+    // 小号（v140）：车名（字号调小）+ 锁车徽章一行 / 车图放大独占
+    // 一行 / 数据网格（2 列 × 2 行 = 选定前 4 项，label 上值下；
+    // 车门状态选入网格时顶部锁车徽章让位、不重复显示）/ 图标行
+    // （可配置按钮）收底。v139 的油量纵排组并入统一网格
     private func smallView(_ s: Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(carName)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(ink)
                     .lineLimit(1)
                 Spacer()
-                lockPill(s)
+                if !entry.dataIDs.prefix(4).contains("door") {
+                    lockPill(s)
+                }
             }
             carPic
-                .frame(height: 30)
+                .frame(height: 40)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .firstTextBaseline, spacing: 2) {
-                    Text(s.oilSurplus)
-                        .font(.system(size: 24, weight: .light))
-                        .foregroundStyle(ink)
-                    Text("% 油量")
-                        .font(.system(size: 10))
-                        .foregroundStyle(sub)
-                }
-                fuelBar(s)
-                    .frame(height: 4)
-                Text("续航 \(s.mileageSurplus) km")
-                    .font(.system(size: 10))
-                    .foregroundStyle(sub)
-                    .lineLimit(1)
+            if !entry.dataIDs.isEmpty {
+                dataGrid(s, ids: Array(entry.dataIDs.prefix(4)), columns: 2, valueSize: 14.5)
             }
             Divider().background(Color.black.opacity(0.06))
             iconRow(s)
@@ -411,37 +499,23 @@ struct WidgetView: View {
         }
     }
 
-    // 中号（v137 同语言对齐）：左车图 + 车名；右 = 油量主角行（大 % +
-    // 续航）→ 油量条 → 油耗/总里程/状态三项分栏；下排可配置按钮行
+    // 中号（v140）：左列车图（放大）+ 车名（调小）；右 = 数据网格
+    // （2 列 × 3 行 = 选定前 6 项，与小/大号同一套网格语言）；
+    // 下排可配置按钮行。v137 的油量主角行 + 三项分栏并入统一网格
     private func mediumView(_ s: Snapshot) -> some View {
         VStack(spacing: 10) {
-            HStack(spacing: 12) {
+            HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
                     carPic
-                        .frame(height: 54)
+                        .frame(height: 64)
                     Text(carName)
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(ink)
                         .lineLimit(1)
                 }
-                .frame(width: 126, alignment: .leading)
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(s.oilSurplus)
-                            .font(.system(size: 24, weight: .light))
-                            .foregroundStyle(ink)
-                        Text("% · 续航 \(s.mileageSurplus) km")
-                            .font(.system(size: 11))
-                            .foregroundStyle(sub)
-                            .lineLimit(1)
-                    }
-                    fuelBar(s)
-                        .frame(height: 4)
-                    HStack(spacing: 0) {
-                        miniStat("油耗", s.fuelText)
-                        miniStat("总里程", "\(s.odometer) km")
-                        miniStat("状态", s.statusText)
-                    }
+                .frame(width: 132, alignment: .leading)
+                if !entry.dataIDs.isEmpty {
+                    dataGrid(s, ids: Array(entry.dataIDs.prefix(6)), columns: 2, valueSize: 15)
                 }
                 Spacer()
             }
@@ -450,77 +524,50 @@ struct WidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    /// 分栏小数据（值在上、标签在下，与大号 dataCol 同语言的紧凑版）
-    private func miniStat(_ label: String, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 1) {
-            Text(value)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.8)
-            Text(label)
-                .font(.system(size: 9.5))
-                .foregroundStyle(sub)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    // 大号（v137 重排，治溢出；v139 再调）：层级 = 头部（车图 + 车名/
-    // 车牌/锁车徽章）→ 数据区（油量大字 + 量条做主角，续航/油耗/
-    // 总里程三栏并排）→ 状态区（车门/车窗圆点徽标并排 + 更新时间
-    // 同行弱化）→ 可配置按钮区收底（v139 起最多 3 排 × 4 = 12）。
-    // v139 两点：① 区块间改 Spacer(minLength:) 摊匀纵向留白——v137
-    // 定值间距下多余高度全沉到第二排按钮下方、整版头重脚轻；Spacer
-    // 在框内把余量均分到三个间隔，内容上下分布均衡。② 按钮 3 排
-    // （>8 个）时启用紧凑档：车图 64→52、油量字 30→27、区块 Spacer
-    // 下限 10→8、按钮格纵向内边距 8→6、排距 8→7，最坏构成（3 排）
-    // 总高 ≈ 340pt，仍完整入框不裁切
+    // 大号（v140）：层级 = 头部（车图放大 + 车名调小/车牌/锁车徽章）
+    // → 数据网格（3 列 × 2 行 = 选定前 6 项，label 上值下；车门/
+    // 车窗选入网格后，头部锁车徽章与状态徽标行对应项自动让位、
+    // 不重复显示同一数据）→ 状态行（未入网格的车门/车窗徽标 +
+    // 更新时间弱化）→ 可配置按钮区收底（最多 3 排 × 4 = 12）。
+    // 区块间 Spacer(minLength:) 摊匀纵向留白（v139）；按钮 3 排
+    // （>8 个）时紧凑档：车图 92→72、Spacer 下限 10→8、按钮格
+    // 纵向内边距 8→6、排距 8→7，最坏构成总高仍入框不裁切
     private func largeView(_ s: Snapshot) -> some View {
         let compact = entry.buttons.count > 8
+        let gridIDs = Array(entry.dataIDs.prefix(6))
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 carPic
-                    .frame(height: compact ? 52 : 64)
+                    .frame(height: compact ? 72 : 92)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(carName)
-                        .font(.system(size: 16, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(ink)
                         .lineLimit(1)
                     Text(s.plate)
                         .font(.system(size: 11.5))
                         .foregroundStyle(sub)
                         .lineLimit(1)
-                    lockPill(s)
+                    if !gridIDs.contains("door") {
+                        lockPill(s)
+                    }
                 }
                 Spacer()
             }
             Spacer(minLength: compact ? 8 : 10)
-            VStack(alignment: .leading, spacing: compact ? 6 : 7) {
-                HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(s.oilSurplus)
-                        .font(.system(size: compact ? 27 : 30, weight: .light))
-                        .foregroundStyle(ink)
-                    Text("% 油量")
-                        .font(.system(size: 11))
-                        .foregroundStyle(sub)
-                }
-                fuelBar(s)
-                    .frame(height: 6)
-                HStack(spacing: 0) {
-                    dataCol("续航", s.mileageSurplus, "km")
-                    Divider().frame(height: 30)
-                    dataCol("油耗", fuelValue(s), "L/100km")
-                    Divider().frame(height: 30)
-                    dataCol("总里程", s.odometer, "km")
-                }
-                .padding(.top, 2)
+            if !gridIDs.isEmpty {
+                dataGrid(s, ids: gridIDs, columns: 3, valueSize: 16.5)
             }
             Spacer(minLength: compact ? 8 : 10)
             HStack(spacing: 8) {
-                statusBadge(text: "车门 \(s.doorText)",
-                            tint: s.doorLock == "0" ? mint : (s.doorLock == "1" ? amber : sub))
-                statusBadge(text: "车窗 \(s.windowText)",
-                            tint: s.windowsClosed ? mint : amber)
+                if !gridIDs.contains("door") {
+                    statusBadge(text: "车门 \(s.doorText)",
+                                tint: s.doorLock == "0" ? mint : (s.doorLock == "1" ? amber : sub))
+                }
+                if !gridIDs.contains("window") {
+                    statusBadge(text: "车窗 \(s.windowText)",
+                                tint: s.windowsClosed ? mint : amber)
+                }
                 Spacer()
                 Text(updatedText(s))
                     .font(.system(size: 10))
@@ -531,33 +578,6 @@ struct WidgetView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .widgetURL(URL(string: "cherycar://status"))
-    }
-
-    /// 油耗纯数值（分栏用：averageFuel 原值，缺失/占位显「—」，单位由分栏带）
-    private func fuelValue(_ s: Snapshot) -> String {
-        let v = s.averageFuel ?? ""
-        return (v.isEmpty || v == "-") ? "—" : v
-    }
-
-    /// 数据分栏（值 + 单位在上、标签在下；三栏等宽、竖分隔线对齐成列）
-    private func dataCol(_ label: String, _ value: String, _ unit: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(value)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Text(unit)
-                    .font(.system(size: 9.5))
-                    .foregroundStyle(sub)
-            }
-            Text(label)
-                .font(.system(size: 10))
-                .foregroundStyle(sub)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 10)
     }
 
     /// 状态徽标（圆点 + 文案的胶囊，与锁车徽章同语言，替掉旧分隔线列表）
