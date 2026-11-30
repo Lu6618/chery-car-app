@@ -4,19 +4,19 @@ import WidgetKit
 
 /// 车辆展示区（首页中央，约屏幕 38% 高）。
 ///
-/// 真实 3D 路线：若 bundle 内存在艾瑞泽 8 模型文件（arrizo8.usdz/.obj/.stl/.scn，
-/// 放 CheryCar/Models/ 或资源根目录），用 SceneKit 呈现——真实光照/材质、
+/// 真实 3D 路线：模型文件就绪后用 SceneKit 呈现——真实光照/材质、
 /// 缓慢自转（交互暂停、3 秒后恢复）、拖动 360°、捏合缩放、双指双击进入
 /// 演示模式（v71 隐藏入口）。
+///
+/// v154（在线下载）：模型不再内置进包——生效车型的缓存文件就绪
+/// （ModelStore 校验通过）才建 SceneCarView；未就绪（未下载 /
+/// 下载中 / 失败）显示下载卡（进度 / 重试），下载完成自动切换
+/// 加载。不再有占位图回退（旧 HeroCar 羽化图分支已删）。
 ///
 /// v118（UI 大改）：俯视模式整套取消——单击车模不再切俯视，改回调
 /// HomeView 展开/收起首页控制层；展开进度经 liftProgress 下发，模型
 /// 随之平移上移 + 缩小（相机平移 + scale 插值，见 Coordinator.setLift）。
 /// 胎压不再在本视图叠加标签（改走首页顶部状态条，HomeView 绘制）。
-///
-/// 现状（本版）：三路公开来源均需账号登录才能下载模型（Sketchfab 401 /
-/// Cults 需登录 / GitHub 无模型文件），模型未取得 → 回退现有羽化银车图占位，
-/// 点图可展开四轮胎压面板（真实数据）。模型文件到位后放入包内即自动启用 3D。
 struct CarShowcase: View {
     /// 控制层展开进度（v118）：0 = 收起（首页常态）、1 = 展开。
     /// HomeView 点击切换的弹簧动画写它（v120：黑条拖动已删），本
@@ -76,7 +76,8 @@ struct CarShowcase: View {
     }
 
     @EnvironmentObject private var store: AppStore
-    @State private var showTires = false
+    /// v154：车模下载/缓存状态（订阅它，下载完成首页自动切到模型）
+    @ObservedObject private var modelStore = ModelStore.shared
 
     /// 模型车牌：用户在「我的」自设优先，留空用账号车牌
     private var effectivePlate: String {
@@ -90,9 +91,18 @@ struct CarShowcase: View {
     /// 打包逻辑 v142 抽到 CarModelState.real(from:)，与组件车图渲染共用同一份。
     private var modelState: CarModelState { CarModelState.real(from: store) }
 
+    /// v157：展示车型恒为艾瑞泽8（车型测试整条线已移除，只留
+    /// 一辆车）；只决定下面加载哪个模型文件，不影响车控
+    private var modelKind: CarModelKind { .arrizo8 }
+
     var body: some View {
-        ZStack {
-            if let url = Self.modelURL {
+        // v154：按生效车型的缓存阶段分流——就绪才建 3D 场景；
+        // 未就绪一律走下载卡（自动开下、进度、失败重试），
+        // 不再有占位图分支
+        let phase = modelStore.phase(for: modelKind)
+        return ZStack {
+            switch phase {
+            case .ready(let url):
                 SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
                              paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
@@ -108,97 +118,83 @@ struct CarShowcase: View {
                              acPanelOpen: acPanelOpen,
                              onBlankTap: onBlankTap,
                              modelState: modelState)
-            } else {
-                Image("HeroCar")
-                    .resizable()
-                    .scaledToFit()
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.3)) { showTires.toggle() }
+                    // 场景视图按车型标识整体重建（makeUIView 重新
+                    // 加载模型并设 rig 门控），不走 updateUIView
+                    .id(modelKind.rawValue)
+            case .missing, .downloading, .failed:
+                ModelDownloadOverlay(kind: modelKind, phase: phase,
+                                     bg: BgPalette.color(choice: bgChoice, customHex: bgCustomHex))
+            }
+        }
+    }
+
+}
+
+/// 车模下载卡（v154）：生效车型缓存未就绪时占首页车模区——
+/// 未下载自动开下（onAppear → ModelStore.ensure）、下载中显示
+/// 进度条 + 百分比、失败显示原因原文 + 重试按钮；下载完成由
+/// CarShowcase 的阶段派生自动切到 SceneCarView，本卡不做任何
+/// 占位图伪装。背景填当前页面底色，与 3D 场景背景同口径无缝。
+private struct ModelDownloadOverlay: View {
+    let kind: CarModelKind
+    let phase: ModelStore.Phase
+    let bg: Color
+
+    private var sizeText: String {
+        ByteCountFormatter.string(fromByteCount: Int64(kind.expectedBytes),
+                                  countStyle: .file)
+    }
+
+    var body: some View {
+        ZStack {
+            bg
+            VStack(spacing: 12) {
+                Image(systemName: "car.side")
+                    .font(.system(size: 40, weight: .light))
+                    .foregroundStyle(Color.dimText)
+                Text("\(kind.displayName) 车模")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                switch phase {
+                case .downloading(let p):
+                    ProgressView(value: p)
+                        .progressViewStyle(.linear)
+                        .tint(Color.mint)
+                        .frame(width: 220)
+                    Text("下载中 \(Int((p * 100).rounded()))% · 共 \(sizeText)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                case .failed(let msg):
+                    Text(msg)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 32)
+                    Button {
+                        ModelStore.shared.startDownload(kind)
+                    } label: {
+                        Text("重试")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.softWhite)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 7)
+                            .background(Capsule().fill(Color.softWhite.opacity(0.12)))
                     }
-                if showTires {
-                    VStack {
-                        Spacer()
-                        tireGrid
-                            .padding(.horizontal, 8)
-                            .padding(.bottom, 2)
-                    }
-                    .transition(.opacity)
+                    .buttonStyle(PressableButtonStyle())
+                default:
+                    Text("首次使用需联网下载（约 \(sizeText)），之后离线可用")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                    ProgressView()
+                        .tint(Color.dimText)
                 }
             }
         }
-    }
-
-    // MARK: - 模型探测（bundle 内任意 arrizo8 模型文件）
-
-    static var modelURL: URL? {
-        for ext in ["usdz", "obj", "stl", "scn"] {
-            guard let urls = Bundle.main.urls(forResourcesWithExtension: ext, subdirectory: nil)
-            else { continue }
-            if let hit = urls.first(where: { $0.lastPathComponent.lowercased().contains("arrizo") }) {
-                return hit
-            }
-            if let first = urls.first { return first }
-        }
-        return nil
-    }
-
-    // MARK: - 胎压（真实数据：kPa → bar 两位小数；温度字段存在才显示）
-
-    /// 胎压 + 胎温（真实字段：气压 leftFrontTyrekPa 等全称键；胎温 lFrontTyreTemp 等短前缀键，2026-11-27 抓包实证）
-    private func tireParts(kpa key: String, tempKey: String) -> (pressure: String, temp: String?) {
-        let raw = store.condStr(key)
-        let pressure = Double(raw).map { String(format: "%.2f", $0 / 100.0) } ?? "-"
-        let t = store.condStr(tempKey)
-        return (pressure, t == "-" ? nil : t)
-    }
-
-    private var lf: (pressure: String, temp: String?) { tireParts(kpa: "leftFrontTyrekPa", tempKey: "lFrontTyreTemp") }
-    private var rf: (pressure: String, temp: String?) { tireParts(kpa: "rightFrontTyrekPa", tempKey: "rFrontTyreTemp") }
-    private var lr: (pressure: String, temp: String?) { tireParts(kpa: "leftRearTyrekPa", tempKey: "lRearTyreTemp") }
-    private var rr: (pressure: String, temp: String?) { tireParts(kpa: "rightRearTyrekPa", tempKey: "rRearTyreTemp") }
-
-    /// 四角胎压（位置小字 + 气压大字 + 温度小字；v54 起加圆角框：tile 底 + 发丝描边，
-    /// 与状态卡/车控瓷砖同语言——Lu 要求。此前是仿参考图的无底衬裸排）
-    private func tireLabel(_ title: String, _ part: (pressure: String, temp: String?),
-                           alignment: HorizontalAlignment = .leading) -> some View {
-        VStack(alignment: alignment, spacing: 1) {
-            Text(title)
-                .font(.system(size: 9))
-                .foregroundStyle(Color.dimText)
-            Text(part.pressure)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Color.softWhite)
-            if let temp = part.temp {
-                Text("\(temp)°C")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.dimText)
-            }
-        }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: 11, style: .continuous).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous)
-            .strokeBorder(Color.hairline, lineWidth: 1))
-    }
-
-    /// 占位图模式的胎压面板（2×2）
-    private var tireGrid: some View {
-        HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 8) {
-                tireLabel("左前", lf, alignment: .leading)
-                tireLabel("左后", lr, alignment: .leading)
-            }
-            Spacer()
-            VStack(alignment: .trailing, spacing: 8) {
-                tireLabel("右前", rf, alignment: .trailing)
-                tireLabel("右后", rr, alignment: .trailing)
-            }
-        }
+        .onAppear { ModelStore.shared.ensure(kind) }
     }
 }
 
-// MARK: - SceneKit 视图（仅当模型文件在包内时才会实例化）
+// MARK: - SceneKit 视图（仅当模型缓存就绪时才会实例化）
 
 /// 模型状态快照（v66）：CarShowcase 从真实 condition 打包，Coordinator 据此驱动
 /// 车门/车窗/天窗/后备箱/车灯的展示动画。数组顺序统一为 左前/右前/左后/右后。
@@ -222,7 +218,7 @@ extension CarModelState {
     /// 真实车况 → 模型状态打包（v66 口径，v142 从 CarShowcase.modelState
     /// 抽出共用）：首页展示动画与组件车图渲染（WidgetCarRender）调同一份，
     /// 保证两处镜像的键与语义永远一致（与 DetailView/Theme 的 doorText /
-    /// windowStateText / sunroofText 同口径）。@MainActor：AppStore
+    /// 车窗命令字段Text / sunroofText 同口径）。@MainActor：AppStore
     /// 是主 actor 隔离，condStr 只能在主 actor 上下文同步调
     /// （三个调用方都是 View，天然满足）
     @MainActor
@@ -236,22 +232,22 @@ extension CarModelState {
             }
         }
         let sr: Int
-        switch store.condStr("sunroofOperateState") {
+        switch store.condStr(K.sunroofOperateState) {
         case "1", "8": sr = 1       // 翘起
         case "6": sr = 2            // 打开（后滑）
         default: sr = 0             // "2" 关闭 / 缺失按关
         }
         return CarModelState(
-            doors: [door("frontLeftDoor"), door("frontRightDoor"),
-                    door("backLeftDoor"), door("backRightDoor")],
-            windows: [win("frontLeftWindowState"), win("frontRightWindowState"),
-                      win("backLeftWindowState"), win("backRightWindowState")],
+            doors: [door(K.frontLeftDoor), door(K.frontRightDoor),
+                    door(K.backLeftDoor), door(K.backRightDoor)],
+            windows: [win(K.frontLeftWindowState), win(K.frontRightWindowState),
+                      win(K.backLeftWindowState), win(K.backRightWindowState)],
             sunroof: sr,
-            trunkOpen: store.condStr("trunkDoor") == "1",
+            trunkOpen: store.condStr(K.trunkDoor) == "1",
             hoodOpen: false,   // 引擎盖无状态上报（v80），真实快照恒关
-            lightsOn: store.condStr("doorLock") == "1",
-            // 后视镜「跟随车锁」：上锁（doorLock=0）折叠、解锁展开（真车锁车自动折叠）
-            mirrorsFolded: store.condStr("doorLock") == "0")
+            lightsOn: store.condStr(K.doorLock) == "1",
+            // 后视镜「跟随车锁」：上锁（车锁状态字段=0）折叠、解锁展开（真车锁车自动折叠）
+            mirrorsFolded: store.condStr(K.doorLock) == "0")
     }
 }
 
@@ -321,6 +317,8 @@ private struct SceneCarView: UIViewRepresentable {
         scene.background.contents = bg
         view.scene = scene
         context.coordinator.attach(view: view)
+        // v153：按实际所载模型给 Coordinator 定车型（rig 门控的依据）
+        context.coordinator.modelKind = CarModelKind.from(url: modelURL)
         context.coordinator.onDemoRequest = onTwoFingerDoubleTap
         context.coordinator.onModelTap = onModelTap
 
@@ -772,6 +770,11 @@ private struct SceneCarView: UIViewRepresentable {
         var onModelTap: (() -> Void)?
         /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式（makeUIView 注入）
         var onDemoRequest: (() -> Void)?
+        /// v153：本场模型的车型（makeUIView / prepareWidgetPivot 按所载
+        /// 模型注入）。rig（车门/车窗/天窗/后备箱/引擎盖/车灯/氛围灯
+        /// 光带）按艾瑞泽8 的分件建置；v157 起车型恒为艾瑞泽8，
+        /// 下方各处按 kind 的门控恒走艾瑞泽8 分支
+        var modelKind: CarModelKind = .arrizo8
         /// 四轮中心（模型局部坐标 = USD 原始世界坐标，usd-core 实测 hub_tire
         /// 合并网格按 x 符号拆半求得；左 = +X——lf_door 在 +X 侧实测；
         /// 顺序 [左前, 右前, 左后, 右后]，前轴 z +1.45 / 后轴 z −1.31）
@@ -915,6 +918,9 @@ private struct SceneCarView: UIViewRepresentable {
         private var homePosition = SCNVector3(0, 0, 0)
         private var lastRenderPaint: UIColor?
         private var lastRenderPlate: String?
+        /// v153：组件图去重键纳入所选模型——只换展示车型（其余参数
+        /// 不变）时也必须重渲，否则组件上还是旧车型的图
+        private var lastRenderModelURL: URL?
         private var lastRenderLightCount: Int?
         /// 组件车图姿态去重（v140）：上次重渲用的方位 / 俯仰增量
         private var lastRenderYaw: Double?
@@ -1231,7 +1237,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 状态，不再是 v141 的静态标准车；姿态预览共用同一条建场，统一不破
         static func prepareWidgetPivot(from carScene: SCNScene, paint: UIColor,
                                        appearance: ModelAppearance,
-                                       state: CarModelState) -> SCNNode {
+                                       state: CarModelState,
+                                       kind: CarModelKind) -> SCNNode {
             let pivot = SCNNode()
             for child in carScene.rootNode.childNodes {
                 child.removeFromParentNode()
@@ -1239,6 +1246,7 @@ private struct SceneCarView: UIViewRepresentable {
             }
             SceneCarView.normalize(pivot)
             let c = Coordinator()
+            c.modelKind = kind
             c.capturePristine(pivot)
             c.appliedAppearance = appearance
             c.rebuildAppearance(pivot, paint: paint, appearance: appearance)
@@ -1574,6 +1582,7 @@ private struct SceneCarView: UIViewRepresentable {
                                      yawDeg: Double, pitchDeg: Double,
                                      state: CarModelState) {
             if let p = lastRenderPaint, p.isEqual(paint), lastRenderPlate == plate,
+               lastRenderModelURL == modelURL,
                lastRenderLightCount == lightCount,
                lastRenderYaw == yawDeg, lastRenderPitch == pitchDeg,
                lastRenderState == state { return }
@@ -1621,6 +1630,7 @@ private struct SceneCarView: UIViewRepresentable {
             widgetRenderPendingSince = nil
             lastRenderPaint = p.paint
             lastRenderPlate = p.plate
+            lastRenderModelURL = p.modelURL
             lastRenderLightCount = p.lightCount
             lastRenderYaw = p.yawDeg
             lastRenderPitch = p.pitchDeg
@@ -1865,6 +1875,10 @@ private struct SceneCarView: UIViewRepresentable {
         /// v75 起全部角度常量按标准帧验算取值。后视镜 rig 仍挂门 pivot 内随门联动
         ///（门 pivot 帧已正，关闭时与车空间一致，镜内相对关系不变）。
         func setupModelState(_ carRoot: SCNNode) {
+            // rig 按艾瑞泽8 的分件前缀收集（灯组 token、门/窗/天窗/
+            // 后备箱/机盖）；状态应用层（applyEffectiveState）对空
+            // rig 全部 no-op，不会崩
+            guard modelKind == .arrizo8 else { return }
             // —— 2b. 车灯自建材质（v78：装在 rig 之前；材质挂在 geometry 上，
             // 与 pivot 化互不影响）——
             setupLampMaterials(carRoot)
@@ -1986,6 +2000,9 @@ private struct SceneCarView: UIViewRepresentable {
         /// 先在 carRoot 空间建好，再保世界变换挂进对应门的 pivot——开门时光带随门走。
         /// 五带共用一个专用材质，发光由 updateAmbientStrips 统一驱动。
         private func setupAmbientStrips(_ carRoot: SCNNode) {
+            // 光带坐标是艾瑞泽8 座舱实测值（prepare* 管线直调
+            // 本函数，故在此处一并门控）
+            guard modelKind == .arrizo8 else { return }
             let mat = SCNMaterial()
             mat.lightingModel = .physicallyBased
             mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
@@ -2409,7 +2426,7 @@ private struct SceneCarView: UIViewRepresentable {
                 SCNTransaction.commit()
             }
 
-            // 后视镜折叠：有效值在合并层已定（真实态 = 跟随车锁，doorLock 变化经
+            // 后视镜折叠：有效值在合并层已定（真实态 = 跟随车锁，车锁状态字段 变化经
             // raw.mirrorsFolded 触发，与车灯联动同路；演示态 = HomeView 手动值）；
             //子 pivot 绕内侧竖轴收拢/展开，0.6 秒
             if first || prev?.mirrorsFolded != s.mirrorsFolded {
@@ -2442,7 +2459,7 @@ private struct SceneCarView: UIViewRepresentable {
 /// 玻璃在外观重建后整体换成内饰专用浅透材质（新建材质整体替换，沿全 App
 /// 材质纪律）：D_glass 的车外口径是 0.92 深膜，从车内看会把风挡糊成黑墙；
 /// 换浅透后能看穿风挡 / 侧窗，构图才成立。灯组玻璃（light_glass）不碰。
-/// 出风口气流（展示层）：airflowOn（= condition 的 airState 为开）时从四个
+/// 出风口气流（展示层）：airflowOn（= condition 的 空调字段 为开）时从四个
 /// 出风口发出半透明流线粒子，朝座舱缓缓漂移、边走边长、首尾淡入淡出；
 /// 关时整体约 0.8 秒淡出。粒子锚点同为实测值（仪表台朝舱面逐区求得）。
 /// v111 两修（Lu v110 实机截图）：① 过曝——首页口径的环境强度（深底
@@ -2579,13 +2596,19 @@ enum WidgetCarRender {
         shadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
         shadow.position = SCNVector3(0, 0.01, 0)
         scene.rootNode.addChildNode(shadow)
+        // v153：按所载模型定车型——rig 门控与 stance 都按它分流
+        let kind = CarModelKind.from(url: modelURL)
         let pivot = SceneCarView.Coordinator.prepareWidgetPivot(
-            from: carScene, paint: paint, appearance: appearance, state: state)
+            from: carScene, paint: paint, appearance: appearance, state: state,
+            kind: kind)
         // v142 低趴：与首页 applyModelScale 同口径的 stance 非均匀缩放
         // （在 normalize 均匀系数之上叠 Y×0.93 / Z×1.04、X 不动）；
         // userScale 与 lift 是首页专属，不进组件渲染——v 取均匀系数本身
+        // v153：stance 是艾瑞泽8 的实测姿态修正（v157 起恒叠加）
         let base = pivot.scale.x
-        pivot.scale = SCNVector3(base, base * 0.93, base * 1.04)
+        if kind == .arrizo8 {
+            pivot.scale = SCNVector3(base, base * 0.93, base * 1.04)
+        }
         _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
         scene.rootNode.addChildNode(pivot)
         let cam = SCNNode()
@@ -2904,7 +2927,9 @@ struct InteriorSceneView: UIViewRepresentable {
         scene.rootNode.addChildNode(cabin)
 
         // 模型：与首页同一文件、同一外观管线；玻璃再换内饰浅透口径
-        if let url = CarShowcase.modelURL,
+        // v153：座舱几何只有艾瑞泽8 模型有，内饰页恒用艾瑞泽8，
+        // 与首页展示车型选择无关
+        if let url = CarModelKind.arrizo8.modelURL(),
            let carScene = try? SCNScene(url: url, options: nil) {
             let pivot = SceneCarView.Coordinator.prepareInteriorPivot(
                 from: carScene, paint: paint, appearance: appearance)

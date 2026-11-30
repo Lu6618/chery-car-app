@@ -15,7 +15,7 @@ struct CheckinInfo: Equatable {
 
 /// 全局状态：调用时机与 Scripting 原型 index.tsx 保持一致
 /// （进 App 自动拉状态、控制成功后自动刷新、PIN 验证后 10 分钟免输）。
-/// 临时输入的 PIN 只在内存中短暂存在、验证完成立即丢弃；jtwToken 同样只存内存。
+/// 临时输入的 PIN 只在内存中短暂存在、验证完成立即丢弃；车控令牌 同样只存内存。
 /// 设置页可主动预存 PIN（PinVault，本机钥匙串），执行时自动验证免输；退出登录时一并清除。
 @MainActor
 final class AppStore: ObservableObject {
@@ -25,6 +25,42 @@ final class AppStore: ObservableObject {
     @Published var isRefreshing = false
     @Published var loginError: String?
     @Published var refreshError: String?
+    /// 未授权态（v155）：授权服务明确拒绝（403）后置位，值为服务端
+    /// message 原文。置位期间：轮询 refresh 直接跳过（不再每 3 秒打
+    /// 一次必拒的请求）、全部控制入口拦截。v156 起进门改硬门：置位
+    /// 即停在独立未授权页（RootView 不实例化主界面），不再用首页
+    /// 横幅呈现。清除时机：回前台 / 门页「重新检查」时走 授权预检接口
+    /// 复检通过，或退出登录
+    @Published var unauthorizedMessage: String?
+    /// 拒绝原因码（v157）：与 unauthorizedMessage 并行发布，值为
+    /// 服务端 error 字段（unauthorized / disabled / expired /
+    /// device_mismatch）；门页按它分流——未授权/过期走自助授权
+    /// 二维码分支，停用/设备不一致走联系管理员分支。服务端没给
+    /// 码时为 nil，门页按联系管理员分支兜底（message 照常展示）
+    @Published var unauthorizedReason: String?
+    /// 进门放行（v156 硬门）：本次启动已通过授权核对（实时通过或
+    /// 离线宽限）才为 true；RootView 据此决定是否实例化主界面。
+    /// 与 unauthorizedMessage 的关系：被拒 = message 非空且本值
+    /// false；核对未下结论（首检中 / 服务不可达且无宽限记录）=
+    /// message 为空且本值 false，门页呈核对中态可重试
+    @Published var authPassed = false
+    /// 上次实时通过记录（v156 离线宽限依据）：成功 check 时把
+    /// 时刻 + 手机号一并落盘；宽限只认「同一手机号、24 小时内」
+    /// 的记录，换账号登录不串。退出登录不清除（记录按手机号
+    /// 隔离，留着给同一账号下次冷启动抖动时兜底）
+    private static let lastAuthPassAtKey = "auth.lastPassAt"
+    private static let lastAuthPassPhoneKey = "auth.lastPassPhone"
+    private func recordAuthPass(phone: String) {
+        let ud = UserDefaults.standard
+        ud.set(Date().timeIntervalSince1970, forKey: Self.lastAuthPassAtKey)
+        ud.set(phone, forKey: Self.lastAuthPassPhoneKey)
+    }
+    private func hasFreshAuthPass(phone: String) -> Bool {
+        let ud = UserDefaults.standard
+        guard ud.string(forKey: Self.lastAuthPassPhoneKey) == phone else { return false }
+        let t = ud.double(forKey: Self.lastAuthPassAtKey)
+        return t > 0 && Date().timeIntervalSince1970 - t < 24 * 3600
+    }
 
     enum DoorPhase: Equatable {
         case idle
@@ -68,7 +104,14 @@ final class AppStore: ObservableObject {
             // 会话 + 预存 PIN 同步一次，控制中心 / 小组件按钮立刻可用
             SharedCreds.syncSession(session)
             SharedCreds.syncPin(PinVault.load())
-            Task { await refresh() }
+            Task {
+                // v155：冷启动先过授权预检——未授权直接落未授权态，
+                // 不去打必然被拒的车况（refresh 内部也会被未授权态拦下）
+                // v156：放行（含离线宽限）后才补拉车况；停在门页时
+                // 不打任何车况请求
+                await recheckAuthorization()
+                if authPassed, unauthorizedMessage == nil { await refresh() }
+            }
         }
     }
 
@@ -89,6 +132,12 @@ final class AppStore: ObservableObject {
         do {
             let sess = try await CheryAPI.loginAndBootstrap(phone: phone, code: code)
             session = sess
+            // v155：登录成功先过授权预检——未授权直接落未授权态，
+            // 不再往下打车况与签到
+            // v156：硬门——未放行（被拒或服务不可达且无宽限记录）
+            // 同样停在这里，界面停在门页等复检
+            await recheckAuthorization()
+            guard authPassed, unauthorizedMessage == nil else { return }
             await refresh()
             autoCheckinIfNeeded()
         } catch {
@@ -101,6 +150,9 @@ final class AppStore: ObservableObject {
         PinVault.delete()
         session = nil
         condition = nil
+        unauthorizedMessage = nil
+        unauthorizedReason = nil
+        authPassed = false
         jtwToken = nil
         jtwUntil = nil
         pinVerified = false
@@ -173,7 +225,7 @@ final class AppStore: ObservableObject {
 
     /// 签到主流程（自动/手动共用）：先查服务端状态——已签（如
     /// 已在官方 App 签过）只落记录、不重复调签到；未签才调
-    /// SJ10002；签后再刷一次积分数。失败一律记尝试时间（自动
+    /// 签到事件码；签后再刷一次积分数。失败一律记尝试时间（自动
     /// 流据此节流）+ 状态置 failed，原因原样保留
     private func runCheckinFlow() {
         guard let sess = session, !checkinRunning else { return }
@@ -236,6 +288,45 @@ final class AppStore: ObservableObject {
         checkin.message = message
     }
 
+    // MARK: - 授权（v155）
+
+    /// 落未授权态：只记第一次的原因（轮询与命令可能并发撞上 403，
+    /// 文案以服务端首次返回为准，不来回跳）；同时清掉普通刷新错误，
+    /// 界面只在门页一处呈现；放行标记一并收回——已在主界面内撞上
+    /// 403 时 RootView 随即换回门页（v156 硬门）
+    private func noteUnauthorized(_ message: String, reason: String? = nil) {
+        if unauthorizedMessage == nil {
+            unauthorizedMessage = message
+            unauthorizedReason = reason
+        }
+        authPassed = false
+        refreshError = nil
+    }
+
+    /// 授权复检：登录成功 / 冷启动 / 回前台 / 门页手动重试时调用。
+    /// 三态处理（v156）：实时通过 → 记宽限记录、清未授权态、放行；
+    /// 明确拒绝 → 落未授权态停门页；服务不可达 → 不下结论，只在
+    /// 「本机存有同一手机号 24 小时内的通过记录」时离线宽限放行
+    /// （防授权服务抖动把机主锁在门外），无记录则维持现状——门
+    /// 页保持核对中态可重试、已在主界面内不踢出
+    func recheckAuthorization() async {
+        guard let sess = session else { return }
+        switch await CheryAPI.checkAuthorization(sess) {
+        case .passed:
+            recordAuthPass(phone: sess.phone)
+            unauthorizedMessage = nil
+            unauthorizedReason = nil
+            authPassed = true
+        case .denied(let msg, let reason):
+            noteUnauthorized(msg, reason: reason)
+        case .unreachable:
+            if !authPassed, unauthorizedMessage == nil,
+               hasFreshAuthPass(phone: sess.phone) {
+                authPassed = true
+            }
+        }
+    }
+
     // MARK: - 状态
 
     /// silent = 前台常驻轮询用（v98）：失败不写 refreshError、不弹错，免得轮询
@@ -244,13 +335,18 @@ final class AppStore: ObservableObject {
     /// 一句「cancelled」，曾被当失败展示（v98 Lu 报，见 isCancellation）。
     func refresh(silent: Bool = false) async {
         guard let sess = session, !isRefreshing else { return }
+        // v155：未授权态下轮询直接停——每 3 秒打一次必拒请求是无谓
+        // 风暴；恢复走 recheckAuthorization（回前台 / 横幅按钮）
+        guard unauthorizedMessage == nil else { return }
         isRefreshing = true
         if !silent { refreshError = nil }
         defer { isRefreshing = false }
         do {
             condition = try await CheryAPI.getCondition(sess)
         } catch {
-            if !silent, !isCancellation(error) {
+            if let u = error as? UnauthorizedError {
+                noteUnauthorized(u.message, reason: u.reason)
+            } else if !silent, !isCancellation(error) {
                 refreshError = (error as? APIError)?.message ?? error.localizedDescription
             }
         }
@@ -267,16 +363,21 @@ final class AppStore: ObservableObject {
     }
 
     /// 命令流程统一失败收尾：取消 → 静默回 idle；真错误（网络失败、车端
-    /// codeMsg、628 等）→ 照旧 setTerminalPhase 原样呈现，口径不变
+    /// 失败原因字段、628 等）→ 照旧 setTerminalPhase 原样呈现，口径不变
     private func failOrSilence(_ error: Error) {
         if isCancellation(error) {
+            doorPhase = .idle
+        } else if let u = error as? UnauthorizedError {
+            // v155：未授权不是车端失败——落未授权态由横幅呈现，不把
+            // 服务端 message 塞进 doorPhase 失败反馈反复弹
+            noteUnauthorized(u.message, reason: u.reason)
             doorPhase = .idle
         } else {
             setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
         }
     }
 
-    // MARK: - 行程记录（按天，官方 vehicleTripRecord/oneDay）
+    // MARK: - 行程记录（按天，官方 行程接口）
 
     @Published var trips: [TripRecord] = []
     @Published var tripsLoading = false
@@ -302,22 +403,22 @@ final class AppStore: ObservableObject {
         f.dateFormat = "yyyy-MM-dd"
         do {
             let raw = try await CheryAPI.getTrips(sess, date: f.string(from: day))
-            // 无行程的日子官方返回占位 [{"points":[{}]}]（无 startTime），过滤掉
+            // 无行程的日子官方返回占位（轨迹点为空对象、无开始时间），过滤掉
             trips = raw.compactMap { t in
-                let start = tripStr(t["startTime"])
+                let start = tripStr(t[K.startTime])
                 guard !start.isEmpty else { return nil }
-                let pts: [TripPoint] = (t["points"] as? [[String: Any]] ?? []).compactMap { p in
-                    guard let lat = Double(tripStr(p["lat"])),
-                          let lon = Double(tripStr(p["lon"])) else { return nil }
+                let pts: [TripPoint] = (t[K.points] as? [[String: Any]] ?? []).compactMap { p in
+                    guard let lat = Double(tripStr(p[K.lat])),
+                          let lon = Double(tripStr(p[K.lon])) else { return nil }
                     return TripPoint(lat: lat, lon: lon)
                 }
-                return TripRecord(id: tripStr(t["keyId"]),
+                return TripRecord(id: tripStr(t[K.keyId]),
                                   startTime: start,
-                                  endTime: tripStr(t["endTime"]),
-                                  mileageKm: Double(tripStr(t["mileage"])) ?? 0,
-                                  fuelL: Double(tripStr(t["fuelConsumption"])) ?? 0,
-                                  avgSpeed: tripStr(t["avgSpeed"]),
-                                  maxSpeed: tripStr(t["maxSpeed"]),
+                                  endTime: tripStr(t[K.endTime]),
+                                  mileageKm: Double(tripStr(t[K.mileage])) ?? 0,
+                                  fuelL: Double(tripStr(t[K.fuelConsumption])) ?? 0,
+                                  avgSpeed: tripStr(t[K.avgSpeed]),
+                                  maxSpeed: tripStr(t[K.maxSpeed]),
                                   points: pts)
             }
             tripDayMarks[f.string(from: day)] = !trips.isEmpty
@@ -346,7 +447,7 @@ final class AppStore: ObservableObject {
             for key in todo {
                 group.addTask {
                     let raw = (try? await CheryAPI.getTrips(sess, date: key)) ?? []
-                    let has = raw.contains { !((($0["startTime"] as? String) ?? "").isEmpty) }
+                    let has = raw.contains { !((($0[K.startTime] as? String) ?? "").isEmpty) }
                     return (key, has)
                 }
             }
@@ -359,7 +460,7 @@ final class AppStore: ObservableObject {
 
     // MARK: - 车控（上锁 / 解锁 / 启动 / 熄火 / 车窗 / 空调-座椅 / 天窗 / 寻车）
 
-    /// 车窗动作：命令 windowState 值与反馈文案成对（抓包实证，见 CheryAPI.windowCommand）。
+    /// 车窗动作：命令 车窗命令字段 值与反馈文案成对（抓包实证，见 CheryAPI.windowCommand）。
     /// 注意命令枚举与状态枚举不同（状态 2=关闭、命令关闭="0"），别混。
     enum WindowAction {
         case ventilate  // 命令 "1"，状态 1=通风
@@ -381,17 +482,17 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 四窗是否有任一处于通风（状态 1 = 通风，LdkWindowState）：车窗通风开关语义与瓷砖高亮口径
+    /// 四窗是否有任一处于通风（状态 1 = 通风，官方车窗状态枚举）：车窗通风开关语义与瓷砖高亮口径
     var windowsVentilating: Bool {
-        ["frontLeftWindowState", "frontRightWindowState",
-         "backLeftWindowState", "backRightWindowState"]
+        [K.frontLeftWindowState, K.frontRightWindowState,
+         K.backLeftWindowState, K.backRightWindowState]
             .contains { condStr($0) == "1" }
     }
 
-    /// 四窗是否有任一全开（状态 3 = 打开，LdkWindowState）：开车窗开关语义与瓷砖高亮口径
+    /// 四窗是否有任一全开（状态 3 = 打开，官方车窗状态枚举）：开车窗开关语义与瓷砖高亮口径
     var windowsFullyOpen: Bool {
-        ["frontLeftWindowState", "frontRightWindowState",
-         "backLeftWindowState", "backRightWindowState"]
+        [K.frontLeftWindowState, K.frontRightWindowState,
+         K.backLeftWindowState, K.backRightWindowState]
             .contains { condStr($0) == "3" }
     }
 
@@ -400,37 +501,37 @@ final class AppStore: ObservableObject {
     /// （Lu 定：非全关显示「关车窗」、点按关闭；全关或无数据
     /// 显示「开车窗」、点按全开）
     var windowsAnyNotClosed: Bool {
-        ["frontLeftWindowState", "frontRightWindowState",
-         "backLeftWindowState", "backRightWindowState"]
+        [K.frontLeftWindowState, K.frontRightWindowState,
+         K.backLeftWindowState, K.backRightWindowState]
             .contains { ["1", "3", "5", "6"].contains(condStr($0)) }
     }
 
-    /// 天窗状态（状态 sunroofOperateState 实测枚举：2=关闭、1=翘起、7=已打开、3/5=动作中；
+    /// 天窗状态（状态 天窗字段 实测枚举：2=关闭、1=翘起、7=已打开、3/5=动作中；
     /// 与命令枚举同名不同义，别混——命令 "2"=翘起、"1"=打开、"0"=关闭）
-    var sunroofStatus: String { condStr("sunroofOperateState") }
+    var sunroofStatus: String { condStr(K.sunroofOperateState) }
     var sunroofClosed: Bool { sunroofStatus == "2" }
     var sunroofTilted: Bool { sunroofStatus == "1" }
     var sunroofOpened: Bool { sunroofStatus == "7" }
 
-    /// 空调是否开着（状态枚举 LdkAirState：0=开 / 1=关，与命令枚举相反，别混）
-    var airOn: Bool { condStr("airState") == "0" }
+    /// 空调是否开着（状态枚举 官方空调状态枚举：0=开 / 1=关，与命令枚举相反，别混）
+    var airOn: Bool { condStr(K.airState) == "0" }
 
-    /// 后备箱是否已解锁/打开（状态 trunkDoor 实测枚举：0=关闭、1=已解锁/打开，
+    /// 后备箱是否已解锁/打开（状态 后备箱状态字段 实测枚举：0=关闭、1=已解锁/打开，
     /// 2026-11-29 抓包时间线实证；SDK 旧记 1=开 / 2=关 与实测不符，以实测为准）：
     /// 车控页「开后备箱」瓷砖高亮口径
-    var trunkOpen: Bool { condStr("trunkDoor") == "1" }
+    var trunkOpen: Bool { condStr(K.trunkDoor) == "1" }
 
-    /// 当前目标温度：以状态 lAreaTemp 为准（抓包实证开空调后 l/rAreaTemp 跟到命令温度）；
+    /// 当前目标温度：以状态 驾驶位温度读数 为准（抓包实证开空调后 l/rAreaTemp 跟到命令温度）；
     /// 无值时兜底 20.0（抓包里 Lu 的常用温度带）
-    var airTemperatureValue: Double { Double(condStr("lAreaTemp")) ?? 20.0 }
+    var airTemperatureValue: Double { Double(condStr(K.lAreaTemp)) ?? 20.0 }
     private var airTemperatureText: String { String(format: "%.1f", airTemperatureValue) }
 
     /// 座椅状态（>0 为开；加热状态档位发 "2" 后回 3=最高档，命令只做开关两档）
-    var driverSeatHeatingOn: Bool { (Int(condStr("dSeatHeatingState")) ?? 0) > 0 }
-    var passengerSeatHeatingOn: Bool { (Int(condStr("pSeatHeatingState")) ?? 0) > 0 }
+    var driverSeatHeatingOn: Bool { (Int(condStr(K.dSeatHeatingState)) ?? 0) > 0 }
+    var passengerSeatHeatingOn: Bool { (Int(condStr(K.pSeatHeatingState)) ?? 0) > 0 }
     var anySeatHeatingOn: Bool { driverSeatHeatingOn || passengerSeatHeatingOn }
-    var driverSeatVentilatingOn: Bool { (Int(condStr("dSeatVentilateState")) ?? 0) > 0 }
-    var passengerSeatVentilatingOn: Bool { (Int(condStr("pSeatVentilateState")) ?? 0) > 0 }
+    var driverSeatVentilatingOn: Bool { (Int(condStr(K.dSeatVentilateState)) ?? 0) > 0 }
+    var passengerSeatVentilatingOn: Bool { (Int(condStr(K.pSeatVentilateState)) ?? 0) > 0 }
 
     /// 一单空调/座椅命令（字段与抓包一一对应；seatKey 非空时本单带一个座椅字段）
     struct AirOrder {
@@ -489,6 +590,8 @@ final class AppStore: ObservableObject {
 
     private func performDoor(lock: Bool) {
         guard session != nil else { return }
+        // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
+        guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
             Task { await executeDoor(lock: lock) }
@@ -510,6 +613,8 @@ final class AppStore: ObservableObject {
 
     private func performEngine(start: Bool) {
         guard session != nil else { return }
+        // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
+        guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
             Task { await executeEngine(start: start) }
@@ -537,6 +642,8 @@ final class AppStore: ObservableObject {
 
     private func performWindow(_ action: WindowAction) {
         guard session != nil else { return }
+        // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
+        guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
             Task { await executeWindow(action) }
@@ -551,7 +658,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 点寻车（闪灯鸣笛，控制确认开时先弹确认）：与 requestWindow 同一套 PIN 门；执行不轮询 find，
+    /// 点寻车（闪灯鸣笛，控制确认开时先弹确认）：与 requestWindow 同一套 PIN 门；执行不轮询结果接口，
     /// 命令被接受即反馈成功（官方 App 即发即走，2026-11-29 09:06 抓包实证）
     func requestFindCar() {
         confirmGate("寻车") { [weak self] in self?.performFindCar() }
@@ -559,6 +666,8 @@ final class AppStore: ObservableObject {
 
     private func performFindCar() {
         guard session != nil else { return }
+        // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
+        guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
             Task { await executeFindCar() }
@@ -573,7 +682,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 点后备箱（解锁，控制确认开时先弹确认）：与 requestFindCar 同一套 PIN 门；执行不轮询 find，
+    /// 点后备箱（解锁，控制确认开时先弹确认）：与 requestFindCar 同一套 PIN 门；执行不轮询结果接口，
     /// 命令被接受即反馈成功（官方 App 不轮询、靠刷车况确认，2026-11-29 抓包实证）
     func requestTrunk() {
         confirmGate("开后备箱") { [weak self] in self?.performTrunk() }
@@ -581,6 +690,8 @@ final class AppStore: ObservableObject {
 
     private func performTrunk() {
         guard session != nil else { return }
+        // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
+        guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
             Task { await executeTrunk() }
@@ -604,6 +715,8 @@ final class AppStore: ObservableObject {
 
     private func performSunroof(op: String, name: String) {
         guard session != nil else { return }
+        // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
+        guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
             Task { await executeSunroof(op: op, name: name) }
@@ -619,14 +732,14 @@ final class AppStore: ObservableObject {
     }
 
     /// 天窗翘起时点「开天窗」：照官方 App 本地拦截——不发命令、不走 PIN，直接提示先关闭
-    /// （2026-11-29 抓包实证：官方 App 是本地拦截，抓包里没有对应的服务端 codeMsg）
+    /// （2026-11-29 抓包实证：官方 App 是本地拦截，抓包里没有对应的服务端 失败原因字段）
     func notifySunroofTiltedBlock() {
         if case .running = doorPhase { return }
         setTerminalPhase(.failed("请先关闭天窗"), clearAfter: 2.5)
     }
 
     /// 座椅单的基础块照当时空调语境带全（抓包实证的是空调开着时的语境）：
-    /// 空调开 → airState "1" + 当前目标温度；空调关 → airState "0" + 温度 "0"（同关空调单），
+    /// 空调开 → 空调字段 "1" + 当前目标温度；空调关 → 空调字段 "0" + 温度 "0"（同关空调单），
     /// 避免只切座椅时顺带把空调打开
     private func seatOrder(key: String, on: Bool) -> AirOrder {
         AirOrder(on: airOn, temperature: airOn ? airTemperatureText : "0",
@@ -671,8 +784,8 @@ final class AppStore: ObservableObject {
     }
 
     private func performSeatHeatPair(on: Bool) {
-        enqueueAir([seatOrder(key: "dSeatHeatingState", on: on),
-                    seatOrder(key: "pSeatHeatingState", on: on)],
+        enqueueAir([seatOrder(key: K.dSeatHeatingState, on: on),
+                    seatOrder(key: K.pSeatHeatingState, on: on)],
                    label: "座椅加热\(on ? "开启" : "关闭")")
     }
 
@@ -680,6 +793,8 @@ final class AppStore: ObservableObject {
     /// （有效期内直接执行；预存 PIN 静默验证；都没有才弹 PIN 输入）
     private func enqueueAir(_ orders: [AirOrder], label: String) {
         guard session != nil else { return }
+        // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
+        guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
         if pinStillValid {
             Task { await executeAir(orders, label: label) }
@@ -830,7 +945,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 启动/熄火执行：轮询带 codeMsg——result=1 且有 codeMsg 是终局失败（如「车内有钥匙，无法远控」），
+    /// 启动/熄火执行：轮询带 失败原因字段——result=1 且有 失败原因字段 是终局失败（如「车内有钥匙，无法远控」），
     /// 立即停轮询并原样展示；1008 无数据由 findResultDetail 转成未出结果，继续轮询到上限。
     private func executeEngine(start: Bool) async {
         guard let sess = session else { return }
@@ -862,7 +977,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 车窗通风/关闭/全开执行：轮询与失败呈现与 executeEngine 同口径（codeMsg 原样展示、1008 继续轮询）
+    /// 车窗通风/关闭/全开执行：轮询与失败呈现与 executeEngine 同口径（失败原因字段 原样展示、1008 继续轮询）
     private func executeWindow(_ action: WindowAction) async {
         guard let sess = session else { return }
         let name = action.name
@@ -893,8 +1008,8 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 寻车执行：不轮询 find（官方 App 即发即走，抓包实证）——命令被接受
-    /// （200 + seq）即成功反馈；非 200 时 findCarCommand 已把服务端 resultMessage
+    /// 寻车执行：不轮询结果接口（官方 App 即发即走，抓包实证）——命令被接受
+    /// （200 + 序号）即成功反馈；非 200 时 findCarCommand 已把服务端 结果消息字段
     /// 原样放进 APIError（如连发时的「远控正在执行，请稍后重试」），这里直接展示
     private func executeFindCar() async {
         guard let sess = session else { return }
@@ -907,9 +1022,9 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 后备箱执行：不轮询 find（官方 App 不轮询、靠刷车况确认，抓包实证）——
-    /// 命令被接受（200 + seq）即成功反馈，随后刷新一次车况让瓷砖高亮跟上；
-    /// 非 200 时 trunkCommand 已把服务端 resultMessage 原样放进 APIError，直接展示
+    /// 后备箱执行：不轮询结果接口（官方 App 不轮询、靠刷车况确认，抓包实证）——
+    /// 命令被接受（200 + 序号）即成功反馈，随后刷新一次车况让瓷砖高亮跟上；
+    /// 非 200 时 trunkCommand 已把服务端 结果消息字段 原样放进 APIError，直接展示
     private func executeTrunk() async {
         guard let sess = session else { return }
         doorPhase = .running("后备箱解锁指令已下发…")
@@ -922,7 +1037,7 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 天窗执行：轮询与失败呈现与 executeWindow 同口径（codeMsg 原样展示、1008 继续轮询）
+    /// 天窗执行：轮询与失败呈现与 executeWindow 同口径（失败原因字段 原样展示、1008 继续轮询）
     private func executeSunroof(op: String, name: String) async {
         guard let sess = session else { return }
         doorPhase = .running("\(name)指令已下发，等待车辆执行…")
@@ -953,7 +1068,7 @@ final class AppStore: ObservableObject {
     }
 
     /// 空调/座椅执行：可多单顺序执行（如座椅加热主+副驾两单），每单轮询与失败呈现
-    /// 与 executeWindow 同口径（codeMsg 原样展示、1008 继续轮询、上限 10 次）；
+    /// 与 executeWindow 同口径（失败原因字段 原样展示、1008 继续轮询、上限 10 次）；
     /// 任一单终局失败或未确认即停，不再继续后面的单
     private func executeAir(_ orders: [AirOrder], label: String) async {
         guard let sess = session else { return }
@@ -1014,10 +1129,10 @@ final class AppStore: ObservableObject {
         v == "2" ? "关闭" : v == "1" ? "打开" : v
     }
 
-    var isOnline: Bool { condStr("online") == "1" }
+    var isOnline: Bool { condStr(K.online) == "1" }
 
     var coordinate: CLLocationCoordinate2D? {
-        let latS = condStr("lat"), lonS = condStr("lon")
+        let latS = condStr(K.lat), lonS = condStr(K.lon)
         guard let lat = Double(latS), let lon = Double(lonS),
               (-90...90).contains(lat), (-180...180).contains(lon),
               !(lat == 0 && lon == 0) else { return nil }

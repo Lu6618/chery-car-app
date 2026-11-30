@@ -14,7 +14,7 @@ import Foundation
 /// LiveActivityIntent 启动」；《Adding interactivity to widgets
 /// and Live Activities》明载 intent 遵循 LiveActivityIntent 时
 /// 系统在 App 进程执行其 perform、且须把 intent 加入 app
-/// target。本文件与 ControlClient.swift、WidgetSecrets.swift
+/// target。本文件与 ControlClient.swift
 /// 同为 app + 扩展双 target 成员：小组件 Intent 的 perform 在
 /// App 进程（后台拉起、无界面）里先起活动、再跑原命令链；
 /// 扩展直发 Activity.request 没有上述豁免，不走那条路。

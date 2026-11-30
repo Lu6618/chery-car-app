@@ -31,7 +31,7 @@ struct Snapshot: Codable {
     var mileageSurplus: String
     var odometer: String
     var airState: String
-    /// 平均油耗（L/100km，真实字段 averageFuel）；可选是为兼容旧版 App 写的快照（无此键也能解码）
+    /// 平均油耗（L/100km，真实字段 平均油耗字段）；可选是为兼容旧版 App 写的快照（无此键也能解码）
     var averageFuel: String?
     var doorLock: String
     /// v141 开关面判定字段（发动机/天窗/主驾座椅加热的当前状态）；
@@ -55,7 +55,7 @@ struct Snapshot: Codable {
         return (v.isEmpty || v == "-") ? "—" : "\(v) L/100km"
     }
     var airText: String {
-        // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
+        // 官方 官方空调状态枚举：0 = 开启 / 1 = 关闭（与直觉相反）
         if airState == "0" { return "已开启" }
         if airState == "1" { return "已关闭" }
         return "—"
@@ -693,8 +693,8 @@ struct WidgetView: View {
     /// 回写快照刷新状态）。渲染集合与顺序 = 设置页「小组件按钮」的
     /// 选定序（entry.buttons，缺省四件 lock/engine/find/air）；中号
     /// 一排最多 4 格、大号最多 3 排 × 4 格（v139 由 8 升到 12）、
-    /// 小号宽格最多 2 个（v143），超出按序截断。锁车格按快照 doorLock 显示当前可执行动作
-    /// （已锁→解锁、未锁→上锁），空调格按 airState 显示目标。
+    /// 小号宽格最多 2 个（v143），超出按序截断。锁车格按快照 车锁状态字段 显示当前可执行动作
+    /// （已锁→解锁、未锁→上锁），空调格按 空调字段 显示目标。
     private func controlRow(_ s: Snapshot, compact: Bool = false) -> some View {
         HStack(spacing: 8) {
             ForEach(Array(entry.buttons.prefix(4)), id: \.self) { id in
@@ -846,7 +846,7 @@ struct CarWidget: Widget {
 // 开关状态读桌面小组件同一份快照（Provider.load），动作完成后 Intent
 // 会回读车况回写快照，系统随之重读、开关态刷新。
 
-/// 锁车开关：状态读快照 doorLock（0=已锁 / 1=未锁）
+/// 锁车开关：状态读快照 车锁状态字段（0=已锁 / 1=未锁）
 struct LockValueProvider: ControlValueProvider {
     var previewValue: Bool { true }
     func currentValue() async throws -> Bool {
@@ -867,7 +867,7 @@ struct LockControl: ControlWidget {
     }
 }
 
-/// 空调开关：状态读快照 airState（官方枚举 0=开 / 1=关，与直觉相反）
+/// 空调开关：状态读快照 空调字段（官方枚举 0=开 / 1=关，与直觉相反）
 struct AirValueProvider: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {
@@ -889,7 +889,7 @@ struct AirControl: ControlWidget {
 }
 
 /// 发动机开关（v141 由「远程启动」Button 与「熄火」Button 合并）：
-/// 状态读快照 engineState（有值且非 "0" = 运行中，口径同首页）
+/// 状态读快照 发动机字段（有值且非 "0" = 运行中，口径同首页）
 struct EngineValueProvider: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {
@@ -988,7 +988,7 @@ struct WindowsControl: ControlWidget {
 }
 
 /// 天窗开关（v141 由「打开天窗」/「关闭天窗」两 Button 合并）：
-/// 状态只认全开（sunroofOperateState == "7"）为开面——翘起（"1"）
+/// 状态只认全开（天窗字段 == "7"）为开面——翘起（"1"）
 /// 读作关面，此时拨开走打开路径、被扩展侧翘起拦截挡下并回
 /// 「请先关闭天窗」（与主 App 同口径）；翘起本身另有独立控件
 struct SunroofValueProvider: ControlValueProvider {
@@ -1013,7 +1013,7 @@ struct SunroofControl: ControlWidget {
 }
 
 /// 主驾座椅加热开关（v141 由开/关两 Button 合并）：状态读快照
-/// dSeatHeatingState（> 0 = 开着）
+/// 主驾加热字段（> 0 = 开着）
 struct SeatHeatValueProvider: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {

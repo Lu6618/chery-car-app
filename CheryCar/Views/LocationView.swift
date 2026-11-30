@@ -49,7 +49,7 @@ struct LocationView: View {
             }
         }
         .onDisappear { follow.stopHeading() }
-        .onChange(of: store.condition?["time"] as? String) { _, _ in
+        .onChange(of: store.condition?[K.time] as? String) { _, _ in
             Task { await updateAddress() }
             // 车辆位置若变化，路线跟着重算（consider 内有目的地变化判定）
             if let me = follow.userCoordinate, let car = store.coordinate {
@@ -248,9 +248,9 @@ struct LocationView: View {
     /// 与首页状态卡「车辆状态」同口径（HomeView.cellStatusText）。
     private var vehicleStatusText: String {
         guard store.condition != nil else { return "连接中" }
-        let engine = store.condStr("engineState")
+        let engine = store.condStr(K.engineState)
         if engine != "0" && engine != "-" { return "发动机运行中" }
-        return store.condStr("doorLock") == "0" ? "已驻车" : "已解锁"
+        return store.condStr(K.doorLock) == "0" ? "已驻车" : "已解锁"
     }
 
     private var destName: String {

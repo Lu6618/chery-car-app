@@ -7,12 +7,12 @@ import Foundation
 /// 一键升温开/关——协议未抓包，perform 只回「参数待抓包，暂不可用」，
 /// 不发任何命令），共 22 个。
 /// 在 App 进程内独立于 UI 执行——读钥匙串会话 → PIN 静默验证
-/// （PinVault 预存 PIN → getPublicKey + password/valid）→ CheryAPI 发命令 →
-/// remoteResult/find 轮询确认（寻车不轮询，同官方 App 口径，v96 实证）。
+/// （PinVault 预存 PIN → 公钥接口 + 车控密码校验路径）→ CheryAPI 发命令 →
+/// 结果查询接口 轮询确认（寻车不轮询，同官方 App 口径，v96 实证）。
 /// 全程不打开 App（openAppWhenRun = false）。
 /// 如实反馈：成功回固定 dialog；失败一律抛错由系统展示原因——无会话提示
 /// 先登录、会话过期提示重新登录、没预存 PIN 提示先去 App 预存、车端拒绝
-/// 时 codeMsg 原样呈现，绝不假报成功。
+/// 时 失败原因字段 原样呈现，绝不假报成功。
 
 // MARK: - 执行器
 
@@ -32,7 +32,7 @@ enum CarControlExecutor {
         return sess
     }
 
-    /// sdk_token 过期判断：sdkExpire 格式服务端未定死，毫秒时间戳与
+    /// SDK 令牌字段 过期判断：sdkExpire 格式服务端未定死，毫秒时间戳与
     /// "yyyy-MM-dd HH:mm:ss" 两种都试；都解析不出就不拦（会话在就先用，
     /// 真失效时服务端拒绝信息会如实抛出）。
     private static func isExpired(_ sess: Session) -> Bool {
@@ -51,7 +51,7 @@ enum CarControlExecutor {
         return false
     }
 
-    /// PIN 静默验证：没预存 → 提示先去 App 预存；password/valid 被服务端
+    /// PIN 静默验证：没预存 → 提示先去 App 预存；车控密码校验路径 被服务端
     /// 拒绝（密码多半已在官方 App 改过）→ 清除预存并如实报错，不盲重试
     /// （与 AppStore.submitPin(silent:) 同口径）；其他失败（网络等）原样抛出、
     /// 不清预存。
@@ -62,14 +62,14 @@ enum CarControlExecutor {
         let key = try await CheryAPI.getPublicKey(sess)
         do {
             _ = try await CheryAPI.pinValid(sess, pin: pin, publicKeyB64: key)
-        } catch let e as APIError where e.message.contains("password/valid") {
+        } catch let e as APIError where e.message.contains(K.asdValidPath) {
             PinVault.delete()
             throw Failure(message: "车控密码验证失败（密码可能已修改），已清除预存，请打开瑞云智行 App 重新输入")
         }
     }
 
     /// 轮询确认（与 AppStore.executeEngine 同口径）：result=0 成功；
-    /// result=1 且带 codeMsg 是终局失败、原样抛出；轮询到底未确认如实报错
+    /// result=1 且带 失败原因字段 是终局失败、原样抛出；轮询到底未确认如实报错
     private static func confirm(_ sess: Session, seq: String) async throws {
         for _ in 0..<10 {
             await CheryAPI.sleep(ms: 2000)
@@ -118,7 +118,7 @@ enum CarControlExecutor {
     }
 
     /// 寻车不轮询（官方 App 即发即走，v96 抓包实证）：命令被接受即完成；
-    /// 非 200 时 findCarCommand 已把服务端 resultMessage 原样放进 APIError
+    /// 非 200 时 findCarCommand 已把服务端 结果消息字段 原样放进 APIError
     static func findCar() async throws {
         try await run { sess in
             _ = try await CheryAPI.findCarCommand(sess)
@@ -132,12 +132,12 @@ enum CarControlExecutor {
         }
     }
 
-    /// 开空调的目标温度：读一次车况取 lAreaTemp（与 App 内口径一致），
+    /// 开空调的目标温度：读一次车况取 驾驶位温度读数（与 App 内口径一致），
     /// 读不到兜底 20.0（Lu 抓包里的常用温度带）
     private static func currentAirTemp(_ sess: Session) async -> String {
         if let cond = try? await CheryAPI.getCondition(sess) {
-            if let s = cond["lAreaTemp"] as? String, !s.isEmpty { return s }
-            if let n = cond["lAreaTemp"] as? NSNumber { return n.stringValue }
+            if let s = cond[K.lAreaTemp] as? String, !s.isEmpty { return s }
+            if let n = cond[K.lAreaTemp] as? NSNumber { return n.stringValue }
         }
         return "20.0"
     }
@@ -165,8 +165,8 @@ enum CarControlExecutor {
     }
 
     /// 后备箱解锁不轮询（官方 App 即发即走、靠刷车况确认，2026-11-29
-    /// 抓包实证）：命令被接受（200 + seq）即完成；非 200 时
-    /// trunkCommand 已把服务端 resultMessage 原样放进 APIError。
+    /// 抓包实证）：命令被接受（200 + 序号）即完成；非 200 时
+    /// trunkCommand 已把服务端 结果消息字段 原样放进 APIError。
     /// 命令只有「解锁」一向（与九宫格「开后备箱」同一命令）
     static func openTrunk() async throws {
         try await run { sess in
@@ -177,20 +177,20 @@ enum CarControlExecutor {
     /// 主驾座椅加热开/关：与 App 内 seatOrder 同口径——基础块照
     /// 当时空调语境带全（空调开 → 开命令 + 当前目标温度；空调关 →
     /// 关命令 + 温度 "0"），只切座椅、不顺带开关空调；座椅字段
-    /// dSeatHeatingState 开 "2" / 关 "0"，走轮询确认（同空调单）
+    /// 主驾加热字段 开 "2" / 关 "0"，走轮询确认（同空调单）
     static func driverSeatHeat(on: Bool) async throws {
         try await run { sess in
             var acOn = false
             if let cond = try? await CheryAPI.getCondition(sess) {
-                // 状态枚举：airState 0=开 / 1=关（与命令枚举相反）
-                let state = (cond["airState"] as? String)
-                    ?? (cond["airState"] as? NSNumber)?.stringValue
+                // 状态枚举：空调字段 0=开 / 1=关（与命令枚举相反）
+                let state = (cond[K.airState] as? String)
+                    ?? (cond[K.airState] as? NSNumber)?.stringValue
                 acOn = (state == "0")
             }
             let temp = acOn ? await currentAirTemp(sess) : "0"
             let seq = try await CheryAPI.airCommand(
                 sess, on: acOn, temperature: temp,
-                seat: ("dSeatHeatingState", on ? "2" : "0"))
+                seat: (K.dSeatHeatingState, on ? "2" : "0"))
             try await confirm(sess, seq: seq)
         }
     }

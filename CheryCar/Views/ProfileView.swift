@@ -16,7 +16,12 @@ import SwiftUI
 /// 到天数显示在胶囊下方的页头副行里。
 struct ProfileView: View {
     @EnvironmentObject private var store: AppStore
+    @ObservedObject private var updater = UpdateChecker.shared
+    @Environment(\.openURL) private var openURL
     @State private var confirmLogout = false
+    @State private var updateSheetInfo: UpdateChecker.Info?
+    @State private var updateToast: String?
+    @State private var updateToastTick = 0
     @AppStorage("app.driverName") private var driverName = ""
 
     var body: some View {
@@ -47,7 +52,11 @@ struct ProfileView: View {
                     rowDivider
                     StatusRow(label: "版本", value: "1.0")
                     rowDivider
+                    updateCheckRow
+                    rowDivider
                     StatusRow(label: "服务", value: "雄狮智云 Lion Cloud")
+                    rowDivider
+                    StatusRow(label: "艾瑞泽8 车模", value: "GARAGISTA · CC BY")
                 }
                 .entrance(3)
 
@@ -75,6 +84,136 @@ struct ProfileView: View {
             .padding(.bottom, 34)
         }
         .task { store.refreshCheckinDisplay() }
+        .sheet(item: $updateSheetInfo) { info in
+            updateSheet(info)
+        }
+        .overlay(alignment: .bottom) {
+            if let toast = updateToast {
+                Text(toast)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Capsule().fill(Color.black.opacity(0.82)))
+                    .overlay(Capsule().strokeBorder(Color.hairline, lineWidth: 1))
+                    .padding(.bottom, 26)
+                    .transition(.opacity)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: updateToast)
+    }
+
+    // MARK: - 检测更新（v157：「关于」组，手动检查 + 静默状态回显）
+
+    /// 检测更新行：与 StatusRow 同版式。右侧默认显示当前版本
+    /// （构建号）；静默/手动查到新版时改显薄荷色「有新版本
+    /// vX」+ 小圆点；检查中转小圈。点按走手动检查：有新版弹
+    /// sheet、已最新/失败走 toast
+    private var updateCheckRow: some View {
+        Button {
+            Task {
+                switch await updater.manualCheck() {
+                case .available(let info):
+                    updateSheetInfo = info
+                case .upToDate:
+                    showUpdateToast("已是最新版本")
+                case .failed:
+                    showUpdateToast("检查失败，请稍后再试")
+                }
+            }
+        } label: {
+            HStack(alignment: .firstTextBaseline) {
+                Text("检测更新")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Spacer(minLength: 16)
+                if updater.checking {
+                    ProgressView()
+                        .scaleEffect(0.8)
+                } else if let a = updater.available {
+                    HStack(spacing: 6) {
+                        Circle()
+                            .fill(Color.mint)
+                            .frame(width: 7, height: 7)
+                        Text("有新版本 v\(a.latest)")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Color.mint)
+                    }
+                } else {
+                    Text("v\(UpdateChecker.currentBuild)")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.titanium)
+                }
+            }
+            .padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PressableButtonStyle())
+        .disabled(updater.checking)
+    }
+
+    /// 更新说明 sheet：新版本号 + 服务端 notes 原文 + 去更新
+    /// （url 为空时不显示该按钮）/ 暂不更新
+    private func updateSheet(_ info: UpdateChecker.Info) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("新版本 v\(info.latest)")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+            if !info.notes.isEmpty {
+                Text(info.notes)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.softWhite.opacity(0.85))
+                    .lineSpacing(4)
+            }
+            Spacer(minLength: 0)
+            if !info.url.isEmpty, let url = URL(string: info.url) {
+                Button {
+                    updateSheetInfo = nil
+                    openURL(url)
+                } label: {
+                    Text("去更新")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .fill(LinearGradient(colors: [Color(hex: 0x25B465), Color(hex: 0x1D9D57)],
+                                                     startPoint: .top, endPoint: .bottom))
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .buttonStyle(PressableButtonStyle())
+            }
+            Button {
+                updateSheetInfo = nil
+            } label: {
+                Text("暂不更新")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.dimText)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+        }
+        .padding(.horizontal, Space.pagePad)
+        .padding(.top, 22)
+        .padding(.bottom, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(AppBackground())
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func showUpdateToast(_ text: String) {
+        updateToastTick += 1
+        updateToast = text
+        let tick = updateToastTick
+        Task {
+            try? await Task.sleep(nanoseconds: 2_200_000_000)
+            if updateToastTick == tick { updateToast = nil }
+        }
     }
 
     // MARK: - 页头（主人信息 + 签到入口）

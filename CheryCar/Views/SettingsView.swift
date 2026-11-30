@@ -8,14 +8,19 @@ import UserNotifications
 /// v89 收纳式改版（Lu 定）：每项平时只显示一个按钮（项名 + 当前值摘要），
 /// 点按才弹 sheet 进行设置；「车模设置」六项（模型大小 / 车身颜色 /
 /// 内饰颜色 / 氛围灯颜色 / 轮毂颜色 / 卡钳颜色）做成一行三个的按钮网格；
-/// 玻璃膜深浅整项删除（玻璃不透明度固定 0.92）；蓝牙钥匙 / 个人中心
+/// 玻璃膜深浅整项删除（玻璃不透明度固定 0.92）；个人中心
 /// （v149 前叫「账号」）本来就是跳转页，保持整行按钮跳转。与「我的」
 /// 页共用同一套 AppStorage，实时同步。
+/// v157：车型选择（v153 手动强制/自动识别）整项删除——只留艾瑞泽8
+/// 一个模型；原车型 sheet 里的模型缓存管理与素材授权入口改由列表
+/// 里独立的「模型缓存」行进入。蓝牙钥匙入口与探针页一并移除。
 /// v138：「卡钳颜色」入口删除（app.caliperColor 已存值与上色代码保留、
 /// 继续生效，只删入口），原位换「灯光设置」——不是 sheet，点按直接循环
 /// 首页外观光照的灯数量（1/2/3 盏，存 app.lightCount，默认 2）。
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
+    /// v154：车模下载/缓存状态（车型页的缓存管理行与姿态页下载提示订阅它）
+    @ObservedObject private var modelStore = ModelStore.shared
     let go: (ShellPage) -> Void
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
@@ -71,11 +76,11 @@ struct SettingsView: View {
     private static let notifyGroupID = "group.8c6ed0795f944b89.5"
     private static let notifyEnabledKey = "notify.enabled.v1"
 
-    /// 弹出设置的项（蓝牙钥匙 / 个人中心是跳转页，不在此列）
+    /// 弹出设置的项（个人中心是跳转页，不在此列）
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim
         case plate, pin, background, amap, notify, carName, shortcuts, widgetButtons
-        case widgetData, carPose
+        case widgetData, carPose, modelCache, license
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -94,6 +99,8 @@ struct SettingsView: View {
             case .widgetButtons: return "小组件按钮"
             case .widgetData: return "组件数据"
             case .carPose: return "车模姿态"
+            case .modelCache: return "模型缓存"
+            case .license: return "素材授权"
             }
         }
     }
@@ -120,7 +127,6 @@ struct SettingsView: View {
                     menuRow("App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .graphite).label) {
                         activeSheet = .background
                     }
-                    navRow(title: "蓝牙钥匙", value: "扫描车辆蓝牙") { go(.ble) }
                     menuRow("高德地图", value: amapKey.isEmpty ? "未填写" : "已填写") {
                         activeSheet = .amap
                     }
@@ -139,6 +145,9 @@ struct SettingsView: View {
                     }
                     menuRow("车模姿态", value: poseSummary) {
                         activeSheet = .carPose
+                    }
+                    menuRow("模型缓存", value: modelCacheSummary) {
+                        activeSheet = .modelCache
                     }
                 }
                 .entrance(2)
@@ -197,6 +206,159 @@ struct SettingsView: View {
         }
     }
 
+    // MARK: 模型缓存（v157：原车型 sheet 收敛——只剩艾瑞泽8 单模型）
+
+    /// 模型缓存管理（艾瑞泽8 一行：状态 / 下载 / 清除）+ 素材授权
+    /// 入口。模型文件不占安装包，首次展示时联网下载到本机缓存，
+    /// 之后离线可用
+    private var modelCacheCard: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            modelCacheRow(.arrizo8)
+            Text("模型文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用。")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+                .padding(.top, 4)
+            // 素材授权入口（CC BY 4.0 署名页）
+            Button {
+                activeSheet = .license
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("素材授权")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Color.softWhite)
+                        Text("车模来源与 CC BY 4.0 授权说明")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.dimText)
+                    }
+                    Spacer()
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(Color.dimText)
+                }
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+        }
+    }
+
+    /// v154：单车型缓存行——状态文案（已下载大小 / 下载中百分比 /
+    /// 未下载 / 失败原因）+ 对应动作（清除 / 下载 / 重试）
+    private func modelCacheRow(_ kind: CarModelKind) -> some View {
+        let phase = modelStore.phase(for: kind)
+        let sizeText = ByteCountFormatter.string(
+            fromByteCount: Int64(kind.expectedBytes), countStyle: .file)
+        return VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(kind.displayName)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                    Text(cacheStatusText(phase, sizeText: sizeText))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                        .lineLimit(2)
+                }
+                Spacer()
+                switch phase {
+                case .ready:
+                    cacheActionButton("清除") { modelStore.clearCache(kind) }
+                case .missing:
+                    cacheActionButton("下载") { modelStore.startDownload(kind) }
+                case .failed:
+                    cacheActionButton("重试") { modelStore.startDownload(kind) }
+                case .downloading:
+                    ProgressView()
+                        .tint(Color.dimText)
+                }
+            }
+            if case .downloading(let p) = phase {
+                ProgressView(value: p)
+                    .progressViewStyle(.linear)
+                    .tint(Color.mint)
+            }
+        }
+        .padding(.vertical, 6)
+    }
+
+    private func cacheStatusText(_ phase: ModelStore.Phase, sizeText: String) -> String {
+        switch phase {
+        case .ready: return "已下载 · \(sizeText)"
+        case .downloading(let p): return "下载中 \(Int((p * 100).rounded()))%"
+        case .missing: return "未下载（约 \(sizeText)）"
+        case .failed(let msg): return "下载失败：\(msg)"
+        }
+    }
+
+    /// 缓存行的小胶囊按钮（与姿态卡「恢复默认」同款）
+    private func cacheActionButton(_ title: String,
+                                   action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    // MARK: 素材授权（v154：CC BY 4.0 署名页）
+
+    /// 署名页：艾瑞泽8 模型列全——作品名、作者、Sketchfab 原页、
+    /// 许可证与改动说明，链接可点。文案保持设置页的平实口吻
+    private var licenseCard: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("App 里的 3D 车模来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用。出处和改动说明都列在这里。")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.dimText)
+            modelLicenseSection(.arrizo8)
+        }
+    }
+
+    private func modelLicenseSection(_ kind: CarModelKind) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(kind.workName)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+            licenseLine(label: "作者", value: "GARAGISTA")
+            HStack(spacing: 6) {
+                Text("来源")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                    .frame(width: 52, alignment: .leading)
+                Link("Sketchfab 原作品页", destination: kind.sourcePageURL)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.mint)
+            }
+            HStack(spacing: 6) {
+                Text("许可证")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                    .frame(width: 52, alignment: .leading)
+                Link("Creative Commons Attribution 4.0",
+                     destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.mint)
+            }
+            licenseLine(label: "改动", value: kind.modificationNote)
+        }
+    }
+
+    private func licenseLine(label: String, value: String) -> some View {
+        HStack(alignment: .top, spacing: 6) {
+            Text(label)
+                .font(.system(size: 12))
+                .foregroundStyle(Color.dimText)
+                .frame(width: 52, alignment: .leading)
+            Text(value)
+                .font(.system(size: 12))
+                .foregroundStyle(Color.softWhite)
+        }
+    }
+
     /// 网格小按钮：项名 + 当前值摘要，点按弹出该项设置
     private func menuButton(_ title: String, value: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -245,7 +407,7 @@ struct SettingsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    /// 整行跳转按钮（蓝牙钥匙 / 个人中心：目标是页面而非弹窗，保持跳转）。
+    /// 整行跳转按钮（个人中心：目标是页面而非弹窗，保持跳转）。
     /// v118：去掉这两项原有的图标——其他设置项都没有图标，整页统一无图标
     private func navRow(title: String, value: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -320,6 +482,8 @@ struct SettingsView: View {
             case .widgetButtons: widgetButtonsCard
             case .widgetData: widgetDataCard
             case .carPose: carPoseCard
+            case .modelCache: modelCacheCard
+            case .license: licenseCard
             }
             Spacer(minLength: 0)
         }
@@ -495,9 +659,13 @@ struct SettingsView: View {
     /// 拖动中只改草稿值驱动实时预览，松手写 @AppStorage 并立刻直渲
     /// 一次组件车图（renderPoseProduct，不依赖首页更新周期），
     /// 成品图回填卡内展示；首页 SceneCarView 的去重重渲链保留为兜底
+    /// v154：姿态预览针对艾瑞泽8 模型（与首页同口径，未下载先走下载）
+    /// v157：姿态预览针对的车型恒为艾瑞泽8（车型测试已移除）
+    private var poseKind: CarModelKind { .arrizo8 }
+
     private var carPoseCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            if let url = CarShowcase.modelURL {
+            if let url = poseKind.modelURL() {
                 // v141：显示框宽高比钉成渲染画布的 1.6（旧版固定高
                 // 190、整卡宽 ≈1.88，取景与成品图天然不一致）；非拖动
                 // 期间展示直渲成品图（与组件上同一张），拖动中切实时
@@ -550,9 +718,7 @@ struct SettingsView: View {
                     .buttonStyle(PressableButtonStyle())
                 }
             } else {
-                Text("模型文件缺失，无法预览姿态")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.dimText)
+                poseDownloadPrompt
             }
         }
         .onAppear {
@@ -567,6 +733,34 @@ struct SettingsView: View {
                 poseProduct = img
             }
         }
+    }
+
+    /// v154：姿态卡的下载提示（模型未就绪时）：自动开下、
+    /// 显示进度 / 失败重试，就绪后卡片自动切回姿态预览
+    private var poseDownloadPrompt: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("\(poseKind.displayName) 的模型还没下载好，下载完就能调姿态。")
+                .font(.system(size: 13))
+                .foregroundStyle(Color.dimText)
+            switch modelStore.phase(for: poseKind) {
+            case .downloading(let p):
+                ProgressView(value: p)
+                    .progressViewStyle(.linear)
+                    .tint(Color.mint)
+                Text("下载中 \(Int((p * 100).rounded()))%")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+            case .failed(let msg):
+                Text(msg)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+                cacheActionButton("重试") { modelStore.startDownload(poseKind) }
+            default:
+                ProgressView()
+                    .tint(Color.dimText)
+            }
+        }
+        .onAppear { ModelStore.shared.ensure(poseKind) }
     }
 
     /// 预览车牌：与首页 CarShowcase.effectivePlate 同口径（自设优先）
@@ -614,7 +808,8 @@ struct SettingsView: View {
     /// 成品图回填卡内展示。渲染是重活（载模 + 两帧离屏），放
     /// 全局队列，不卡设置页的手势收尾
     private func renderPoseProduct(yaw: Double, pitch: Double) {
-        guard let url = CarShowcase.modelURL else { return }
+        // v154：只认艾瑞泽8 自身缓存；未就绪直接跳过（组件保持旧图）
+        guard let url = poseKind.modelURL() else { return }
         let paint = (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor
         let plate = posePlate
         let appearance = poseAppearance
@@ -906,6 +1101,16 @@ struct SettingsView: View {
     /// 车模姿态条目摘要（v140）：出厂角度与已自定义两态
     private var poseSummary: String {
         (poseYaw == 0 && posePitch == 0) ? "默认角度" : "已自定义"
+    }
+
+    /// 模型缓存条目摘要（v157）：艾瑞泽8 单模型缓存的当前状态
+    private var modelCacheSummary: String {
+        switch modelStore.phase(for: .arrizo8) {
+        case .ready: return "已下载"
+        case .downloading(let p): return "下载中 \(Int((p * 100).rounded()))%"
+        case .missing: return "未下载"
+        case .failed: return "下载失败"
+        }
     }
 
     // MARK: 通知（v111：结果通知开关存 App Group，扩展发通知前读；系统权限只读展示）

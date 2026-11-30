@@ -1,7 +1,7 @@
 import AppIntents
-import CryptoKit
 import Foundation
 import Security
+import UIKit
 import UserNotifications
 import WidgetKit
 
@@ -12,14 +12,15 @@ import WidgetKit
 /// 代码。本文件把发命令所需的最小链路按主 App API.swift / Crypto.swift 的
 /// 同算法、同参数、同字段顺序复刻一份：
 ///   凭据镜像（主 App SharedCreds 写进 App Group 的 shared.creds.v1）
-///   → ASD 链（getPublicKey → RSA PKCS#1 v1.5 加密 PIN → password/valid）
-///   → cloudrive 信封 + SHA-256 签名（WIDGET_THIRD_KEY，构建注入）发命令
-///   → remoteResult/find 轮询确认（寻车不轮询，同官方 App 口径）
+///   → ASD 链（公钥接口 → RSA PKCS#1 v1.5 加密 PIN → 车控密码校验路径）
+///   → cloudrive 信封（签名经授权服务 授权签名接口 换取，v155：密钥只在
+///     服务器、包内不再持有本地签名密钥）发命令
+///   → 结果查询接口 轮询确认（寻车不轮询，同官方 App 口径）
 ///   → 回读车况按 WidgetBridge 同格式回写快照，开关状态随之刷新。
 /// 全程在扩展进程后台执行，绝不打开 App（Lu 定）。凭据缺失 / 过期 /
 /// 车端拒绝时 Intent 直接抛错，系统显示失败态，不假报成功。
 ///
-/// v150 宿主变更：本文件（连同 WidgetSecrets.swift）加入主 App
+/// v150 宿主变更：本文件加入主 App
 /// target 成为双 target 成员——下方 11 个小组件按钮 Intent 遵循
 /// LiveActivityIntent，按苹果文档其 perform 改在 App 进程（后台
 /// 拉起、无界面）执行，于是 perform 内能合法起灵动岛（Activity
@@ -36,6 +37,10 @@ enum WidgetCarClient {
         var dtspId: String
         var vin: String
         var pin: String?
+        /// v155：授权服务按手机号验名单换签名，镜像必须带手机号
+        /// （主 App SharedCreds.syncSession 同步；旧版镜像没有此字段，
+        /// loadCreds 直接判凭据未同步、提示先打开 App，与缺凭据同口径）
+        var phone: String
     }
 
     struct Failure: Error, LocalizedError {
@@ -65,9 +70,20 @@ enum WidgetCarClient {
     static func resetOutcome() { lastOutcome = nil }
     /// 设置页「执行结果通知」开关（App Group，主 App 写、扩展读，缺省 = 开）
     static let notifyEnabledKey = "notify.enabled.v1"
-    private static let appId = "356309228802482809"
-    private static let cloudriveBase = "https://cloudrivechery.mychery.com"
-    private static let asdBase = "https://app-lioncloud.mychery.com/asd/v1"
+    private static let appId = Obf.s([0x6C, 0x0D, 0x7E, 0x7A, 0x7C, 0xCB, 0xA6, 0x1E, 0x67, 0x00, 0x78, 0x7B, 0x78, 0xCA, 0xA6, 0x14, 0x6F, 0x01])
+    private static let cloudriveBase = Obf.s([0x37, 0x4C, 0x3C, 0x39, 0x3F, 0xC8, 0xBB, 0x03, 0x3C, 0x54, 0x27, 0x3C, 0x28, 0x80, 0xFD, 0x5A, 0x3A, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xBA, 0x41, 0x26, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xBA, 0x4F, 0x30, 0x55])
+    private static let authBase = Obf.s([0x37, 0x4C, 0x3C, 0x39, 0x3F, 0xC8, 0xBB, 0x03, 0x3E, 0x4D, 0x3C, 0x21, 0x62, 0xC4, 0xAD, 0x14, 0x69, 0x0E, 0x70, 0x67, 0x34, 0x8B, 0xEE])
+    private static let asdBase = Obf.s([0x37, 0x4C, 0x3C, 0x39, 0x3F, 0xC8, 0xBB, 0x03, 0x3E, 0x48, 0x38, 0x64, 0x20, 0x9B, 0xFB, 0x42, 0x3C, 0x54, 0x27, 0x3C, 0x28, 0xDC, 0xF9, 0x55, 0x3C, 0x50, 0x2D, 0x3B, 0x35, 0xDC, 0xF7, 0x43, 0x32, 0x17, 0x29, 0x3A, 0x28, 0xDD, 0xE2, 0x1D])
+    // cloudrive 关键路径（v156 起与基址同口径编码存储）
+    private static let pCondition = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7C, 0x29, 0x3D, 0x2D, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xA0, 0xF1, 0x4D, 0x33, 0x4C, 0x21, 0x24, 0x29, 0xB6, 0xF5, 0x58, 0x3E, 0x17, 0x2F, 0x2C, 0x38, 0xA4, 0xF1, 0x44, 0x36, 0x5B, 0x24, 0x2C, 0x0F, 0x9D, 0xFA, 0x48, 0x36, 0x4C, 0x21, 0x26, 0x22, 0xB6, 0xF5, 0x58, 0x3E])
+    private static let pDoor = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x96, 0xFB, 0x43, 0x2D, 0x6B, 0x3C, 0x28, 0x38, 0x97])
+    private static let pEngine = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x97, 0xFA, 0x4B, 0x36, 0x56, 0x2D, 0x1A, 0x38, 0x93, 0xE0, 0x49])
+    private static let pFind = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x94, 0xFD, 0x42, 0x3B, 0x7B, 0x29, 0x3B])
+    private static let pAir = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x93, 0xFD, 0x5E, 0x0C, 0x4C, 0x29, 0x3D, 0x29])
+    private static let pWindow = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x85, 0xFD, 0x42, 0x3B, 0x57, 0x3F, 0x1A, 0x38, 0x93, 0xE0, 0x49])
+    private static let pSunroof = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x81, 0xE1, 0x42, 0x2D, 0x57, 0x27, 0x2F, 0x03, 0x82, 0xF1, 0x5E, 0x3E, 0x4C, 0x2D, 0x1A, 0x38, 0x93, 0xE0, 0x49])
+    private static let pTrunk = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x86, 0xE6, 0x59, 0x31, 0x53, 0x04, 0x26, 0x2F, 0x99])
+    private static let pResult = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4A, 0x2D, 0x24, 0x23, 0x86, 0xF1, 0x7E, 0x3A, 0x4B, 0x3D, 0x25, 0x38, 0xDD, 0xF2, 0x45, 0x31, 0x5C])
 
     // MARK: - 凭据镜像（主 App SharedCreds 写入，本侧只读）
 
@@ -77,11 +93,12 @@ enum WidgetCarClient {
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         else { return nil }
         func s(_ k: String) -> String { (obj[k] as? String) ?? "" }
-        let sdk = s("sdkToken"), dtsp = s("dtspId"), vin = s("vin")
-        guard !sdk.isEmpty, !dtsp.isEmpty, !vin.isEmpty else { return nil }
-        let pin = s("pin")
-        return Creds(sdkToken: sdk, asdId: s("asdId"), dtspId: dtsp,
-                     vin: vin, pin: pin.isEmpty ? nil : pin)
+        let sdk = s(K.sdkToken), dtsp = s(K.dtspId), vin = s(K.vin)
+        let phone = s(K.phone)
+        guard !sdk.isEmpty, !dtsp.isEmpty, !vin.isEmpty, !phone.isEmpty else { return nil }
+        let pin = s(K.pin)
+        return Creds(sdkToken: sdk, asdId: s(K.asdId), dtspId: dtsp,
+                     vin: vin, pin: pin.isEmpty ? nil : pin, phone: phone)
     }
 
     private static func requireCreds() throws -> Creds {
@@ -145,12 +162,8 @@ enum WidgetCarClient {
         t.count > n ? String(t.prefix(n)) + "…" : t
     }
 
-    // MARK: - 加密（与主 App Crypto.swift 同算法）
-
-    private static func sha256Base64Upper(_ message: String) -> String {
-        let digest = SHA256.hash(data: Data(message.utf8))
-        return Data(digest).base64EncodedString().uppercased()
-    }
+    // MARK: - 加密（与主 App Crypto.swift 同算法；信封签名 v155 起
+    // 改走授权服务，本地 SHA-256 签名助手已随之删除）
 
     private static func randomHex(_ n: Int) -> String {
         let count = (n + 1) / 2
@@ -219,21 +232,21 @@ enum WidgetCarClient {
                                 bodyPairs: [(String, Any)]) async throws -> Any? {
         let headers: [String: String] = [
             "Content-Type": "application/json",
-            "Authorization": c.sdkToken,
-            "userId": c.asdId,
-            "nonce": randomHex(32),
-            "timestamp": String(Int(Date().timeIntervalSince1970 * 1000)),
-            "x-App-Id": "chery",
+            K.authorization: c.sdkToken,
+            K.userId: c.asdId,
+            K.nonce: randomHex(32),
+            K.timestamp: String(Int(Date().timeIntervalSince1970 * 1000)),
+            K.xAppId: K.chery,
         ]
         let r = try await http("\(asdBase)\(path)", method: "POST",
                                headers: headers, body: orderedJSON(bodyPairs))
         guard let json = r.json else {
             throw Failure(message: "ASD \(path) HTTP \(r.status): \(short(r.text))")
         }
-        guard stringify(json["code"]) == "000000" else {
-            throw Failure(message: "ASD \(path) code=\(stringify(json["code"])): \(short(r.text))")
+        guard stringify(json[K.code]) == "000000" else {
+            throw Failure(message: "ASD \(path) code=\(stringify(json[K.code])): \(short(r.text))")
         }
-        return json["body"]
+        return json[K.body]
     }
 
     /// 静默验证：镜像里没预存 PIN 直接失败（控件不弹任何输入框）；
@@ -243,42 +256,82 @@ enum WidgetCarClient {
         guard let pin = c.pin, !pin.isEmpty else {
             throw Failure(message: "未预存车控密码，请先打开瑞云智行 App 在设置里预存")
         }
-        let body = try await asdPost(c, path: "/password/getPublicKey",
-                                     bodyPairs: [("channelCode", "chery")])
+        let body = try await asdPost(c, path: K.asdPublicKeyPath,
+                                     bodyPairs: [(K.channelCode, K.chery)])
         let dict = body as? [String: Any]
-        let key = [dict?["publicKey"], dict?["publickey"], dict?["key"]]
+        let key = [dict?[K.publicKey], dict?[K.publickey], dict?[K.key]]
             .compactMap { $0 as? String }.first ?? ""
         guard !key.isEmpty else { throw Failure(message: "获取车控公钥失败") }
         guard let password = rsaPkcs1EncryptBase64(publicKeyB64: key, plaintext: pin) else {
             throw Failure(message: "车控密码加密失败")
         }
-        _ = try await asdPost(c, path: "/password/valid",
-                              bodyPairs: [("platform", 1), ("vin", c.vin), ("type", 0),
-                                          ("password", password), ("channelCode", "chery"),
-                                          ("tid", c.asdId)])
+        _ = try await asdPost(c, path: K.asdValidPath,
+                              bodyPairs: [(K.platform, 1), (K.vin, c.vin), (K.type, 0),
+                                          (K.password, password), (K.channelCode, K.chery),
+                                          (K.tid, c.asdId)])
     }
 
     // MARK: - cloudrive（状态 / 控制）
 
-    private static func signOf(data: String, requestId: String) -> String {
-        let entries = [("appId", appId), ("data", data), ("requestId", requestId), ("version", "0100")]
-            .sorted { $0.0 < $1.0 }
-        let msg = entries.map { "\($0.0)=\($0.1)&" }.joined() + "secretKey=" + WIDGET_THIRD_KEY
-        return sha256Base64Upper(msg)
+    /// 向授权服务换一个信封签名（v155，与主 App CheryAPI.fetchSign
+    /// 同契约）：服务端按手机号名单校验后才签，签名密钥只在服务
+    /// 器、包内不再持有。403 时服务端消息原样作 Failure 抛出
+    /// ——run() 会按既有口径把它发成结果通知；网络失败明说授权
+    /// 服务连接问题，不冒充车端错误
+    /// 本机设备 id（v156 设备绑定，与主 App CheryAPI.设备标识 同
+    /// 口径）：identifierForVendor——同一 vendor 下主 App 与 appex
+    /// 取值一致，appex 在扩展进程内自取，不经 SharedCreds 镜像
+    private static var deviceId: String {
+        UIDevice.current.identifierForVendor?.uuidString ?? ""
+    }
+
+    private static func fetchSign(_ c: Creds, data: String, requestId: String) async throws -> String {
+        // v156：运行时状态异常时按普通连接失败收口（与主 App 同口径同文案）
+        guard RuntimeState.ok() else {
+            throw Failure(message: "授权服务连接失败，请检查网络后重试")
+        }
+        // v157：与主 App 同步——请求体改用 JSONSerialization 拼字典，
+        // 信封为真实嵌套对象；data 仍是 orderedJSON 有序字符串，
+        // 签名对象一字不变
+        let envelope: [String: Any] = [K.appIdKey: appId, K.dataKey: data,
+                                       K.requestIdKey: requestId, K.versionKey: K.versionValue]
+        let payload: [String: Any] = [K.phone: c.phone, K.sdkToken: c.sdkToken,
+                                      K.userId: c.dtspId, K.vin: c.vin,
+                                      K.deviceId: deviceId,
+                                      K.envelope: envelope]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload),
+              let body = String(data: bodyData, encoding: .utf8) else {
+            throw Failure(message: "授权服务连接失败，请检查网络后重试")
+        }
+        let r: HTTPResult
+        do {
+            r = try await http("\(authBase)\(K.authSignPath)", method: "POST",
+                               headers: ["Content-Type": "application/json"], body: body)
+        } catch {
+            throw Failure(message: "授权服务连接失败，请检查网络后重试")
+        }
+        if r.status == 403 {
+            let msg = stringify(r.json?[K.message])
+            throw Failure(message: msg.isEmpty ? "该手机号未获得授权，请联系管理员" : msg)
+        }
+        guard r.status == 200, let sign = r.json?[K.signKey] as? String, !sign.isEmpty else {
+            throw Failure(message: "授权服务异常 HTTP \(r.status): \(short(r.text))")
+        }
+        return sign
     }
 
     private static func cloudriveEnvelope(_ c: Creds, path: String,
                                           dataPairs: [(String, Any)]) async throws -> [String: Any] {
         let data = orderedJSON(dataPairs)
         let requestId = randomHex(32)
-        let sign = signOf(data: data, requestId: requestId)
-        let env = orderedJSON([("appId", appId), ("data", data), ("requestId", requestId),
-                               ("version", "0100"), ("sign", sign)])
+        let sign = try await fetchSign(c, data: data, requestId: requestId)
+        let env = orderedJSON([(K.appIdKey, appId), (K.dataKey, data), (K.requestIdKey, requestId),
+                               (K.versionKey, K.versionValue), (K.signKey, sign)])
         let headers: [String: String] = [
             "Content-Type": "application/json",
-            "userId": c.dtspId,
-            "timestamp": String(Int(Date().timeIntervalSince1970 * 1000)),
-            "access_token": c.sdkToken,
+            K.userId: c.dtspId,
+            K.timestamp: String(Int(Date().timeIntervalSince1970 * 1000)),
+            K.accessTokenParam: c.sdkToken,
         ]
         let r = try await http("\(cloudriveBase)\(path)", method: "POST", headers: headers, body: env)
         guard let json = r.json else {
@@ -290,123 +343,123 @@ enum WidgetCarClient {
     private static func cloudrive(_ c: Creds, path: String,
                                   dataPairs: [(String, Any)]) async throws -> [String: Any] {
         let json = try await cloudriveEnvelope(c, path: path, dataPairs: dataPairs)
-        guard is200(json["resultCode"]) else {
-            throw Failure(message: "cloudrive 拒绝 resultCode=\(stringify(json["resultCode"])) \(stringify(json["resultMessage"]))")
+        guard is200(json[K.resultCode]) else {
+            throw Failure(message: "cloudrive 拒绝 resultCode=\(stringify(json[K.resultCode])) \(stringify(json[K.resultMessage]))")
         }
-        if let s = json["data"] as? String,
+        if let s = json[K.dataKey] as? String,
            let parsed = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any] {
             return parsed
         }
-        return (json["data"] as? [String: Any]) ?? [:]
+        return (json[K.dataKey] as? [String: Any]) ?? [:]
     }
 
     static func getCondition(_ c: Creds) async throws -> [String: Any] {
         try await cloudrive(c,
-                            path: "/cheryAppData/vehicleRealtimeData/getVehicleConditionData",
-                            dataPairs: [("userId", c.dtspId), ("vin", c.vin)])
+                            path: pCondition,
+                            dataPairs: [(K.userId, c.dtspId), (K.vin, c.vin)])
     }
 
     /// 门锁命令（命令枚举与状态相反：命令 "0"=上锁、"1"=解锁，抓包实证，见主 App API.swift）
     private static func doorCommand(_ c: Creds, lock: Bool) async throws -> String {
         let d = try await cloudrive(c,
-                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/doorState",
-                                    dataPairs: [("doorState", lock ? "0" : "1"),
-                                                ("userId", c.dtspId), ("vin", c.vin)])
-        let seq = stringify(d["seq"])
+                                    path: pDoor,
+                                    dataPairs: [(K.doorState, lock ? "0" : "1"),
+                                                (K.userId, c.dtspId), (K.vin, c.vin)])
+        let seq = stringify(d[K.seq])
         if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
         return seq
     }
 
     private static func engineCommand(_ c: Creds, start: Bool) async throws -> String {
         let d = try await cloudrive(c,
-                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/engineState",
-                                    dataPairs: [("engineState", start ? "1" : "0"),
-                                                ("engineTime", "15"),
-                                                ("userId", c.dtspId), ("vin", c.vin)])
-        let seq = stringify(d["seq"])
+                                    path: pEngine,
+                                    dataPairs: [(K.engineState, start ? "1" : "0"),
+                                                (K.engineTime, "15"),
+                                                (K.userId, c.dtspId), (K.vin, c.vin)])
+        let seq = stringify(d[K.seq])
         if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
         return seq
     }
 
-    /// 寻车：data 只有 {userId, vin}；非 200 时 resultMessage 原样抛出
+    /// 寻车：载荷只有 {用户标识, 车辆标识}；非 200 时 结果消息字段 原样抛出
     /// （如连发时的 628「远控正在执行，请稍后重试」），与主 App 同口径
     private static func findCarCommand(_ c: Creds) async throws {
         let json = try await cloudriveEnvelope(c,
-                                               path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/findCar",
-                                               dataPairs: [("userId", c.dtspId), ("vin", c.vin)])
-        guard is200(json["resultCode"]) else {
-            let msg = stringify(json["resultMessage"])
+                                               path: pFind,
+                                               dataPairs: [(K.userId, c.dtspId), (K.vin, c.vin)])
+        guard is200(json[K.resultCode]) else {
+            let msg = stringify(json[K.resultMessage])
             throw Failure(message: msg.isEmpty
-                ? "寻车失败 resultCode=\(stringify(json["resultCode"]))" : msg)
+                ? "寻车失败 resultCode=\(stringify(json[K.resultCode]))" : msg)
         }
     }
 
-    /// 空调 / 座椅命令族（统一端点 airState）：开空调时带目标温度、关时温度位
-    /// 传 "0"；座椅字段至多一个，插在 airType 与 userId 之间（data 顺序与
+    /// 空调 / 座椅命令族（统一端点 空调字段）：开空调时带目标温度、关时温度位
+    /// 传 "0"；座椅字段至多一个，插在 空调类型字段 与用户标识之间（载荷顺序与
     /// 主 App API.swift 逐字一致，抓包实证）
     private static func airCommand(_ c: Creds, on: Bool, temperature: String,
                                    seat: (key: String, value: String)? = nil) async throws -> String {
-        var pairs: [(String, Any)] = [("airState", on ? "1" : "0"),
-                                      ("airTemperature", temperature),
-                                      ("airTime", "15"),
-                                      ("airType", "1")]
+        var pairs: [(String, Any)] = [(K.airState, on ? "1" : "0"),
+                                      (K.airTemperature, temperature),
+                                      (K.airTime, "15"),
+                                      (K.airType, "1")]
         if let seat { pairs.append((seat.key, seat.value)) }
-        pairs.append(("userId", c.dtspId))
-        pairs.append(("vin", c.vin))
+        pairs.append((K.userId, c.dtspId))
+        pairs.append((K.vin, c.vin))
         let d = try await cloudrive(c,
-                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/airState",
+                                    path: pAir,
                                     dataPairs: pairs)
-        let seq = stringify(d["seq"])
+        let seq = stringify(d[K.seq])
         if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
         return seq
     }
 
-    /// 车窗命令（与主 App API.swift 逐字一致）：data 顺序 {userId, vin, windowState}；
+    /// 车窗命令（与主 App API.swift 逐字一致）：载荷顺序 {userId, vin, 车窗命令字段}；
     /// 命令枚举 "1"=通风、"0"=关闭、"3"=全开（与状态枚举不同，状态关闭是 "2"）
     private static func windowCommand(_ c: Creds, state: String) async throws -> String {
         let d = try await cloudrive(c,
-                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/windowState",
-                                    dataPairs: [("userId", c.dtspId), ("vin", c.vin),
-                                                ("windowState", state)])
-        let seq = stringify(d["seq"])
+                                    path: pWindow,
+                                    dataPairs: [(K.userId, c.dtspId), (K.vin, c.vin),
+                                                (K.windowState, state)])
+        let seq = stringify(d[K.seq])
         if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
         return seq
     }
 
-    /// 天窗命令（与主 App API.swift 逐字一致）：data 顺序 {sunroofOperateState,
-    /// sunroofState="11", sunroofType="0", userId, vin}；命令枚举 "1"=打开、
+    /// 天窗命令（与主 App API.swift 逐字一致）：载荷顺序 {天窗字段,
+    /// 天窗状态字段="11", 天窗类型字段="0", userId, vin}；命令枚举 "1"=打开、
     /// "2"=翘起、"0"=关闭（状态枚举是 2=关闭、1=翘起、7=已打开，别混）
     private static func sunroofCommand(_ c: Creds, op: String) async throws -> String {
         let d = try await cloudrive(c,
-                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/sunroofOperateState",
-                                    dataPairs: [("sunroofOperateState", op),
-                                                ("sunroofState", "11"),
-                                                ("sunroofType", "0"),
-                                                ("userId", c.dtspId), ("vin", c.vin)])
-        let seq = stringify(d["seq"])
+                                    path: pSunroof,
+                                    dataPairs: [(K.sunroofOperateState, op),
+                                                (K.sunroofState, "11"),
+                                                (K.sunroofType, "0"),
+                                                (K.userId, c.dtspId), (K.vin, c.vin)])
+        let seq = stringify(d[K.seq])
         if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
         return seq
     }
 
-    /// 后备箱解锁（与主 App API.swift 同口径）：data 只有 {userId, vin}；
-    /// 官方不轮询 remoteResult/find，resultCode 200 + seq 即下发成功；
-    /// 非 200 时 resultMessage 原样抛出（如 628 远控正在执行）
+    /// 后备箱解锁（与主 App API.swift 同口径）：载荷只有 {用户标识, 车辆标识}；
+    /// 官方不轮询 结果查询接口，结果码 200 + 序号 即下发成功；
+    /// 非 200 时 结果消息字段 原样抛出（如 628 远控正在执行）
     private static func trunkCommand(_ c: Creds) async throws {
         let json = try await cloudriveEnvelope(c,
-                                               path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/trunkLock",
-                                               dataPairs: [("userId", c.dtspId), ("vin", c.vin)])
-        guard is200(json["resultCode"]) else {
-            let msg = stringify(json["resultMessage"])
+                                               path: pTrunk,
+                                               dataPairs: [(K.userId, c.dtspId), (K.vin, c.vin)])
+        guard is200(json[K.resultCode]) else {
+            let msg = stringify(json[K.resultMessage])
             throw Failure(message: msg.isEmpty
-                ? "后备箱解锁失败 resultCode=\(stringify(json["resultCode"]))" : msg)
+                ? "后备箱解锁失败 resultCode=\(stringify(json[K.resultCode]))" : msg)
         }
         var dataDict: [String: Any]?
-        if let s = json["data"] as? String {
+        if let s = json[K.dataKey] as? String {
             dataDict = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any]
         } else {
-            dataDict = json["data"] as? [String: Any]
+            dataDict = json[K.dataKey] as? [String: Any]
         }
-        if stringify(dataDict?["seq"]).isEmpty {
+        if stringify(dataDict?[K.seq]).isEmpty {
             throw Failure(message: "指令没返回 seq")
         }
     }
@@ -414,18 +467,18 @@ enum WidgetCarClient {
     private static func findResultDetail(_ c: Creds, seq: String) async throws -> (result: Int, codeMsg: String?) {
         do {
             let d = try await cloudrive(c,
-                                        path: "/cheryAppControl/remoteResult/find",
-                                        dataPairs: [("seq", seq), ("userId", c.dtspId), ("vin", c.vin)])
+                                        path: pResult,
+                                        dataPairs: [(K.seq, seq), (K.userId, c.dtspId), (K.vin, c.vin)])
             let result: Int
-            if let n = d["result"] as? NSNumber { result = n.intValue } else { result = -1 }
-            let msg = d["codeMsg"] as? String
+            if let n = d[K.result] as? NSNumber { result = n.intValue } else { result = -1 }
+            let msg = d[K.codeMsg] as? String
             return (result, (msg?.isEmpty == false) ? msg : nil)
-        } catch let e as Failure where e.message.contains("resultCode=1008") {
+        } catch let e as Failure where e.message.contains("\(K.resultCode)=1008") {
             return (-1, nil)
         }
     }
 
-    /// 轮询确认：result=0 成功；result=1 带 codeMsg 是终局失败、原样抛出；
+    /// 轮询确认：result=0 成功；result=1 带 失败原因字段 是终局失败、原样抛出；
     /// 轮询到底未确认如实失败（控件显示失败态，绝不假报成功）
     private static func confirm(_ c: Creds, seq: String) async throws {
         for _ in 0..<10 {
@@ -547,21 +600,21 @@ enum WidgetCarClient {
     }
 
     static func performLock() async throws {
-        try await run("已锁车", optimistic: ["doorLock": "0"]) { c in
+        try await run("已锁车", optimistic: [K.doorLock: "0"]) { c in
             let seq = try await doorCommand(c, lock: true)
             try await confirm(c, seq: seq)
         }
     }
 
     static func performUnlock() async throws {
-        try await run("已解锁", optimistic: ["doorLock": "1"]) { c in
+        try await run("已解锁", optimistic: [K.doorLock: "1"]) { c in
             let seq = try await doorCommand(c, lock: false)
             try await confirm(c, seq: seq)
         }
     }
 
     static func performEngineStart() async throws {
-        try await run("已远程启动", optimistic: ["engineState": "1"]) { c in
+        try await run("已远程启动", optimistic: [K.engineState: "1"]) { c in
             let seq = try await engineCommand(c, start: true)
             try await confirm(c, seq: seq)
         }
@@ -569,7 +622,7 @@ enum WidgetCarClient {
 
     /// 熄火（v137 新增控件）：engineCommand(start:false)，同启动走轮询确认
     static func performEngineStop() async throws {
-        try await run("已熄火", optimistic: ["engineState": "0"]) { c in
+        try await run("已熄火", optimistic: [K.engineState: "0"]) { c in
             let seq = try await engineCommand(c, start: false)
             try await confirm(c, seq: seq)
         }
@@ -587,8 +640,8 @@ enum WidgetCarClient {
     /// 状态层）：通风 命令"1"→状态"1"；全开 命令"3"→状态"3"；关闭 命令"0"→状态"2"
     private static func performWindow(state: String, message: String, statusValue: String) async throws {
         let optimistic = Dictionary(uniqueKeysWithValues:
-            ["frontLeftWindowState", "frontRightWindowState",
-             "backLeftWindowState", "backRightWindowState"].map { ($0, statusValue) })
+            [K.frontLeftWindowState, K.frontRightWindowState,
+             K.backLeftWindowState, K.backRightWindowState].map { ($0, statusValue) })
         try await run(message, optimistic: optimistic) { c in
             let seq = try await windowCommand(c, state: state)
             try await confirm(c, seq: seq)
@@ -608,13 +661,13 @@ enum WidgetCarClient {
     }
 
     /// 天窗打开（v137 新增控件）：带官方本地拦截——当前翘起（状态
-    /// sunroofOperateState == "1"）时不发命令，直接以「请先关闭天窗」
+    /// 天窗字段 == "1"）时不发命令，直接以「请先关闭天窗」
     /// 失败反馈收口（与主 App notifySunroofTiltedBlock 同口径）。车况
     /// 读不到时无从判定翘起，照常下发（扩展侧没有主 App 的缓存车况）
     static func performSunroofOpen() async throws {
-        try await run("天窗已打开", optimistic: ["sunroofOperateState": "7"]) { c in
+        try await run("天窗已打开", optimistic: [K.sunroofOperateState: "7"]) { c in
             if let cond = try? await getCondition(c),
-               stringify(cond["sunroofOperateState"]) == "1" {
+               stringify(cond[K.sunroofOperateState]) == "1" {
                 throw Failure(message: "请先关闭天窗")
             }
             let seq = try await sunroofCommand(c, op: "1")
@@ -623,58 +676,58 @@ enum WidgetCarClient {
     }
 
     static func performSunroofTilt() async throws {
-        try await run("天窗已翘起", optimistic: ["sunroofOperateState": "1"]) { c in
+        try await run("天窗已翘起", optimistic: [K.sunroofOperateState: "1"]) { c in
             let seq = try await sunroofCommand(c, op: "2")
             try await confirm(c, seq: seq)
         }
     }
 
     static func performSunroofClose() async throws {
-        try await run("天窗已关闭", optimistic: ["sunroofOperateState": "2"]) { c in
+        try await run("天窗已关闭", optimistic: [K.sunroofOperateState: "2"]) { c in
             let seq = try await sunroofCommand(c, op: "0")
             try await confirm(c, seq: seq)
         }
     }
 
     /// 后备箱解锁（v137 新增控件）：官方不轮询，命令被接受即完成；
-    /// 状态 trunkDoor 实测 0=关闭、1=已解锁/打开
+    /// 状态 后备箱状态字段 实测 0=关闭、1=已解锁/打开
     static func performTrunkUnlock() async throws {
-        try await run("后备箱已解锁", optimistic: ["trunkDoor": "1"]) { c in
+        try await run("后备箱已解锁", optimistic: [K.trunkDoor: "1"]) { c in
             try await trunkCommand(c)
         }
     }
 
     /// 主驾座椅加热开/关（v137 新增控件）：基础块照主 App seatOrder 口径
-    /// 按当下空调语境带全——空调开着 → airState "1" + 当前目标温度
-    /// （lAreaTemp 一位小数，读不到兜底 20.0）；关着 → "0" + 温度 "0"，
+    /// 按当下空调语境带全——空调开着 → 空调字段 "1" + 当前目标温度
+    /// （驾驶位温度读数 一位小数，读不到兜底 20.0）；关着 → "0" + 温度 "0"，
     /// 避免只切座椅顺带把空调打开。加热发 "2" 后状态回 3（最高档），
     /// 乐观目标值按状态口径写 "3"；关的目标值 "0"
     static func performDriverSeatHeat(on: Bool) async throws {
         try await run(on ? "主驾座椅加热已开" : "主驾座椅加热已关",
-                      optimistic: ["dSeatHeatingState": on ? "3" : "0"]) { c in
+                      optimistic: [K.dSeatHeatingState: on ? "3" : "0"]) { c in
             var baseOn = false
             var temperature = "0"
             if let cond = try? await getCondition(c),
-               stringify(cond["airState"]) == "0" {
+               stringify(cond[K.airState]) == "0" {
                 baseOn = true
-                let t = Double(stringify(cond["lAreaTemp"])) ?? 20.0
+                let t = Double(stringify(cond[K.lAreaTemp])) ?? 20.0
                 temperature = String(format: "%.1f", t)
             }
             let seq = try await airCommand(c, on: baseOn, temperature: temperature,
-                                           seat: ("dSeatHeatingState", on ? "2" : "0"))
+                                           seat: (K.dSeatHeatingState, on ? "2" : "0"))
             try await confirm(c, seq: seq)
         }
     }
 
     static func performAir(on: Bool) async throws {
         try await run(on ? "空调已开" : "空调已关",
-                      optimistic: ["airState": on ? "0" : "1"]) { c in
+                      optimistic: [K.airState: on ? "0" : "1"]) { c in
             var temperature = "0"
             if on {
-                // 开空调带当前目标温度：读一次车况取 lAreaTemp，读不到兜底 20.0（同主 App 口径）
+                // 开空调带当前目标温度：读一次车况取 驾驶位温度读数，读不到兜底 20.0（同主 App 口径）
                 temperature = "20.0"
                 if let cond = try? await getCondition(c) {
-                    let t = stringify(cond["lAreaTemp"])
+                    let t = stringify(cond[K.lAreaTemp])
                     if !t.isEmpty { temperature = t }
                 }
             }
@@ -684,7 +737,7 @@ enum WidgetCarClient {
     }
 
     /// 空调翻转（小组件按钮用）：现读车况定当前开关，再发反向命令
-    /// （状态枚举 LdkAirState：0=开 / 1=关，与命令枚举相反）
+    /// （状态枚举 官方空调状态枚举：0=开 / 1=关，与命令枚举相反）
     static func performAirToggle() async throws {
         // 前置读车况不在 run 的通知范围内，失败在这里补发（与 run 同口径）；
         // performAir 内部的成败由 run 负责，不会重复发
@@ -692,7 +745,7 @@ enum WidgetCarClient {
         do {
             let creds = try requireCreds()
             let cond = try await getCondition(creds)
-            isOn = stringify(cond["airState"]) == "0"
+            isOn = stringify(cond[K.airState]) == "0"
         } catch let f as Failure {
             lastOutcome = (success: false, message: f.message)
             notify(f.message)
@@ -723,21 +776,21 @@ enum WidgetCarClient {
         switch action {
         case "air":
             // 状态枚举 0 = 开：开着，这一按就是关
-            return snapshotField("airState") == "0"
+            return snapshotField(K.airState) == "0"
                 ? ("关空调", "snowflake") : ("开空调", "snowflake")
         case "engine":
-            let es = snapshotField("engineState")
+            let es = snapshotField(K.engineState)
             let running = !es.isEmpty && es != "0" && es != "-"
             return running ? ("熄火", "power") : ("启动", "power")
         case "windows":
             return snapshotField("windowsClosed") == "1"
                 ? ("开窗", "arrow.down.to.line") : ("关窗", "arrow.up.to.line")
         case "sunroof":
-            let st = snapshotField("sunroofOperateState")
+            let st = snapshotField(K.sunroofOperateState)
             return (st == "7" || st == "1")
                 ? ("关天窗", "sun.min") : ("开天窗", "sun.max")
         case "seatHeat":
-            return (Int(snapshotField("dSeatHeatingState")) ?? 0) > 0
+            return (Int(snapshotField(K.dSeatHeatingState)) ?? 0) > 0
                 ? ("加热关", "flame") : ("加热开", "flame.fill")
         default:
             return (action, "circle")
@@ -762,11 +815,11 @@ enum WidgetCarClient {
     }
 
     /// 发动机开关（合并远程启动 / 熄火）：运行中 → 熄火，否则启动。
-    /// 状态口径与首页大按钮一致：engineState 有值且非 "0" = 运行中，
+    /// 状态口径与首页大按钮一致：发动机字段 有值且非 "0" = 运行中，
     /// "0" / 无数据 = 未启动
     static func performEngineToggle() async throws {
         let running: Bool = try await toggleDirection { fresh, snap in
-            let es = fresh != nil ? stringify(fresh?["engineState"]) : snap("engineState")
+            let es = fresh != nil ? stringify(fresh?[K.engineState]) : snap(K.engineState)
             return !es.isEmpty && es != "0" && es != "-"
         }
         if running {
@@ -781,8 +834,8 @@ enum WidgetCarClient {
     static func performWindowToggle() async throws {
         let closed: Bool = try await toggleDirection { fresh, snap in
             if let fresh {
-                let keys = ["frontLeftWindowState", "frontRightWindowState",
-                            "backLeftWindowState", "backRightWindowState"]
+                let keys = [K.frontLeftWindowState, K.frontRightWindowState,
+                            K.backLeftWindowState, K.backRightWindowState]
                 return keys.allSatisfy { stringify(fresh[$0]) == "2" }
             }
             return snap("windowsClosed") == "1"
@@ -799,7 +852,7 @@ enum WidgetCarClient {
     /// 走打开（performSunroofOpen 自带翘起本地拦截兜底）
     static func performSunroofToggle() async throws {
         let state: String = try await toggleDirection { fresh, snap in
-            fresh != nil ? stringify(fresh?["sunroofOperateState"]) : snap("sunroofOperateState")
+            fresh != nil ? stringify(fresh?[K.sunroofOperateState]) : snap(K.sunroofOperateState)
         }
         if state == "2" || state.isEmpty || state == "-" {
             try await performSunroofOpen()
@@ -812,7 +865,7 @@ enum WidgetCarClient {
     /// 否则开（与主 App driverSeatHeatingOn 同口径）
     static func performSeatHeatToggle() async throws {
         let on: Bool = try await toggleDirection { fresh, snap in
-            let raw = fresh != nil ? stringify(fresh?["dSeatHeatingState"]) : snap("dSeatHeatingState")
+            let raw = fresh != nil ? stringify(fresh?[K.dSeatHeatingState]) : snap(K.dSeatHeatingState)
             return (Int(raw) ?? 0) > 0
         }
         try await performDriverSeatHeat(on: !on)
@@ -850,8 +903,8 @@ enum WidgetCarClient {
     }
 
     /// 快照落盘（refreshSnapshot 与 v148 组件自拉共用）：字段口径与
-    /// 主 App WidgetBridge.write 一致（含 v141 的 engineState /
-    /// sunroofOperateState / dSeatHeatingState）；车名 / 车牌不在车况
+    /// 主 App WidgetBridge.write 一致（含 v141 的 发动机字段 /
+    /// 天窗字段 / 主驾加热字段）；车名 / 车牌不在车况
     /// 里，沿用旧快照的值（无旧快照时留空）。
     private static func storeSnapshot(cond: [String: Any], defaults: UserDefaults) {
         func s(_ key: String) -> String { stringify(cond[key]) }
@@ -861,24 +914,24 @@ enum WidgetCarClient {
             carName = stringify(old["carName"])
             plate = stringify(old["plate"])
         }
-        let windowKeys = ["frontLeftWindowState", "frontRightWindowState",
-                          "backLeftWindowState", "backRightWindowState"]
+        let windowKeys = [K.frontLeftWindowState, K.frontRightWindowState,
+                          K.backLeftWindowState, K.backRightWindowState]
         let windowsClosed = windowKeys.allSatisfy { s($0) == "2" }
         let snap: [String: Any] = [
             "carName": carName,
             "plate": plate,
-            "oilSurplus": s("oilSurplus"),
-            "averageFuel": s("averageFuel"),
-            "mileageSurplus": s("mileageSurplus"),
-            "odometer": s("odometer"),
-            "airState": s("airState"),
-            "doorLock": s("doorLock"),
+            K.oilSurplus: s(K.oilSurplus),
+            K.averageFuel: s(K.averageFuel),
+            K.mileageSurplus: s(K.mileageSurplus),
+            K.odometer: s(K.odometer),
+            K.airState: s(K.airState),
+            K.doorLock: s(K.doorLock),
             // v141：与主 App WidgetBridge.write 同字段集（开关面判定用）
-            "engineState": s("engineState"),
-            "sunroofOperateState": s("sunroofOperateState"),
-            "dSeatHeatingState": s("dSeatHeatingState"),
+            K.engineState: s(K.engineState),
+            K.sunroofOperateState: s(K.sunroofOperateState),
+            K.dSeatHeatingState: s(K.dSeatHeatingState),
             "windowsClosed": windowsClosed,
-            "online": s("online") == "1",
+            K.online: s(K.online) == "1",
             "updatedAt": Date().timeIntervalSince1970,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: snap) else { return }

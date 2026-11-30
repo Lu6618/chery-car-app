@@ -6,18 +6,21 @@ import SwiftUI
 /// 邻值）、底部三钮行（电源 / 前除霜 / 空气净化；v115 删卡头标题行、
 /// 电源钮下移至此）。座椅按 Lu 指示不进本页（加热 / 通风留在控制页瓷砖）。
 /// 命令面与 v94 一字未改（2026-11-29 08:39 抓包实证，统一端点
-/// vehicleCommand/airState）：开关走 store.requestAirPower、调温走
+/// vehicleCommand/空调字段）：开关走 store.requestAirPower、调温走
 /// store.requestAirTemperature（0.5 步进、16–30°、关时步进禁用），
 /// 全部经现有 Store.requestAir 队列与 API.airCommand，本次只动展示层。
 /// 前除霜 / 空气净化是诚实占位（Lu 2026-11-29 补的规格）：官方有此二钮，
 /// 我们的参数未抓包——样式与真钮同套、带「待开放」角标，点击只弹
 /// 「参数待抓包，暂不可用」，不发任何命令、不改任何状态，等抓包后接真协议。
-/// 空调开时车内视角带出风口气流（展示层，只读 condition 的 airState）。
+/// 空调开时车内视角带出风口气流（展示层，只读 condition 的 空调字段）。
 /// v111：卡片本体抽成 ACControlCard 与控制页浮层共用；v114 控制页
 /// 改空带面板（点瓷砖相机不动、本卡出现在车模与九宫格之间）；本页
 /// （VehicleControlView 入口）保留不动。
 struct ACView: View {
     @EnvironmentObject private var store: AppStore
+    /// v154：车模下载/缓存状态（内饰视角恒用艾瑞泽8 模型，未就绪
+    /// 时先走下载，好了自动换上 3D 视角）
+    @ObservedObject private var modelStore = ModelStore.shared
     // 外观订阅（与 CarShowcase 同一组键）：车内视角的车漆 / 内饰 / 氛围灯跟随用户设置
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
@@ -36,8 +39,8 @@ struct ACView: View {
     }
 
     private var airRunning: Bool {
-        // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
-        store.condStr("airState") == "0"
+        // 官方 官方空调状态枚举：0 = 开启 / 1 = 关闭（与直觉相反）
+        store.condStr(K.airState) == "0"
     }
 
     var body: some View {
@@ -51,7 +54,7 @@ struct ACView: View {
                 feedback
                     .padding(.top, 12)
                 Spacer(minLength: 0)
-                Text("数据时间 \(store.condStr("time"))")
+                Text("数据时间 \(store.condStr(K.time))")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
                     .padding(.bottom, 10)
@@ -62,11 +65,21 @@ struct ACView: View {
     // MARK: 车内视角页头（底部一条渐变与页面背景衔接）
 
     private func interiorHeader(height: CGFloat) -> some View {
-        InteriorSceneView(
-            bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
-            paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
-            appearance: appearance,
-            airflowOn: airRunning)
+        // v154：艾瑞泽8 模型改在线下载后，缓存未就绪时先显示
+        // 下载占位（自动开下 / 进度 / 重试），就绪后自动换上
+        // 车内视角——InteriorSceneView 内部仍按缓存 URL 取模型，
+        // 取不到时只是不加模型、不会崩
+        Group {
+            if case .ready = modelStore.phase(for: .arrizo8) {
+                InteriorSceneView(
+                    bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
+                    paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
+                    appearance: appearance,
+                    airflowOn: airRunning)
+            } else {
+                interiorDownloadPlaceholder
+            }
+        }
             .frame(height: height)
             .overlay(alignment: .bottom) {
                 LinearGradient(
@@ -77,6 +90,50 @@ struct ACView: View {
             }
             .clipped()
             .entrance(0)
+    }
+
+    /// 内饰页头的下载占位（紧凑版，与首页下载卡同一套口径）
+    private var interiorDownloadPlaceholder: some View {
+        VStack(spacing: 10) {
+            Image(systemName: "car.side")
+                .font(.system(size: 30, weight: .light))
+                .foregroundStyle(Color.dimText)
+            switch modelStore.phase(for: .arrizo8) {
+            case .downloading(let p):
+                ProgressView(value: p)
+                    .progressViewStyle(.linear)
+                    .tint(Color.mint)
+                    .frame(width: 180)
+                Text("车模下载中 \(Int((p * 100).rounded()))%")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+            case .failed(let msg):
+                Text(msg)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal, 32)
+                Button {
+                    ModelStore.shared.startDownload(.arrizo8)
+                } label: {
+                    Text("重试")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Color.softWhite)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color.softWhite.opacity(0.12)))
+                }
+                .buttonStyle(PressableButtonStyle())
+            default:
+                Text("车模未下载")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                ProgressView()
+                    .tint(Color.dimText)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear { ModelStore.shared.ensure(.arrizo8) }
     }
 
     // MARK: 执行反馈（真命令走 A 线 doorPhase；占位提示在卡内自带一行）
@@ -121,8 +178,8 @@ struct ACControlCard: View {
     @State private var fanAngle: Double = 0
 
     private var airRunning: Bool {
-        // 官方 LdkAirState：0 = 开启 / 1 = 关闭（与直觉相反）
-        store.condStr("airState") == "0"
+        // 官方 官方空调状态枚举：0 = 开启 / 1 = 关闭（与直觉相反）
+        store.condStr(K.airState) == "0"
     }
 
     var body: some View {

@@ -23,8 +23,8 @@ enum WidgetBridge {
         guard app.condition != nil else { return }
         guard let defaults = UserDefaults(suiteName: groupID) else { return }
         func s(_ key: String) -> String { app.condStr(key) }
-        let windowKeys = ["frontLeftWindowState", "frontRightWindowState",
-                          "backLeftWindowState", "backRightWindowState"]
+        let windowKeys = [K.frontLeftWindowState, K.frontRightWindowState,
+                          K.backLeftWindowState, K.backRightWindowState]
         let windowsClosed = windowKeys.allSatisfy { app.condStr($0) == "2" }
         let snap: [String: Any] = [
             // v118：快照车名走统一展示名出口（自定义车名优先，与首页/
@@ -33,20 +33,20 @@ enum WidgetBridge {
                 custom: UserDefaults.standard.string(forKey: "app.customCarName") ?? "",
                 real: app.session?.carName),
             "plate": app.session?.plate ?? "",
-            "oilSurplus": s("oilSurplus"),
-            "averageFuel": s("averageFuel"),
-            "mileageSurplus": s("mileageSurplus"),
-            "odometer": s("odometer"),
-            "airState": s("airState"),
-            "doorLock": s("doorLock"),
+            K.oilSurplus: s(K.oilSurplus),
+            K.averageFuel: s(K.averageFuel),
+            K.mileageSurplus: s(K.mileageSurplus),
+            K.odometer: s(K.odometer),
+            K.airState: s(K.airState),
+            K.doorLock: s(K.doorLock),
             // v141：成对动作合并成开关后，组件格与控制中心 Toggle 要按
             // 当前状态显示对应面，快照补齐这三个状态字段（与扩展侧
             // refreshSnapshot 同字段集，两边写的快照结构一致）
-            "engineState": s("engineState"),
-            "sunroofOperateState": s("sunroofOperateState"),
-            "dSeatHeatingState": s("dSeatHeatingState"),
+            K.engineState: s(K.engineState),
+            K.sunroofOperateState: s(K.sunroofOperateState),
+            K.dSeatHeatingState: s(K.dSeatHeatingState),
             "windowsClosed": windowsClosed,
-            "online": app.isOnline,
+            K.online: app.isOnline,
             "updatedAt": Date().timeIntervalSince1970,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: snap) else { return }
@@ -156,7 +156,7 @@ enum WidgetButtonsConfig {
 /// 车门 / 车窗默认仍走大号状态徽标行，不重复显示）。
 enum WidgetDataConfig {
     static let key = "widgetData.v1"
-    static let defaultIDs = ["oil", "range", "fuel", "odometer"]
+    static let defaultIDs = ["oil", "range", "fuel", K.odometer]
 
     struct Item: Identifiable {
         let id: String
@@ -169,7 +169,7 @@ enum WidgetDataConfig {
         Item(id: "oil", name: "油量", icon: "fuelpump"),
         Item(id: "range", name: "续航里程", icon: "road.lanes"),
         Item(id: "fuel", name: "平均油耗", icon: "gauge"),
-        Item(id: "odometer", name: "总里程", icon: "speedometer"),
+        Item(id: K.odometer, name: "总里程", icon: "speedometer"),
         Item(id: "door", name: "车门状态", icon: "door.left.hand.closed"),
         Item(id: "window", name: "车窗状态", icon: "macwindow"),
         Item(id: "air", name: "空调状态", icon: "snowflake"),

@@ -10,34 +10,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Inject keys
-        env:
-          CHERY_THIRD_KEY: ${{ secrets.CHERY_THIRD_KEY }}
-          CHERY_ASC_KEY: ${{ secrets.CHERY_ASC_KEY }}
-        run: |
-          python3 - <<'PYEOF'
-          import os, pathlib
-          p = pathlib.Path("CheryCar/Secrets.swift")
-          s = p.read_text()
-          key = os.environ["CHERY_THIRD_KEY"]
-          assert len(key) == 64, "unexpected key length"
-          assert "INJECTED_AT_BUILD" in s, "placeholder missing"
-          s = s.replace("INJECTED_AT_BUILD", key)
-          asc = os.environ["CHERY_ASC_KEY"]
-          assert len(asc) == 32, "unexpected asc key length"
-          assert "INJECTED_ASC_AT_BUILD" in s, "asc placeholder missing"
-          s = s.replace("INJECTED_ASC_AT_BUILD", asc)
-          p.write_text(s)
-          # v97: widget extension (ControlWidget / widget buttons) signs
-          # cloudrive envelopes in its own process and needs the same key
-          w = pathlib.Path("CheryCarWidgets/WidgetSecrets.swift")
-          ws = w.read_text()
-          assert "INJECTED_AT_BUILD" in ws, "widget placeholder missing"
-          ws = ws.replace("INJECTED_AT_BUILD", key)
-          w.write_text(ws)
-          print("keys injected")
-          PYEOF
-
       - name: Select Xcode
         run: |
           XCODE_APP=$(ls -d /Applications/Xcode_*.app 2>/dev/null | sort -V | tail -1)
@@ -57,6 +29,20 @@ jobs:
             -derivedDataPath build/DD \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
             | tail -40
+
+      - name: Strip symbols (release hardening)
+        run: |
+          APP_PATH=$(find build/DD/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -1)
+          echo "App bundle: $APP_PATH"
+          test -n "$APP_PATH"
+          strip -S -x "$APP_PATH/CheryCar"
+          APPEX=$(find "$APP_PATH" -name '*.appex' | head -1)
+          if [ -n "$APPEX" ]; then
+            EXE=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$APPEX/Info.plist" 2>/dev/null || basename "$APPEX" .appex)
+            echo "Widget executable: $APPEX/$EXE"
+            strip -S -x "$APPEX/$EXE"
+          fi
+          echo "symbols stripped"
 
       - name: Package IPA
         run: |

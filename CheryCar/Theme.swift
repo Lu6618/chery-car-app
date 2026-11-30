@@ -32,7 +32,7 @@ extension Color {
     static var hairline: Color { darkBg ? Color.white.opacity(0.14) : Color.black.opacity(0.12) } // 发丝线
 }
 
-/// 车型全称显示：接口 standardName 只给「艾瑞泽8 2.0T」，缺系列名；
+/// 车型全称显示：接口 车型名字段 只给「艾瑞泽8 2.0T」，缺系列名；
 /// Lu 的车是高能版，显示层补全为「艾瑞泽8高能版2.0T」（仅展示，不动接口数据）。
 func fullModelName(_ raw: String) -> String {
     raw == "艾瑞泽8 2.0T" ? "艾瑞泽8高能版2.0T" : raw
@@ -343,28 +343,28 @@ struct AppBackground: View {
     }
 }
 
-/// 车门锁状态文本（A 线 condition 的 doorLock：0 = 已锁 / 1 = 未锁）
+/// 车门锁状态文本（A 线 condition 的 车锁状态字段：0 = 已锁 / 1 = 未锁）
 @MainActor
 func doorLockText(_ store: AppStore) -> String {
-    switch store.condStr("doorLock") {
+    switch store.condStr(K.doorLock) {
     case "0": return "已锁"
     case "1": return "未锁"
     default: return "-"
     }
 }
 
-/// 空调状态文本（官方 SDK 枚举 LdkAirState：0 = on / 1 = off / 0xFF = invalid——与直觉相反，
+/// 空调状态文本（官方 SDK 枚举 官方空调状态枚举：0 = on / 1 = off / 0xFF = invalid——与直觉相反，
 /// 以官方枚举为准；此前按 0=关显示，整体反了，Lu 锁车时仍显示已开启即此故）
 @MainActor
 func airConditionText(_ store: AppStore) -> String {
-    switch store.condStr("airState") {
+    switch store.condStr(K.airState) {
     case "0": return "已开启"
     case "1": return "已关闭"
     default: return "-"
     }
 }
 
-/// 车窗状态文本（官方 LdkWindowState：1 = 通风 / 2 = 关闭 / 3 = 打开 / 5 = 关闭中 / 6 = 打开中）
+/// 车窗状态文本（官方 官方车窗状态枚举：1 = 通风 / 2 = 关闭 / 3 = 打开 / 5 = 关闭中 / 6 = 打开中）
 func windowStateText(_ v: String) -> String {
     switch v {
     case "2": return "关闭"
@@ -376,17 +376,17 @@ func windowStateText(_ v: String) -> String {
     }
 }
 
-/// 天窗状态文本：优先 sunroofOperateState（官方 LdkSunroofOperateState：1/8 = 翘起 / 2 = 关闭 / 6 = 打开），
-/// 缺失时回落 sunroofState（同平台字典：0/1/0xFF = 关闭、12 = 翘起、其余开度码 = 打开）
+/// 天窗状态文本：优先 天窗字段（官方 官方天窗状态枚举：1/8 = 翘起 / 2 = 关闭 / 6 = 打开），
+/// 缺失时回落 天窗状态字段（同平台字典：0/1/0xFF = 关闭、12 = 翘起、其余开度码 = 打开）
 @MainActor
 func sunroofText(_ store: AppStore) -> String {
-    switch store.condStr("sunroofOperateState") {
+    switch store.condStr(K.sunroofOperateState) {
     case "1", "8": return "翘起"
     case "2": return "关闭"
     case "6": return "打开"
     default: break
     }
-    switch store.condStr("sunroofState") {
+    switch store.condStr(K.sunroofState) {
     case "0", "1", "255", "0xFF": return "关闭"
     case "12": return "翘起"
     case "-": return "-"
@@ -526,7 +526,7 @@ struct LastOnlineBar: View {
     }
 
     private var text: String {
-        let raw = store.condStr("time")
+        let raw = store.condStr(K.time)
         let f = DateFormatter()
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH:mm:ss"

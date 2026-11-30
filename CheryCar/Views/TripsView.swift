@@ -8,7 +8,7 @@ struct TripPoint {
     var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
 }
 
-/// 一段行程（官方 vehicleTripRecord/oneDay 的 dataList 元素，字段经抓包实证）。
+/// 一段行程（官方 行程接口 的 行程列表字段 元素，字段经抓包实证）。
 /// v58 起带完整轨迹点，点卡片进详情看轨迹线。
 /// 注意官方还有个 distance 字段语义不明（数值与轨迹点量级接近），展示里程只用 mileage。
 struct TripRecord: Identifiable {

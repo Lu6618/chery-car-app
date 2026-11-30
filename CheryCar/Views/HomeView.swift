@@ -4,7 +4,7 @@ import CoreLocation
 /// 首页（对齐参考视频）：纵向布局、大量留白、无卡片盒子。
 /// 顶栏（车名→详情 / 设置）→ 油量+续航 → 车辆展示区（3D）
 /// → 执行反馈 → 主控制区（左启动 / 中大圆解锁 / 右闪灯鸣笛）。
-/// 所有数据来自真实状态接口；控制走 A 线（doorState + PIN 流程）。
+/// 所有数据来自真实状态接口；控制走 A 线（门锁命令字段 + PIN 流程）。
 struct HomeView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
@@ -76,23 +76,30 @@ struct HomeView: View {
     }
 
     /// 进入演示模式：五项按当前真实状态初始化（与 CarShowcase.modelState 同口径），
-    /// 车灯一律从关开始（v99，Lu 定：不再由 doorLock 推导，解锁进演示也不亮灯）。
+    /// 车灯一律从关开始（v99，Lu 定：不再由 车锁状态字段 推导，解锁进演示也不亮灯）。
     /// 动态跟随保持上次状态（v99 持久化）：开 = 覆盖为 nil 实时跟随；
     /// 关 = 用下面初始化的手动值玩，进出都不让模型跳变
     private func enterDemo() {
         guard !demoMode else { return }
-        demoDoorsOpen = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"]
+        // v154：艾瑞泽8 模型未下载完时不进演示——双指双击手势本就
+        // 挂在 SceneCarView 上、无模型时根本触发不到，这里是纵深
+        // 防御：万一被触发，先开下载、不进演示（不崩、不空转）
+        guard ModelStore.cachedFileURL(for: .arrizo8) != nil else {
+            ModelStore.shared.ensure(.arrizo8)
+            return
+        }
+        demoDoorsOpen = [K.frontLeftDoor, K.frontRightDoor, K.backLeftDoor, K.backRightDoor]
             .contains { store.condStr($0) == "1" }
-        demoWindowsOpen = ["frontLeftWindowState", "frontRightWindowState",
-                           "backLeftWindowState", "backRightWindowState"]
+        demoWindowsOpen = [K.frontLeftWindowState, K.frontRightWindowState,
+                           K.backLeftWindowState, K.backRightWindowState]
             .contains { store.condStr($0) == "1" || store.condStr($0) == "3" }
-        demoMirrorsFolded = store.condStr("doorLock") == "0"
-        let sr = store.condStr("sunroofOperateState")
+        demoMirrorsFolded = store.condStr(K.doorLock) == "0"
+        let sr = store.condStr(K.sunroofOperateState)
         demoSunroofOpen = sr == "1" || sr == "8" || sr == "6"
-        demoTrunkOpen = store.condStr("trunkDoor") == "1"
+        demoTrunkOpen = store.condStr(K.trunkDoor) == "1"
         // 引擎盖（v80）无真实状态可读（真车无此功能/上报），恒从关开始
         demoHoodOpen = false
-        // 车灯（v99）一律从关初始化，不再由 doorLock 推导（Lu 截图报：解锁时
+        // 车灯（v99）一律从关初始化，不再由 车锁状态字段 推导（Lu 截图报：解锁时
         // 进演示车灯默认开、模型灯亮着，与预期不符）；演示外跟锁联动逻辑不动
         demoLightsOn = false
         // 氛围灯按当前有效状态初始化：设置里氛围灯颜色 != 关 = 当前亮着 = 开
@@ -218,13 +225,13 @@ struct HomeView: View {
     /// 短键；缺数据该轮显 —）。样式与状态卡同语言（tile 底 + 发丝描边）
     private var tireStrip: some View {
         HStack(spacing: 0) {
-            tireCell("左前", pressureKey: "leftFrontTyrekPa", tempKey: "lFrontTyreTemp")
+            tireCell("左前", pressureKey: K.leftFrontTyrekPa, tempKey: K.lFrontTyreTemp)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("右前", pressureKey: "rightFrontTyrekPa", tempKey: "rFrontTyreTemp")
+            tireCell("右前", pressureKey: K.rightFrontTyrekPa, tempKey: K.rFrontTyreTemp)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("左后", pressureKey: "leftRearTyrekPa", tempKey: "lRearTyreTemp")
+            tireCell("左后", pressureKey: K.leftRearTyrekPa, tempKey: K.lRearTyreTemp)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("右后", pressureKey: "rightRearTyrekPa", tempKey: "rRearTyreTemp")
+            tireCell("右后", pressureKey: K.rightRearTyrekPa, tempKey: K.rRearTyreTemp)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
@@ -292,7 +299,7 @@ struct HomeView: View {
                 Image(systemName: "fuelpump.fill")
                     .font(.system(size: 13))
                     .foregroundStyle(Color.titanium)
-                RollingNumber(text: store.condStr("oilSurplus"))
+                RollingNumber(text: store.condStr(K.oilSurplus))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
                 Text("% 油量")
@@ -307,7 +314,7 @@ struct HomeView: View {
                 GeometryReader { g in
                     ZStack(alignment: .leading) {
                         Capsule().fill(Color.hairline).frame(height: 3.5)
-                        if let pct = Double(store.condStr("oilSurplus")) {
+                        if let pct = Double(store.condStr(K.oilSurplus)) {
                             Capsule()
                                 .fill(pct < 20 ? Color.amberSoft : Color.mint)
                                 .frame(width: g.size.width * CGFloat(min(max(pct, 0), 100)) / 100, height: 3.5)
@@ -326,14 +333,14 @@ struct HomeView: View {
 
     /// 油量升数文本（无数据时为空串，占位宽度不变、版式不跳）
     private var fuelLitersText: String {
-        guard let pct = Double(store.condStr("oilSurplus")) else { return "" }
+        guard let pct = Double(store.condStr(K.oilSurplus)) else { return "" }
         return FuelTank.litersText(percent: pct)
     }
 
     private var rangeGroup: some View {
         VStack(alignment: .center, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                RollingNumber(text: store.condStr("mileageSurplus"))
+                RollingNumber(text: store.condStr(K.mileageSurplus))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
                 Text("km")
@@ -351,7 +358,7 @@ struct HomeView: View {
     private var ecoGroup: some View {
         VStack(alignment: .center, spacing: 3) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
-                RollingNumber(text: store.condStr("averageFuel"))
+                RollingNumber(text: store.condStr(K.averageFuel))
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
                 Text("L/100km")
@@ -366,7 +373,7 @@ struct HomeView: View {
         }
     }
 
-    // 第四格：车辆状态。锁车（doorLock=0）且发动机熄火 → 「已驻车」常显（Lu 定）
+    // 第四格：车辆状态。锁车（车锁状态字段=0）且发动机熄火 → 「已驻车」常显（Lu 定）
     private var statusGroup: some View {
         VStack(alignment: .center, spacing: 3) {
             HStack(spacing: 5) {
@@ -385,9 +392,9 @@ struct HomeView: View {
 
     private var cellStatusText: String {
         guard store.condition != nil else { return "连接中" }
-        let engine = store.condStr("engineState")
+        let engine = store.condStr(K.engineState)
         if engine != "0" && engine != "-" { return "发动机运行中" }
-        return store.condStr("doorLock") == "0" ? "已驻车" : "已解锁"
+        return store.condStr(K.doorLock) == "0" ? "已驻车" : "已解锁"
     }
 
     // MARK: 执行反馈（A 线 doorPhase）
@@ -549,8 +556,8 @@ struct HomeView: View {
     }
 
     // MARK: 主控制区（左：闪灯鸣笛 / 中：大圆启动 / 右：解锁-上锁）
-    // 启动已接通（A 线 engineState 命令，2026-11-28 抓包实证，走 PIN 流程）；闪灯鸣笛
-    // v96 接通（A 线 findCar 命令，2026-11-29 09:06 抓包实证，走同一套 PIN 流程、
+    // 启动已接通（A 线 发动机字段 命令，2026-11-28 抓包实证，走 PIN 流程）；闪灯鸣笛
+    // v96 接通（A 线 寻车命令，2026-11-29 09:06 抓包实证，走同一套 PIN 流程、
     // 即发即走不轮询），不再是占位。
 
     private var heroControls: some View {
@@ -659,12 +666,12 @@ struct HomeView: View {
         .opacity(dimmed ? 0.45 : 1)
     }
 
-    /// 大圆主按钮：启动车辆 / 熄火——按当前发动机状态切换（engineState 为 "0" 或无数据 = 点按启动，
+    /// 大圆主按钮：启动车辆 / 熄火——按当前发动机状态切换（发动机字段 为 "0" 或无数据 = 点按启动，
     /// 否则点按熄火），走 A 线 PIN 流程；v149（Lu 定）：文案随
     /// 状态翻面——运行中显示「熄火」，与点按动作严格一致（此前
     /// 恒显「启动车辆」，发动机已启动时按钮面与动作打架）。
     private var bigStartButton: some View {
-        let es = store.condStr("engineState")
+        let es = store.condStr(K.engineState)
         let running = es != "0" && es != "-"
         return Button {
             store.requestEngine(start: !running)
@@ -697,14 +704,14 @@ struct HomeView: View {
     /// 锥形渐变亮弧（约 1/3 圈、两端渐隐）绕大圆钮以 3.5 秒一圈匀速旋转，环下
     /// 垫一层同色模糊光晕。颜色随发动机状态：未启动 = 银白（softWhite 自适应
     /// token）、运行中 = 薄荷绿（发动机判定与 cellStatusText 同口径：
-    /// engineState 非 "0" 且有数据 = 运行中）。
+    /// 发动机字段 非 "0" 且有数据 = 运行中）。
     /// v84 治卡顿：v82 用 withAnimation repeatForever 驱动，首页刷新 / 面板
     /// 动画的事务一打断，动画就此停摆、环卡住不动（Lu 实测时不时卡住）。
     /// 改 TimelineView(.animation) 按墙钟时间直接算角度——
     /// angle = (now mod 3.5s) / 3.5s × 360°，不依赖任何动画事务，谁也
     /// 打断不了；isActive = false 时以 paused 停住（省电，环冻在当前角度）。
     private var startFlowRing: some View {
-        let es = store.condStr("engineState")
+        let es = store.condStr(K.engineState)
         let tint = (es != "0" && es != "-") ? Color.mint : Color.softWhite
         let grad = AngularGradient(gradient: Gradient(stops: [
             .init(color: tint.opacity(0), location: 0.0),

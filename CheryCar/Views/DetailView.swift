@@ -18,7 +18,7 @@ import SwiftUI
 /// v151：主值口径改 Lu 点名式——开着的逐个点名「左前门开启」/
 /// 「左前窗通风」（取代 v90 的「未关闭」口径）；网格加状态签名
 /// .id 强制随状态重建（见 stateSignature 注）。
-/// 字段全部来自 A 线 getVehicleConditionData；缺失字段不展示（不虚构）。
+/// 字段全部来自 A 线 车况接口；缺失字段不展示（不虚构）。
 struct DetailView: View {
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
@@ -104,18 +104,18 @@ struct DetailView: View {
 
     private var metrics: [Metric] {
         var out: [Metric] = []
-        let oil = store.condStr("oilSurplus")
+        let oil = store.condStr(K.oilSurplus)
         if oil != "-" {
             // v149：单位串带升数 → 渲染成「38 % · 20.9L」
             var unit = "%"
             if let pct = Double(oil) { unit += " · " + FuelTank.litersText(percent: pct) }
             out.append(Metric(label: "油量", value: oil, unit: unit))
         }
-        let range = store.condStr("mileageSurplus")
+        let range = store.condStr(K.mileageSurplus)
         if range != "-" { out.append(Metric(label: "续航里程", value: range, unit: "km")) }
-        let odo = store.condStr("odometer")
+        let odo = store.condStr(K.odometer)
         if odo != "-" { out.append(Metric(label: "总里程", value: odo, unit: "km")) }
-        let fuel = store.condStr("averageFuel")
+        let fuel = store.condStr(K.averageFuel)
         if fuel != "-" { out.append(Metric(label: "平均油耗", value: fuel, unit: "L/100km")) }
         return out
     }
@@ -165,9 +165,9 @@ struct DetailView: View {
 
     @ViewBuilder
     private var tyreCard: some View {
-        let p = ["leftFrontTyrekPa", "rightFrontTyrekPa", "leftRearTyrekPa", "rightRearTyrekPa"].map { store.condStr($0) }
+        let p = [K.leftFrontTyrekPa, K.rightFrontTyrekPa, K.leftRearTyrekPa, K.rightRearTyrekPa].map { store.condStr($0) }
         if p.contains(where: { $0 != "-" }) {
-            let t = ["lFrontTyreTemp", "rFrontTyreTemp", "lRearTyreTemp", "rRearTyreTemp"].map { store.condStr($0) }
+            let t = [K.lFrontTyreTemp, K.rFrontTyreTemp, K.lRearTyreTemp, K.rRearTyreTemp].map { store.condStr($0) }
             VStack(alignment: .leading, spacing: 10) {
                 Text("胎压")
                     .font(.system(size: 12, weight: .medium))
@@ -232,8 +232,8 @@ struct DetailView: View {
 
     /// 六模块归组（Lu v89 定：车门 / 车窗 / 天窗 / 后备箱 / 车锁 / 车灯）：
     /// 车门 = 四门汇总（主值点名未关闭的门）、车窗 = 四窗汇总（主值点名）、
-    /// 天窗 = sunroofText、后备箱 = trunkDoor、车锁 = doorLock、
-    /// 车灯 = 无独立上报字段，沿全 App 既有口径由 doorLock 推导
+    /// 天窗 = sunroofText、后备箱 = 后备箱状态字段、车锁 = 车锁状态字段、
+    /// 车灯 = 无独立上报字段，沿全 App 既有口径由 车锁状态字段 推导
     ///（未锁 = 点亮，与首页模型车灯联动同源）。任一模块无数据则不展示。
     private func stateModules() -> [Module] {
         var out: [Module] = []
@@ -241,7 +241,7 @@ struct DetailView: View {
         // 车门：四门汇总（v151 Lu 口径：全关 =「全部关闭」；开着的逐个
         // 点名「<方位>门开启」，多个并列如「左前门开启、右后门开启」；
         // 取代 v90 的「<方位>未关闭」口径）
-        let doors = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"].map { store.condStr($0) }
+        let doors = [K.frontLeftDoor, K.frontRightDoor, K.backLeftDoor, K.backRightDoor].map { store.condStr($0) }
         if doors.contains(where: { $0 != "-" }) {
             let openIdx = doors.indices.filter { doors[$0] == "1" }
             // v91：逐项副文案去掉——主值已点名开着的门，副文案冗余
@@ -250,9 +250,9 @@ struct DetailView: View {
                               alert: !openIdx.isEmpty))
         }
         // 车窗：四窗汇总（v151 同车门口径：非「关闭」态逐个点名
-        // 「<方位>窗<状态>」，状态词沿 windowStateText（通风 / 打开 /
+        // 「<方位>窗<状态>」，状态词沿 车窗命令字段Text（通风 / 打开 /
         // 打开中 / 关闭中）；无数据的窗不点名）
-        let wins = ["frontLeftWindowState", "frontRightWindowState", "backLeftWindowState", "backRightWindowState"].map { store.condStr($0) }
+        let wins = [K.frontLeftWindowState, K.frontRightWindowState, K.backLeftWindowState, K.backRightWindowState].map { store.condStr($0) }
         if wins.contains(where: { $0 != "-" }) {
             let texts = wins.map { windowStateText($0) }
             let openIdx = texts.indices.filter { texts[$0] != "关闭" && texts[$0] != "-" }
@@ -267,7 +267,7 @@ struct DetailView: View {
             out.append(Module(id: "sunroof", label: "天窗", value: roof, alert: roof != "关闭"))
         }
         // 后备箱
-        let trunk = store.doorText(store.condStr("trunkDoor"))
+        let trunk = store.doorText(store.condStr(K.trunkDoor))
         if trunk != "-" {
             out.append(Module(id: "trunk", label: "后备箱", value: trunk, alert: trunk != "关闭"))
         }
@@ -276,8 +276,8 @@ struct DetailView: View {
         if lock != "-" {
             out.append(Module(id: "lock", label: "车锁", value: lock, alert: lock != "已锁"))
         }
-        // 车灯（doorLock 推导，同首页模型口径）
-        switch store.condStr("doorLock") {
+        // 车灯（车锁状态字段 推导，同首页模型口径）
+        switch store.condStr(K.doorLock) {
         case "1": out.append(Module(id: "lights", label: "车灯", value: "已点亮"))
         case "0": out.append(Module(id: "lights", label: "车灯", value: "已熄灭"))
         default: break
@@ -289,11 +289,11 @@ struct DetailView: View {
     /// 文案沿用既有口径（关闭 / 熄火 / 已关闭），非静止态走醒目色同六模块规矩
     private func extraModules() -> [Module] {
         var out: [Module] = []
-        let hood = store.doorText(store.condStr("hood"))
+        let hood = store.doorText(store.condStr(K.hood))
         if hood != "-" {
             out.append(Module(id: "hood", label: "引擎盖", value: hood, alert: hood != "关闭"))
         }
-        let eng = store.condStr("engineState")
+        let eng = store.condStr(K.engineState)
         if eng != "-" {
             out.append(Module(id: "engine", label: "发动机",
                               value: eng == "0" ? "熄火" : "运行中", alert: eng != "0"))
@@ -310,14 +310,14 @@ struct DetailView: View {
     /// .id：任一字段变化，整格身份翻新、单元格按新值全量重建，不
     /// 依赖 LazyVGrid 对稳定 id 单元格的内容 diff（Lu v151 报车门 /
     /// 车窗模块在页面常驻时不随状态更新——数据链逐段实证无误：抓包
-    /// 里逐门字段独立于 doorLock 且值会变、解析全量透传、Store 为
+    /// 里逐门字段独立于 车锁状态字段 且值会变、解析全量透传、Store 为
     /// @MainActor @Published 无条件赋值、推导与已验的模型跟随同源；
     /// 残存嫌疑只剩常驻页懒网格的单元格复用，故以构造强制实时）。
     private var stateSignature: String {
-        ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor",
-         "frontLeftWindowState", "frontRightWindowState", "backLeftWindowState", "backRightWindowState",
-         "sunroofOperateState", "sunroofState", "trunkDoor", "doorLock",
-         "hood", "engineState", "airState"]
+        [K.frontLeftDoor, K.frontRightDoor, K.backLeftDoor, K.backRightDoor,
+         K.frontLeftWindowState, K.frontRightWindowState, K.backLeftWindowState, K.backRightWindowState,
+         K.sunroofOperateState, K.sunroofState, K.trunkDoor, K.doorLock,
+         K.hood, K.engineState, K.airState]
             .map { store.condStr($0) }
             .joined(separator: "|")
     }
@@ -361,7 +361,7 @@ struct DetailView: View {
 
     @ViewBuilder
     private var footerInfo: some View {
-        let time = store.condStr("time")
+        let time = store.condStr(K.time)
         if time != "-" {
             StatusRow(label: "数据时间", value: time)
         }

@@ -12,8 +12,8 @@ import BackgroundTasks
 /// 会话复用路径（与前台完全一致，不新造登录逻辑）：会话整体存 Keychain
 /// （CheryAPI.loadSession，account chery.session.v1），可访问级别是
 /// AfterFirstUnlock，锁屏时也能读；AppStore 前台启动也是 loadSession
-/// 后直接 CheryAPI.getCondition(sess) 用存量 sdk_token 拉状态——后台
-/// 照抄这两步。sdk_token 失效等任何失败一律安静收尾：不弹窗、不清
+/// 后直接 CheryAPI.getCondition(sess) 用存量 SDK 令牌字段 拉状态——后台
+/// 照抄这两步。SDK 令牌字段 失效等任何失败一律安静收尾：不弹窗、不清
 /// 会话，等用户下次打开 App 时前台链路自然处理。
 /// 总开关就是系统设置里的「后台 App 刷新」，App 内不另设开关。
 enum BackgroundRefresh {

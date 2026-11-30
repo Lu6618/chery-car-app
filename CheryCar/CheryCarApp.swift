@@ -7,6 +7,8 @@ struct CheryCarApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // 运行时状态评估（v156）：启动先读一次，控制链换签名时还会实时复读
+        RuntimeState.evaluate()
         // 后台刷新（v83）：BGTaskScheduler 处理器必须在启动完成前注册
         BackgroundRefresh.register()
         // 启动秒出（v114）：窗口底色垫成启动图底边色（v129 新图实测
@@ -29,6 +31,14 @@ struct CheryCarApp: App {
                     // 签过才异步执行（先查服务端状态，已签不重复
                     // 调），失败自动节流，绝不阻塞启动/首页显示
                     if phase == .active { store.autoCheckinIfNeeded() }
+                    // 授权复检（v155）：每次回前台顺手核一次名单——
+                    // 管理员在管理站加人/删人后，用户切回来即生效，
+                    // 不必等下一次冷启动
+                    if phase == .active { Task { await store.recheckAuthorization() } }
+                    // 检测更新静默检查（v157）：启动/回前台触发，
+                    // 内部节流 6 小时；查到新版只在个人中心「检测
+                    // 更新」行上标出，不弹窗
+                    if phase == .active { UpdateChecker.shared.silentCheckIfStale() }
                 }
         }
     }
@@ -85,6 +95,10 @@ struct RootView: View {
                 AppBackground()
                 if store.session == nil {
                     LoginView()
+                } else if store.unauthorizedMessage != nil || !store.authPassed {
+                    // v156 进门硬门：有会话但未过授权核对（被拒或
+                    // 核对未下结论）时只停在未授权页，主界面不实例化
+                    UnauthorizedGateView()
                 } else {
                     MainShellView()
                 }
