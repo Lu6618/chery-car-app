@@ -535,6 +535,7 @@ enum WidgetCarClient {
 struct SetLockStateIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "锁车开关"
     static var openAppWhenRun = false
+    static var isDiscoverable = false
 
     @Parameter(title: "上锁")
     var value: Bool
@@ -553,6 +554,7 @@ struct SetLockStateIntent: SetValueIntent, LiveActivityIntent {
 struct SetAirStateIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "空调开关"
     static var openAppWhenRun = false
+    static var isDiscoverable = false
 
     @Parameter(title: "开启")
     var value: Bool
@@ -566,6 +568,7 @@ struct SetAirStateIntent: SetValueIntent, LiveActivityIntent {
 struct LockCarWidgetIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "上锁"
     static var openAppWhenRun = false
+    static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         // v111：进门先落忙碌标记（锁格与解锁共用同一格，标识同为 "lock"），
         // defer 保证成功 / 失败 / 取消都清
@@ -579,6 +582,7 @@ struct LockCarWidgetIntent: LiveActivityIntent {
 struct UnlockCarWidgetIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "解锁"
     static var openAppWhenRun = false
+    static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("lock")
         defer { WidgetCarClient.clearBusy() }
@@ -590,6 +594,7 @@ struct UnlockCarWidgetIntent: LiveActivityIntent {
 struct StartEngineWidgetIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "远程启动"
     static var openAppWhenRun = false
+    static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         try await WidgetCarClient.performEngineStart()
         return .result()
@@ -599,6 +604,7 @@ struct StartEngineWidgetIntent: LiveActivityIntent {
 struct FindCarWidgetIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "寻车"
     static var openAppWhenRun = false
+    static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         try await WidgetCarClient.performFindCar()
         return .result()
@@ -608,6 +614,7 @@ struct FindCarWidgetIntent: LiveActivityIntent {
 struct AirToggleWidgetIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "空调开关"
     static var openAppWhenRun = false
+    static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         // 前置读车况阶段也在标记覆盖内（它失败同样要清，defer 一并收口）
         WidgetCarClient.markBusy("air")
@@ -622,6 +629,7 @@ struct AirToggleWidgetIntent: LiveActivityIntent {
 struct WidgetStartEngineIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "远程启动"
     static var openAppWhenRun = false
+    static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("start")
         defer { WidgetCarClient.clearBusy() }
@@ -634,6 +642,7 @@ struct WidgetStartEngineIntent: LiveActivityIntent {
 struct WidgetFindCarIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "寻车"
     static var openAppWhenRun = false
+    static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("find")
         defer { WidgetCarClient.clearBusy() }
