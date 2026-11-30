@@ -227,13 +227,14 @@ struct WidgetView: View {
         .widgetURL(URL(string: "cherycar://status"))
     }
 
-    // 小号（v137 重排）：车名 + 锁车徽章一行 / 车图独占一行 / 油量% +
-    // 油量条 + 续航成组 / 图标行（可配置按钮）收底。
-    // 修「…% 油量」截断：旧版车图与油量组同行抢宽，百分比 Text 被压缩
-    // 出省略号；现在车图独占一行，百分比组 fixedSize + 高布局优先级，
-    // 整行宽度只由它和油量条/续航决定，「38% 油量」恒完整
+    // 小号（v137 重排、v139 油量组改纵排）：车名 + 锁车徽章一行 /
+    // 车图独占一行 / 油量组（大字 % 一行 → 量条整行宽 → 续航一行，
+    // 三者成组左对齐）/ 图标行（可配置按钮）收底。
+    // v139：旧版油量三件挤一行（% + 50pt 短量条 + 续航），量条孤零零；
+    // 改纵排后量条吃整行宽、三件成组。纵排多占的高由车图 38→30 与
+    // 全局间距 6→5 匀回，总高仍入小号框
     private func smallView(_ s: Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 5) {
             HStack(spacing: 6) {
                 Text(carName)
                     .font(.system(size: 13.5, weight: .semibold))
@@ -243,29 +244,23 @@ struct WidgetView: View {
                 lockPill(s)
             }
             carPic
-                .frame(height: 38)
+                .frame(height: 30)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            HStack(alignment: .center, spacing: 8) {
+            VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 2) {
                     Text(s.oilSurplus)
-                        .font(.system(size: 26, weight: .light))
+                        .font(.system(size: 24, weight: .light))
                         .foregroundStyle(ink)
                     Text("% 油量")
                         .font(.system(size: 10))
                         .foregroundStyle(sub)
                 }
-                .fixedSize(horizontal: true, vertical: false)
-                .layoutPriority(2)
-                VStack(alignment: .leading, spacing: 3) {
-                    fuelBar(s)
-                        .frame(width: 50, height: 4)
-                    Text("续航 \(s.mileageSurplus) km")
-                        .font(.system(size: 10))
-                        .foregroundStyle(sub)
-                        .lineLimit(1)
-                        .fixedSize(horizontal: true, vertical: false)
-                }
-                Spacer()
+                fuelBar(s)
+                    .frame(height: 4)
+                Text("续航 \(s.mileageSurplus) km")
+                    .font(.system(size: 10))
+                    .foregroundStyle(sub)
+                    .lineLimit(1)
             }
             Divider().background(Color.black.opacity(0.06))
             iconRow(s)
@@ -470,19 +465,22 @@ struct WidgetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    // 大号（v137 重排，治溢出）：旧版头部 84 + 四分隔行 + 更新时间 +
-    // 两排操作行（控制行 + 深链接行）总高超框、上下双向裁切。新版按
-    // 层级收：头部（车图 64 + 车名/车牌/锁车徽章）→ 数据区（油量大字
-    // + 量条做主角，续航/油耗/总里程三栏并排）→ 状态区（车门/车窗
-    // 圆点徽标并排 + 更新时间同行弱化）→ 可配置按钮区收底（最多
-    // 2 排 × 4）。深链接行并入按钮区（锁车动作由控制格覆盖、整组件
-    // 点按仍走 widgetURL 进车况页）；无 Spacer、间距全定值，最坏构成
-    // （2 排按钮）总高 ≈ 326pt，在大号固定框内完整显示
+    // 大号（v137 重排，治溢出；v139 再调）：层级 = 头部（车图 + 车名/
+    // 车牌/锁车徽章）→ 数据区（油量大字 + 量条做主角，续航/油耗/
+    // 总里程三栏并排）→ 状态区（车门/车窗圆点徽标并排 + 更新时间
+    // 同行弱化）→ 可配置按钮区收底（v139 起最多 3 排 × 4 = 12）。
+    // v139 两点：① 区块间改 Spacer(minLength:) 摊匀纵向留白——v137
+    // 定值间距下多余高度全沉到第二排按钮下方、整版头重脚轻；Spacer
+    // 在框内把余量均分到三个间隔，内容上下分布均衡。② 按钮 3 排
+    // （>8 个）时启用紧凑档：车图 64→52、油量字 30→27、区块 Spacer
+    // 下限 10→8、按钮格纵向内边距 8→6、排距 8→7，最坏构成（3 排）
+    // 总高 ≈ 340pt，仍完整入框不裁切
     private func largeView(_ s: Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let compact = entry.buttons.count > 8
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 carPic
-                    .frame(height: 64)
+                    .frame(height: compact ? 52 : 64)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(carName)
                         .font(.system(size: 16, weight: .semibold))
@@ -496,10 +494,11 @@ struct WidgetView: View {
                 }
                 Spacer()
             }
-            VStack(alignment: .leading, spacing: 7) {
+            Spacer(minLength: compact ? 8 : 10)
+            VStack(alignment: .leading, spacing: compact ? 6 : 7) {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(s.oilSurplus)
-                        .font(.system(size: 30, weight: .light))
+                        .font(.system(size: compact ? 27 : 30, weight: .light))
                         .foregroundStyle(ink)
                     Text("% 油量")
                         .font(.system(size: 11))
@@ -509,13 +508,14 @@ struct WidgetView: View {
                     .frame(height: 6)
                 HStack(spacing: 0) {
                     dataCol("续航", s.mileageSurplus, "km")
-                    Divider().frame(height: 26)
+                    Divider().frame(height: 30)
                     dataCol("油耗", fuelValue(s), "L/100km")
-                    Divider().frame(height: 26)
+                    Divider().frame(height: 30)
                     dataCol("总里程", s.odometer, "km")
                 }
                 .padding(.top, 2)
             }
+            Spacer(minLength: compact ? 8 : 10)
             HStack(spacing: 8) {
                 statusBadge(text: "车门 \(s.doorText)",
                             tint: s.doorLock == "0" ? mint : (s.doorLock == "1" ? amber : sub))
@@ -526,7 +526,8 @@ struct WidgetView: View {
                     .font(.system(size: 10))
                     .foregroundStyle(Color(white: 0.55))
             }
-            buttonGrid(s)
+            Spacer(minLength: compact ? 8 : 10)
+            buttonGrid(s, compact: compact)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .widgetURL(URL(string: "cherycar://status"))
@@ -579,8 +580,8 @@ struct WidgetView: View {
     /// 扩展内 Intent，走凭据镜像自走 ASD 链 + cloudrive 签名；动作后
     /// 回写快照刷新状态）。渲染集合与顺序 = 设置页「小组件按钮」的
     /// 选定序（entry.buttons，缺省四件 lock/start/find/air）；中号
-    /// 一排最多 4 格、大号最多 2 排 × 4 格、小号图标行最多 4 个，
-    /// 超出按序截断。锁车格按快照 doorLock 显示当前可执行动作
+    /// 一排最多 4 格、大号最多 3 排 × 4 格（v139 由 8 升到 12）、
+    /// 小号图标行最多 4 个，超出按序截断。锁车格按快照 doorLock 显示当前可执行动作
     /// （已锁→解锁、未锁→上锁），空调格按 airState 显示目标。
     private func controlRow(_ s: Snapshot) -> some View {
         HStack(spacing: 8) {
@@ -590,17 +591,18 @@ struct WidgetView: View {
         }
     }
 
-    /// 大号按钮区：最多 8 格、每排 4 格（选定不足 4 个时只有一排）
-    private func buttonGrid(_ s: Snapshot) -> some View {
-        let ids = Array(entry.buttons.prefix(8))
+    /// 大号按钮区：最多 12 格、每排 4 格、最多 3 排（v139 由 8 升 12；
+    /// 选定不足 4 个时只有一排）；compact 时排距与格高齐压保入框
+    private func buttonGrid(_ s: Snapshot, compact: Bool) -> some View {
+        let ids = Array(entry.buttons.prefix(12))
         let rows = stride(from: 0, to: ids.count, by: 4).map {
             Array(ids[$0..<min($0 + 4, ids.count)])
         }
-        return VStack(spacing: 8) {
+        return VStack(spacing: compact ? 7 : 8) {
             ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: 8) {
                     ForEach(row, id: \.self) { id in
-                        actionCell(id, s)
+                        actionCell(id, s, compact: compact)
                     }
                 }
             }
@@ -609,42 +611,42 @@ struct WidgetView: View {
 
     /// 文字格工厂（按动作 ID 分发到对应的小组件 Intent；图标/标签/
     /// 忙碌标识走 actionIcon / actionLabel / busyID 三张共用表）
-    private func actionCell(_ id: String, _ s: Snapshot) -> AnyView {
+    private func actionCell(_ id: String, _ s: Snapshot, compact: Bool = false) -> AnyView {
         let busy = entry.busy == busyID(id)
         let icon = actionIcon(id, s)
         let label = actionLabel(id, s)
         switch id {
         case "lock":
             if s.doorLock == "0" {
-                return AnyView(controlCell(icon, label, busy: busy, intent: UnlockCarWidgetIntent()))
+                return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: UnlockCarWidgetIntent()))
             }
-            return AnyView(controlCell(icon, label, busy: busy, intent: LockCarWidgetIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: LockCarWidgetIntent()))
         case "air":
-            return AnyView(controlCell(icon, label, busy: busy, intent: AirToggleWidgetIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: AirToggleWidgetIntent()))
         case "start":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetStartEngineIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetStartEngineIntent()))
         case "engineStop":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetEngineStopIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetEngineStopIntent()))
         case "find":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetFindCarIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetFindCarIntent()))
         case "windowVentilate":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetWindowVentilateIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetWindowVentilateIntent()))
         case "windowOpen":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetWindowOpenIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetWindowOpenIntent()))
         case "windowClose":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetWindowCloseIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetWindowCloseIntent()))
         case "sunroofOpen":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSunroofOpenIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSunroofOpenIntent()))
         case "sunroofTilt":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSunroofTiltIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSunroofTiltIntent()))
         case "sunroofClose":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSunroofCloseIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSunroofCloseIntent()))
         case "trunk":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetTrunkUnlockIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetTrunkUnlockIntent()))
         case "seatHeatOn":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSeatHeatOnIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSeatHeatOnIntent()))
         case "seatHeatOff":
-            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSeatHeatOffIntent()))
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSeatHeatOffIntent()))
         default:
             return AnyView(EmptyView())
         }
@@ -653,7 +655,7 @@ struct WidgetView: View {
     /// 单格：busy 时图标位换不定式 ProgressView 转圈（小组件里能真正动起来
     /// 的呈现）、文案换「执行中」、整体降亮——点没点到一眼可见；几何与
     /// 常态完全一致（同内边距 / 圆角 / 底色深度只微调），不跳版。
-    private func controlCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, intent: I) -> some View {
+    private func controlCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, compact: Bool = false, intent: I) -> some View {
         Button(intent: intent) {
             VStack(spacing: 3) {
                 if busy {
@@ -673,7 +675,7 @@ struct WidgetView: View {
             .foregroundStyle(ink)
             .opacity(busy ? 0.65 : 1)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 8)
+            .padding(.vertical, compact ? 6 : 8)
             .background(Color.black.opacity(busy ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)

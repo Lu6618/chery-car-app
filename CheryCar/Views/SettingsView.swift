@@ -299,13 +299,14 @@ struct SettingsView: View {
 
     // MARK: 小组件按钮（v137：多选 + 拖动排序，存 App Group 立刻生效）
 
-    /// 已选区（按渲染序，行可拖动换位——与九宫格 draggable/dropDestination
-    /// 同口径）+ 全部动作池（点按切换选/不选）；每次增删/排序立刻落盘
-    /// App Group 并重载组件时间线，不用等。截断口径在卡尾注明
+    /// 已选区（按渲染序，v139 起排序只走行右「≡」拖动柄：只有柄挂
+    /// draggable、按住柄拖动换位，行身不是按钮、点按不误触；取消选择
+    /// 走下方全部动作区）+ 全部动作池（点按切换选/不选）；每次增删/
+    /// 排序立刻落盘 App Group 并重载组件时间线，不用等。截断口径在卡尾注明
     private var widgetButtonsCard: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                Text("已选按钮 · 拖动排序")
+                Text("已选按钮 · 按住 ≡ 拖动排序")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.dimText)
                     .tracking(1.2)
@@ -318,8 +319,7 @@ struct SettingsView: View {
                     }
                     ForEach(widgetButtonIDs, id: \.self) { id in
                         if let item = WidgetButtonsConfig.item(id) {
-                            widgetButtonRow(item, selected: true)
-                                .draggable(id)
+                            selectedWidgetButtonRow(item)
                                 .dropDestination(for: String.self) { dropped, _ in
                                     guard let dragged = dropped.first else { return false }
                                     swapWidgetButtons(dragged, with: id)
@@ -337,11 +337,43 @@ struct SettingsView: View {
                         widgetButtonRow(item, selected: widgetButtonIDs.contains(item.id))
                     }
                 }
-                Text("中号组件显示前 4 个、大号前 8 个（每排 4 个）、小号前 4 个图标，超出的按顺序截断。")
+                Text("中号组件显示前 4 个、大号前 12 个（每排 4 个、最多 3 排）、小号前 4 个图标，超出的按顺序截断。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Color.dimText)
             }
         }
+    }
+
+    /// 已选区行（v139）：行身不是按钮（点按既不切换也不触发拖动），
+    /// 右侧「≡」拖动柄占掉原绿勾的位置——只有柄挂 draggable，按住柄
+    /// 直接拖动换位、无需先进编辑模式；取消选择走下方「全部动作」区
+    private func selectedWidgetButtonRow(_ item: WidgetButtonsConfig.Item) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: item.icon)
+                .font(.system(size: 15, weight: .light))
+                .frame(width: 24)
+            Text(item.name)
+                .font(.system(size: 14.5))
+            Spacer()
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Color.dimText)
+                .frame(width: 44, height: 30)
+                .contentShape(Rectangle())
+                .draggable(item.id)
+        }
+        .foregroundStyle(Color.softWhite)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(Color.softWhite.opacity(0.10))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.hairline, lineWidth: 1)
+        )
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private func widgetButtonRow(_ item: WidgetButtonsConfig.Item, selected: Bool) -> some View {
