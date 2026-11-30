@@ -935,6 +935,13 @@ private struct SceneCarView: UIViewRepresentable {
                                           appearance: ModelAppearance, lightCount: Int,
                                           yawDeg: Double, pitchDeg: Double,
                                           state: CarModelState)?
+        /// 组件车图稳定窗调度（v149）：入场之后状态连续变化时（动态
+        /// 跟随），重渲请求先攒进 pendingWidgetRender、只排一个静默
+        /// 窗的 DispatchWorkItem——窗内再来新状态就顺延，静默满
+        /// 0.9s 才用最新参数渲一次；攒批上限 4s（自第一笔挂起计），
+        /// 到顶立即渲，防长跟随里组件图无限期不更新
+        private var widgetRenderWork: DispatchWorkItem?
+        private var widgetRenderPendingSince: Date?
 
         /// 手动设定相机位置与朝向：由 position/target/up 唯一确定旋转矩阵。
         /// 不用 look(at:)——它对相机节点的 localFront 约定在 v9 把相机转得背对场景（看不到车），
@@ -1543,6 +1550,25 @@ private struct SceneCarView: UIViewRepresentable {
         /// 时只把最新参数挂起、绝不真渲（根因见 introCompleted 注释），
         /// 收尾由 flushPendingWidgetRender 补渲；挂起期间不更新去重
         /// 键，后续 updateUIView 会以最新值覆盖挂起参数，不丢不旧。
+        /// v149 起入场后也不再同步真渲（Lu 12:42 实报：App 整体变
+        /// 卡、动态跟随动作卡顿——2026-11-29 验过的跟随流畅度出现
+        /// 回归）。账算在本函数头上：v142 把状态纳入去重键后，每次
+        /// updateUIView 只要状态与上次不同就同步走一遍
+        /// renderAndSave 全程——SCNScene(url:) 重载 10,991,055 B
+        /// 的 USDZ 并建整场（prepareWidgetPivot 全管线）+ 新
+        /// SCNRenderer 两次 960×600 MSAA4X 离屏快照 + PNG 编码
+        /// + 写盘，全程主线程（单次量级与 v147 实测冻住入场的那
+        /// 次同源，数百毫秒）。动态跟随恰是状态连续变化的过程：
+        /// 每变一次先在主线程堵一发，跟随动画的帧被成段吃掉；平
+        /// 时 3 秒轮询遇状态变化同理，构成整体卡顿。修法两层：
+        /// ① 本函数只攒批 + 稳定窗调度（静默 0.9s / 上限 4s，
+        /// 见 scheduleWidgetRenderFlush），跟随进行中不派发；
+        /// ② flush 后真渲走 WidgetCarRender 的后台串行队列且只
+        /// 渲最新一份（见 renderAndSaveAsync）。修后本函数在主线
+        /// 程只剩 Equatable 去重比对 + 存参数 + 重排一个
+        /// DispatchWorkItem，微秒级；跟随动画期间主线程不再出现
+        /// 百毫秒级同步块。渲染质量/状态同步口径与 v142 定版完
+        /// 全一致，只是换了线程与时机。
         func renderWidgetCarIfNeeded(modelURL: URL, paint: UIColor, plate: String,
                                      appearance: ModelAppearance, lightCount: Int,
                                      yawDeg: Double, pitchDeg: Double,
@@ -1557,22 +1583,42 @@ private struct SceneCarView: UIViewRepresentable {
                                        yawDeg: yawDeg, pitchDeg: pitchDeg, state: state)
                 return
             }
-            lastRenderPaint = paint
-            lastRenderPlate = plate
-            lastRenderLightCount = lightCount
-            lastRenderYaw = yawDeg
-            lastRenderPitch = pitchDeg
-            lastRenderState = state
-            renderWidgetCar(modelURL: modelURL, paint: paint, plate: plate,
-                            appearance: appearance, lightCount: lightCount,
-                            yawDeg: yawDeg, pitchDeg: pitchDeg, state: state)
+            // v149：入场后同样只攒不渲——存最新参数 + 稳定窗调度；
+            // 去重键改在 flush 真正派发时落账（与入场闸同一口径：
+            // 挂起期间不落账，后续更新以最新值覆盖，不丢不旧）
+            pendingWidgetRender = (modelURL: modelURL, paint: paint, plate: plate,
+                                   appearance: appearance, lightCount: lightCount,
+                                   yawDeg: yawDeg, pitchDeg: pitchDeg, state: state)
+            scheduleWidgetRenderFlush()
         }
 
-        /// v147：入场收尾时把挂起的组件车图重渲补上（只补最新一份；
-        /// 去重键在此时才落账，与真渲严格同拍）
+        /// 稳定窗调度（v149）：每来一笔新挂起就重排——静默 0.9s
+        /// 后 flush；本轮攒批已满 4s 则不等静默、下一拍就 flush
+        /// （长跟随里状态持续变化时组件图至多滞后约 4s+一轮渲
+        /// 染，不会无限期不更新）
+        private func scheduleWidgetRenderFlush() {
+            if widgetRenderPendingSince == nil { widgetRenderPendingSince = Date() }
+            widgetRenderWork?.cancel()
+            let waited = Date().timeIntervalSince(widgetRenderPendingSince ?? Date())
+            let delay = waited >= 4 ? 0 : 0.9
+            let work = DispatchWorkItem { [weak self] in
+                self?.flushPendingWidgetRender()
+            }
+            widgetRenderWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+
+        /// 把挂起的组件车图重渲派发出去（只派发最新一份；去重键
+        /// 在此时才落账，与派发严格同拍）。v147 起供入场收尾调
+        /// 用；v149 起稳定窗到点也走这里，且真渲已改为后台队列
+        /// 异步执行（见 renderWidgetCar）——本函数在主线程只剩
+        /// 落账 + 塞槽
         private func flushPendingWidgetRender() {
             guard introCompleted, let p = pendingWidgetRender else { return }
             pendingWidgetRender = nil
+            widgetRenderWork?.cancel()
+            widgetRenderWork = nil
+            widgetRenderPendingSince = nil
             lastRenderPaint = p.paint
             lastRenderPlate = p.plate
             lastRenderLightCount = p.lightCount
@@ -1589,15 +1635,18 @@ private struct SceneCarView: UIViewRepresentable {
         /// 把组件图改成静态标准车，v142 按 Lu 要求恢复低趴 + 实时状态：
         /// 建场走 prepareWidgetPivot（首页同款 rig + 真实状态落位）并叠
         /// stance 缩放，预览同管线——统一与状态两者都保住。
+        /// v149：本入口只把参数塞进 WidgetCarRender 的后台串行队
+        /// 列（只渲最新一份），不在主线程真渲——账见
+        /// renderWidgetCarIfNeeded 头注
         func renderWidgetCar(modelURL: URL, paint: UIColor, plate: String,
                              appearance: ModelAppearance, lightCount: Int,
                              yawDeg: Double, pitchDeg: Double,
                              state: CarModelState) {
-            WidgetCarRender.renderAndSave(modelURL: modelURL, paint: paint,
-                                          plate: plate, appearance: appearance,
-                                          lightCount: lightCount,
-                                          yawDeg: yawDeg, pitchDeg: pitchDeg,
-                                          state: state)
+            WidgetCarRender.renderAndSaveAsync((modelURL: modelURL, paint: paint,
+                                                plate: plate, appearance: appearance,
+                                                lightCount: lightCount,
+                                                yawDeg: yawDeg, pitchDeg: pitchDeg,
+                                                state: state))
         }
 
         /// 拖动旋转：横向转 yaw（车身自转轴）；纵向调相机俯仰角，但只允许从初始角度向上抬
@@ -1728,6 +1777,9 @@ private struct SceneCarView: UIViewRepresentable {
         /// 氛围灯光带（v73）：五条光带共用的一个专用材质（发光只动它，
         /// 与外观重建完全隔离——重建按节点名 ambientStrip 前缀跳过光带节点）
         private var ambientStripMats: [SCNMaterial] = []
+        /// 氛围灯光带节点（v149）：关灯时整条隐藏（见 updateAmbientStrips
+        /// 头注）——节点引用独立保存，门带重挂进门 pivot 后引用仍有效
+        private var ambientStripNodes: [SCNNode] = []
         /// 真实状态（applyModelState 收到的原样）与合并演示覆盖后的有效状态（实际驱动动画的）
         private var lastRawState: CarModelState?
         private var lastEffectiveState: CarModelState?
@@ -1940,6 +1992,7 @@ private struct SceneCarView: UIViewRepresentable {
             mat.emission.contents = UIColor(hex: 0x7FD4FF)
             mat.emission.intensity = 0
             ambientStripMats = [mat]
+            ambientStripNodes = []
             func strip(_ name: String, size: SCNVector3, pos: SCNVector3) -> SCNNode {
                 let box = SCNBox(width: CGFloat(size.x), height: CGFloat(size.y),
                                  length: CGFloat(size.z), chamferRadius: 0)
@@ -1950,9 +2003,11 @@ private struct SceneCarView: UIViewRepresentable {
                 return n
             }
             // 仪表台带：沿 X 贯穿，直接挂车身（不随门动）
-            carRoot.addChildNode(strip("ambientStripDash",
-                                       size: SCNVector3(1.24, 0.014, 0.014),
-                                       pos: SCNVector3(0, 0.97, 0.735)))
+            let dashStrip = strip("ambientStripDash",
+                                  size: SCNVector3(1.24, 0.014, 0.014),
+                                  pos: SCNVector3(0, 0.97, 0.735))
+            carRoot.addChildNode(dashStrip)
+            ambientStripNodes.append(dashStrip)
             // 四门带：doorRigs 顺序 左前 / 右前 / 左后 / 右后，x 正负镜像
             let doorSpecs: [(rig: Int, name: String, x: Float, z: Float)] = [
                 (0, "ambientStripDoorLF", 0.648, 0.43),
@@ -1965,6 +2020,7 @@ private struct SceneCarView: UIViewRepresentable {
                               size: SCNVector3(0.014, 0.014, 0.80),
                               pos: SCNVector3(spec.x, 0.98, spec.z))
                 carRoot.addChildNode(s)
+                ambientStripNodes.append(s)
                 if spec.rig < doorRigs.count, let rig = doorRigs[spec.rig] {
                     let world = s.worldTransform
                     rig.pivot.addChildNode(s)
@@ -1978,6 +2034,17 @@ private struct SceneCarView: UIViewRepresentable {
         ///（选了颜色即亮）。结果只作用于光带共用材质：开 → emission = 有效色、
         /// intensity 2.0；关 → intensity 0。触发点：setupModelState 建带后、
         /// rebuildAppearance 收尾、setDemoState 里 ambientOn 变化时。
+        /// v149：关灯时整条光带隐藏（isHidden）。光带材质 diffuse 是近黑
+        ///（white 0.02）、关灯时 emission 又归零——五条带就成了五根黑管子
+        /// 贴在内饰上：仪表台一根横贯、两侧门带前后两段在俯视/透过玻璃看
+        /// 连成一线、贯穿 B 柱区（Lu 12:40 实报；离线查证：模型原始几何里
+        /// 没有任何对应的管状 prim，usd-core 按「长轴 ≥0.70、其余两轴
+        /// ≤0.10、座舱范围内」全扫零命中，三根管子就是这五条带）。三条建
+        /// 场管线（首页 setupModelState、内饰 prepareInteriorPivot、组件
+        /// prepareWidgetPivot）都经本函数收尾，故首页与空调内饰页同修。
+        /// 氛围灯的本职是发光体，关灯时正确的样子是「不在场」：换成任何
+        /// 实色（浅灰透镜色之类）在深色内饰上仍是一条异物线，隐藏是唯一
+        /// 在所有角度下零伪影的状态。亮灯路径不变：节点显形 + 发光同拍。
         func updateAmbientStrips() {
             guard !ambientStripMats.isEmpty else { return }
             let emission: UIColor?
@@ -1994,6 +2061,8 @@ private struct SceneCarView: UIViewRepresentable {
                     m.emission.intensity = 0
                 }
             }
+            let lit = emission != nil
+            for n in ambientStripNodes { n.isHidden = !lit }
         }
 
         /// 发动机舱盖板（v88 定版，Lu 亲自定的原理）：不再量舱口轮廓——
@@ -2403,6 +2472,64 @@ private struct SceneCarView: UIViewRepresentable {
 enum WidgetCarRender {
     /// 画布（宽高比 1.6；姿态预览的显示框按同一宽高比取，所见即所得）
     static let canvasSize = CGSize(width: 960, height: 600)
+
+    /// 渲染参数打包（首页 Coordinator 的挂起槽与本渲染器的后台
+    /// 队列槽共用一份形状）
+    typealias Params = (modelURL: URL, paint: UIColor, plate: String,
+                        appearance: ModelAppearance, lightCount: Int,
+                        yawDeg: Double, pitchDeg: Double,
+                        state: CarModelState)
+
+    /// 后台渲染通道（v149）：串行队列 + 只渲最新一份。组件车图
+    /// 重渲是数百毫秒级重活（重载 11MB USDZ 建整场 + 两次
+    /// 960×600 离屏快照 + PNG 编码）——v147 只把它挡在入场窗
+    /// 外，入场后每次真实状态变化仍在主线程同步渲（见
+    /// Coordinator.renderWidgetCarIfNeeded 头注的回归账）。
+    /// 本通道把真渲整体搬到这条 utility 串行队列：调用方只把
+    /// 参数塞进 renderQueued 槽（微秒级），队列忙时新参数直接
+    /// 覆盖槽内旧参数（中间态不渲、只渲最新），忙完一轮自动接
+    /// 槽内的下一份。建的是独立场景（SCNScene(url:) 新树 +
+    /// 独立 SCNRenderer），与首页活场景不共享节点，后台构建/
+    /// 快照是 SceneKit 的标准安全用法；设置页姿态直渲早已在
+    /// 全局队列跑同一条 renderAndSave（v141 起），本通道与之
+    /// 同构。写盘用 atomic、reloadAllTimelines 为跨进程调用，
+    /// 均可后台执行。
+    private static let renderQueue = DispatchQueue(label: "cherycar.widgetrender",
+                                                     qos: .utility)
+    private static let renderLock = NSLock()
+    private static var renderBusy = false
+    private static var renderQueued: Params?
+
+    /// 异步出图（v149）：塞槽即回，真渲在后台队列；渲染质量与
+    /// 同步版 renderAndSave 完全一致（同一条管线，只是换线程
+    /// + 合并中间态）
+    static func renderAndSaveAsync(_ p: Params) {
+        renderLock.lock()
+        renderQueued = p
+        if renderBusy {
+            renderLock.unlock()
+            return
+        }
+        renderBusy = true
+        renderLock.unlock()
+        renderQueue.async { drainRenderQueue() }
+    }
+
+    private static func drainRenderQueue() {
+        while true {
+            renderLock.lock()
+            guard let p = renderQueued else {
+                renderBusy = false
+                renderLock.unlock()
+                return
+            }
+            renderQueued = nil
+            renderLock.unlock()
+            renderAndSave(modelURL: p.modelURL, paint: p.paint, plate: p.plate,
+                          appearance: p.appearance, lightCount: p.lightCount,
+                          yawDeg: p.yawDeg, pitchDeg: p.pitchDeg, state: p.state)
+        }
+    }
 
     /// 建场：返回场景、相机节点与车身世界包围盒（取景适配用）。
     /// state = 最新一份真实车况打包（CarModelState.real），建场时
