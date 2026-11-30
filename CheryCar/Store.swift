@@ -395,6 +395,16 @@ final class AppStore: ObservableObject {
             .contains { condStr($0) == "3" }
     }
 
+    /// 四窗是否有任一处于已知非关闭状态（1=通风 / 3=打开 / 5、6=
+    /// 动作中；2=关闭，无数据不算）：v149 开车窗瓷砖翻面口径
+    /// （Lu 定：非全关显示「关车窗」、点按关闭；全关或无数据
+    /// 显示「开车窗」、点按全开）
+    var windowsAnyNotClosed: Bool {
+        ["frontLeftWindowState", "frontRightWindowState",
+         "backLeftWindowState", "backRightWindowState"]
+            .contains { ["1", "3", "5", "6"].contains(condStr($0)) }
+    }
+
     /// 天窗状态（状态 sunroofOperateState 实测枚举：2=关闭、1=翘起、7=已打开、3/5=动作中；
     /// 与命令枚举同名不同义，别混——命令 "2"=翘起、"1"=打开、"0"=关闭）
     var sunroofStatus: String { condStr("sunroofOperateState") }

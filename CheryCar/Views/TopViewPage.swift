@@ -121,7 +121,7 @@ struct ControlPanelView: View {
             ForEach(Array(tileRows.enumerated()), id: \.offset) { _, row in
                 HStack(spacing: 12) {
                     ForEach(row) { spec in
-                        tile(icon: spec.icon, label: spec.label,
+                        tile(icon: tileFace(spec).icon, label: tileFace(spec).label,
                              indicator: tileIndicator(spec.id)) {
                             tileAction(spec.id)
                         }
@@ -148,6 +148,38 @@ struct ControlPanelView: View {
         let tiles = orderedTiles
         return stride(from: 0, to: tiles.count, by: 3).map {
             Array(tiles[$0..<min($0 + 3, tiles.count)])
+        }
+    }
+
+    /// 瓷砖按钮面（v149，Lu 定：与小组件开关同款逻辑——按钮面 =
+    /// 点下去将执行的动作，由当前真实状态驱动，命令确认并刷新到
+    /// 新状态后随状态翻面，不做点击即翻的乐观翻面）：开车窗↔关
+    /// 车窗（非全关即关面）、开天窗↔关天窗（已打开为关面；翘起
+    /// 时仍是开面、点按走既有本地拦截）、天窗翘起↔关闭翘起
+    /// （翘起或已打开为关面，与动作口径一致）、座椅加热/通风
+    /// 开↔关（图标随文案换：加热开面实心火苗、关面空心）。
+    /// 单向例外（保持原面）：寻车/开后备箱（无关闭命令）、空调
+    /// （打开面板不是直控）、车窗通风（模式键，未在 Lu 清单内）
+    private func tileFace(_ spec: TileSpec) -> (icon: String, label: String) {
+        switch spec.id {
+        case "window":
+            return store.windowsAnyNotClosed
+                ? (spec.icon, "关车窗") : (spec.icon, "开车窗")
+        case "sunroof":
+            return store.sunroofOpened
+                ? (spec.icon, "关天窗") : (spec.icon, "开天窗")
+        case "sunroofTilt":
+            return (store.sunroofTilted || store.sunroofOpened)
+                ? ("chevron.down.square.fill", "关闭翘起")
+                : (spec.icon, "天窗翘起")
+        case "seatHeat":
+            return store.anySeatHeatingOn
+                ? ("flame", "关座椅加热") : ("flame.fill", "开座椅加热")
+        case "seatVent":
+            return store.driverSeatVentilatingOn
+                ? (spec.icon, "关座椅通风") : (spec.icon, "开座椅通风")
+        default:
+            return (spec.icon, spec.label)
         }
     }
 
@@ -180,8 +212,10 @@ struct ControlPanelView: View {
         case "vent":
             store.requestWindow(store.windowsVentilating ? .close : .ventilate)
         case "window":
-            // 开车窗：未全开→全开（"3"）；全开→关闭（"0"）
-            store.requestWindow(store.windowsFullyOpen ? .close : .open)
+            // 开车窗（v149 翻面口径）：非全关→关闭（"0"）；全关或
+            // 无数据→全开（"3"），与按钮面严格一致（此前是未全开
+            // →全开，通风/半开时与「关车窗」面会打架）
+            store.requestWindow(store.windowsAnyNotClosed ? .close : .open)
         case "ac":
             // v119：呼出空调面板（HomeView 接管生长动画）；无回调才跳页兜底
             if let onACPanel { onACPanel() } else { go(.ac) }

@@ -660,11 +660,14 @@ struct HomeView: View {
     }
 
     /// 大圆主按钮：启动车辆 / 熄火——按当前发动机状态切换（engineState 为 "0" 或无数据 = 点按启动，
-    /// 否则点按熄火），走 A 线 PIN 流程；主文案保持「启动车辆」。
+    /// 否则点按熄火），走 A 线 PIN 流程；v149（Lu 定）：文案随
+    /// 状态翻面——运行中显示「熄火」，与点按动作严格一致（此前
+    /// 恒显「启动车辆」，发动机已启动时按钮面与动作打架）。
     private var bigStartButton: some View {
-        Button {
-            let es = store.condStr("engineState")
-            store.requestEngine(start: es == "0" || es == "-")
+        let es = store.condStr("engineState")
+        let running = es != "0" && es != "-"
+        return Button {
+            store.requestEngine(start: !running)
         } label: {
             VStack(spacing: 7) {
                 ZStack {
@@ -682,7 +685,7 @@ struct HomeView: View {
                 }
                 // 流光环（v82）：overlay 叠加，不改变按钮尺寸/布局/点击域
                 .overlay { startFlowRing }
-                Text("启动车辆")
+                Text(running ? "熄火" : "启动车辆")
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.titanium)
             }
