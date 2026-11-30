@@ -476,7 +476,8 @@ private struct SceneCarView: UIViewRepresentable {
         // 小组件用的本车模型渲染图：车漆/车牌/灯数量/姿态角度变了才
         // 重渲（Coordinator 内部去重，角度没变不反复渲）
         context.coordinator.renderWidgetCarIfNeeded(
-            paint: paint, plate: plate, lightCount: lightCount,
+            modelURL: modelURL, paint: paint, plate: plate, appearance: appearance,
+            lightCount: lightCount,
             yawDeg: widgetPoseYaw, pitchDeg: widgetPosePitch)
     }
 
@@ -488,25 +489,13 @@ private struct SceneCarView: UIViewRepresentable {
         return lum < 0.45 ? 0.7 : 0.38
     }
 
-    /// 组件车图机位（v140 车模姿态）：出厂取景 pos (3.78, 2.13, 3.78)
-    /// → target (0, 0.5, 0)，等价于距离 5.588、方位角 45°、俯仰
-    /// 16.96°。yawDeg = 方位增量（0–360 全周），pitchDeg = 俯仰增量，
-    /// 总俯仰钳在 [4°, 48°]（不钻车底、不飞到正上方）。离屏渲染
-    /// （Coordinator.renderWidgetCar）与设置页姿态预览
-    /// （WidgetCarPosePreview）共用同一公式——预览转到什么角度，
-    /// 组件车图就渲成什么角度，所见即所得
-    static func widgetCamera(yawDeg: Double, pitchDeg: Double)
-        -> (pos: SCNVector3, target: SCNVector3) {
-        let target = SCNVector3(0, 0.5, 0)
-        let dist = 5.588
-        let az = (45 + yawDeg) * Double.pi / 180
-        let el = min(max(16.96 + pitchDeg, 4), 48) * Double.pi / 180
-        let hr = dist * cos(el)
-        let pos = SCNVector3(Float(hr * cos(az)),
-                             Float(0.5 + dist * sin(el)),
-                             Float(hr * sin(az)))
-        return (pos, target)
-    }
+    /// 组件车图机位（v140 车模姿态 → v141 改适配取景）：方位/俯仰
+    /// 口径不变（方位 45° + yawDeg 全周，俯仰 16.96° + pitchDeg、
+    /// 总俯仰钳 [4°, 48°]），但距离不再写死——由 WidgetCarRender
+    /// .fittedCamera 按所选姿态下车身的投影范围反解，使任何角度下
+    /// 车在画布里都居中、装满、大小一致（旧写死距离 5.588 在正面
+    /// 姿态下车只占中间窄一条、两侧全是空白，组件里显示出来又小
+    /// 又偏——Lu v141 截图实证）
 
     // MARK: 模型处理
 
@@ -1463,7 +1452,8 @@ private struct SceneCarView: UIViewRepresentable {
 
         /// 小组件车图去重：车漆、车牌、灯数量或姿态角度变了才重渲
         /// （updateUIView 高频调用，靠这里挡住；角度没变绝不反复渲）
-        func renderWidgetCarIfNeeded(paint: UIColor, plate: String, lightCount: Int,
+        func renderWidgetCarIfNeeded(modelURL: URL, paint: UIColor, plate: String,
+                                     appearance: ModelAppearance, lightCount: Int,
                                      yawDeg: Double, pitchDeg: Double) {
             if let p = lastRenderPaint, p.isEqual(paint), lastRenderPlate == plate,
                lastRenderLightCount == lightCount,
@@ -1473,91 +1463,24 @@ private struct SceneCarView: UIViewRepresentable {
             lastRenderLightCount = lightCount
             lastRenderYaw = yawDeg
             lastRenderPitch = pitchDeg
-            renderWidgetCar(lightCount: lightCount, yawDeg: yawDeg, pitchDeg: pitchDeg)
+            renderWidgetCar(modelURL: modelURL, paint: paint, plate: plate,
+                            appearance: appearance, lightCount: lightCount,
+                            yawDeg: yawDeg, pitchDeg: pitchDeg)
         }
 
-        /// 把 3D 模型离线渲成白底图写进 App Group，小组件读它显示「本车模型」，
-        /// 不再用通用图标/别的车照片（Lu v42）。克隆模型节点（与原车共享材质，
-        /// 车漆染色与牌照图集自动一致），独立场景：白底（与小组件白底一致）、
-        /// 同款环境光 + 主光、车底一张径向柔影、首页同款前 3/4 机位。
-        /// v138：环境强度与首页深底口径对齐（治组件车图发黑，见下）；灯的
-        /// 构成跟随「灯光设置」档位（lightCount：主光开关 + 3 盏档加聚光）。
-        /// v140：机位走 SceneCarView.widgetCamera(yaw/pitch)——设置页
-        /// 「车模姿态」拖定的角度，默认 (0, 0) 与原写死机位逐位相同。
-        func renderWidgetCar(lightCount: Int, yawDeg: Double, pitchDeg: Double) {
-            guard let pivot = carPivot else { return }
-            let clone = pivot.clone()
-            clone.position = homePosition
-            clone.eulerAngles = SCNVector3(0, 0, 0)
-            let scene = SCNScene()
-            scene.background.contents = UIColor.white
-            scene.lightingEnvironment.contents = SceneCarView.environmentImage()
-            // v138：组件车图发黑根因——车漆 metalness 0.85，漫反射被压掉，
-            // 车身亮度几乎全靠这张（本身偏暗的）环境图反射，环境强度就是
-            // 亮度主开关；这里曾写死 0.55，而首页 Lu 的石墨底走 envIntensity
-            // = 0.7，组件凭空少了约两成环境光、银漆发黑，再叠白底反差更显
-            // 暗。改与首页深底口径一致的 0.7，观感与 App 内对齐。
-            scene.lightingEnvironment.intensity = 0.7
-            scene.rootNode.addChildNode(clone)
-            let ambient = SCNNode()
-            ambient.light = SCNLight()
-            ambient.light?.type = .ambient
-            ambient.light?.intensity = 120
-            scene.rootNode.addChildNode(ambient)
-            let key = SCNNode()
-            key.light = SCNLight()
-            key.light?.type = .directional
-            // 灯光设置跟随（v138）：组件车图与首页共用灯数量口径——主光
-            // 量级保持组件渲染自己的 700，只按档开关（1 盏 = 关）
-            key.light?.intensity = lightCount >= 2 ? 700 : 0
-            key.position = SCNVector3(6, 10, 4)
-            key.look(at: SCNVector3(0, 0, 0))
-            scene.rootNode.addChildNode(key)
-            // 3 盏档同样加顶部聚光（参数与首页一致：400 / 内 28 外 62 /
-            // (0, 9, 2.5) / 不投阴影）
-            let wSpot = SCNNode()
-            wSpot.light = SCNLight()
-            wSpot.light?.type = .spot
-            wSpot.light?.intensity = lightCount >= 3 ? 400 : 0
-            wSpot.light?.spotInnerAngle = 28
-            wSpot.light?.spotOuterAngle = 62
-            wSpot.light?.castsShadow = false
-            wSpot.position = SCNVector3(0, 9, 2.5)
-            wSpot.look(at: SCNVector3(0, 0, 0))
-            scene.rootNode.addChildNode(wSpot)
-            let shadowMat = SCNMaterial()
-            shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
-            shadowMat.lightingModel = .constant
-            shadowMat.writesToDepthBuffer = false
-            let shadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
-            shadow.geometry?.materials = [shadowMat]
-            shadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-            shadow.position = SCNVector3(0, 0.01, 0)
-            scene.rootNode.addChildNode(shadow)
-            let cam = SCNNode()
-            cam.camera = SCNCamera()
-            cam.camera?.fieldOfView = 38
-            cam.camera?.zFar = 100
-            let wc = SceneCarView.widgetCamera(yawDeg: yawDeg, pitchDeg: pitchDeg)
-            Self.setCamera(cam, position: wc.pos, target: wc.target, up: SCNVector3(0, 1, 0))
-            scene.rootNode.addChildNode(cam)
-            let renderer = SCNRenderer(device: nil, options: nil)
-            renderer.scene = scene
-            renderer.pointOfView = cam
-            // v138：先预热渲一帧丢弃再正式截——全新渲染器首帧的环境立方图 /
-            // 纹理可能还没生成上传完，直接截会比稳态更暗一截；正式截改用
-            // 当前时刻（稳态求值），不再 atTime: 0 冷截。
-            _ = renderer.snapshot(atTime: 0, with: CGSize(width: 960, height: 600),
-                                  antialiasingMode: .multisampling4X)
-            let img = renderer.snapshot(atTime: CACurrentMediaTime(),
-                                        with: CGSize(width: 960, height: 600),
-                                        antialiasingMode: .multisampling4X)
-            guard let data = img.pngData(),
-                  let dir = FileManager.default.containerURL(
-                    forSecurityApplicationGroupIdentifier: WidgetBridge.groupID) else { return }
-            try? data.write(to: dir.appendingPathComponent("widget-car.png"),
-                            options: Data.WritingOptions.atomic)
-            WidgetCenter.shared.reloadAllTimelines()
+        /// 小组件车图渲染（v141 起委托 WidgetCarRender 共用渲染器）：
+        /// 与设置页姿态预览同一条建场/取景/出图管线——此前这里克隆
+        /// 首页活模型（带着 stance 非均匀缩放与 userScale、实时骨架
+        /// 状态），预览那边却是 prepareInteriorPivot 的静态标准车，
+        /// 两边大小/形状天然对不上（Lu 实测「调好后与组件不统一」）。
+        /// 统一后：首页重渲、设置保存直渲、预览展示的都是同一张图。
+        func renderWidgetCar(modelURL: URL, paint: UIColor, plate: String,
+                             appearance: ModelAppearance, lightCount: Int,
+                             yawDeg: Double, pitchDeg: Double) {
+            WidgetCarRender.renderAndSave(modelURL: modelURL, paint: paint,
+                                          plate: plate, appearance: appearance,
+                                          lightCount: lightCount,
+                                          yawDeg: yawDeg, pitchDeg: pitchDeg)
         }
 
         /// 拖动旋转：横向转 yaw（车身自转轴）；纵向调相机俯仰角，但只允许从初始角度向上抬
@@ -2337,45 +2260,31 @@ private struct SceneCarView: UIViewRepresentable {
 /// 可拖动环视（InteriorCoordinator 环视段）：一指
 /// 拖动原地转头，yaw ±1.0 rad / 总 pitch [−0.60, +0.30] rad 钳制，
 /// 松手轻惯性、停在当前角度。
-// MARK: - 组件车模姿态预览（v140，设置页「车模姿态」）
+// MARK: - 组件车图共用渲染器（v141）
 
-/// 与 Coordinator.renderWidgetCar 同管线、同机位公式的实时预览：
-/// 白底、环境强度 0.7、同款灯组（环境光 120 / 主光 700 按档开关 /
-/// 3 盏档聚光 400）与车底柔影，模型走 prepareInteriorPivot 的静态
-/// 外观管线（归一化 → pristine → 外观重建）再贴牌照图集；相机由
-/// yawDeg / pitchDeg 经 SceneCarView.widgetCamera 驱动——预览里
-/// 转到什么角度，组件车图就渲成什么角度，所见即所得。拖动在
-/// 设置页侧用 SwiftUI 手势改 yaw/pitch，本视图只负责摆相机
-/// （按值去重，角度没变不重复落位）。
-struct WidgetCarPosePreview: UIViewRepresentable {
-    let modelURL: URL
-    let paint: UIColor
-    let plate: String
-    let appearance: ModelAppearance
-    let lightCount: Int
-    var yawDeg: Double
-    var pitchDeg: Double
+/// 小组件车图的唯一渲染管线：首页 Coordinator.renderWidgetCar、
+/// 设置页姿态保存的直渲、姿态预览的实时画面，三处共用同一套
+/// 建场（白底 / 环境 0.7 / 同款灯组 / 柔影 / prepareInteriorPivot
+/// 静态外观管线 + 牌照图集）、同一套适配取景（fittedCamera）、
+/// 同一画布（960×600）——预览里是什么样，组件上就是什么样。
+/// v141 前的病根：首页渲染克隆活模型（带 stance 缩放/userScale/
+/// 实时骨架），预览是静态标准车，大小形状对不上；且取景距离写死，
+/// 正面姿态下车只占画布中间窄一条，两侧全是空白。
+enum WidgetCarRender {
+    /// 画布（宽高比 1.6；姿态预览的显示框按同一宽高比取，所见即所得）
+    static let canvasSize = CGSize(width: 960, height: 600)
 
-    final class PoseCoordinator {
-        var camNode: SCNNode?
-        var appliedYaw: Double?
-        var appliedPitch: Double?
-    }
-
-    func makeCoordinator() -> PoseCoordinator { PoseCoordinator() }
-
-    func makeUIView(context: Context) -> SCNView {
-        let view = SCNView()
-        view.backgroundColor = .white
-        view.antialiasingMode = .multisampling4X
-        view.allowsCameraControl = false
-        view.autoenablesDefaultLighting = false
-
+    /// 建场：返回场景、相机节点与车身世界包围盒（取景适配用）
+    static func buildScene(modelURL: URL, paint: UIColor, plate: String,
+                           appearance: ModelAppearance, lightCount: Int)
+        -> (scene: SCNScene, cam: SCNNode, bounds: (min: SCNVector3, max: SCNVector3))? {
+        guard let carScene = try? SCNScene(url: modelURL, options: nil) else { return nil }
         let scene = SCNScene()
         scene.background.contents = UIColor.white
         scene.lightingEnvironment.contents = SceneCarView.environmentImage()
+        // v138：环境强度与首页深底口径一致的 0.7（银漆靠环境反射，
+        // 写死 0.55 时组件车图发黑的根因，见 git 历史 v138 注）
         scene.lightingEnvironment.intensity = 0.7
-        // 灯组与 renderWidgetCar 逐项一致（量级/开关口径照抄）
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
@@ -2384,10 +2293,13 @@ struct WidgetCarPosePreview: UIViewRepresentable {
         let key = SCNNode()
         key.light = SCNLight()
         key.light?.type = .directional
+        // 灯光设置跟随（v138）：主光量级 700 只按档开关（1 盏 = 关）
         key.light?.intensity = lightCount >= 2 ? 700 : 0
         key.position = SCNVector3(6, 10, 4)
         key.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(key)
+        // 3 盏档加顶部聚光（参数与首页一致：400 / 内 28 外 62 /
+        // (0, 9, 2.5) / 不投阴影）
         let spot = SCNNode()
         spot.light = SCNLight()
         spot.light?.type = .spot
@@ -2407,21 +2319,157 @@ struct WidgetCarPosePreview: UIViewRepresentable {
         shadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
         shadow.position = SCNVector3(0, 0.01, 0)
         scene.rootNode.addChildNode(shadow)
-
-        if let carScene = try? SCNScene(url: modelURL, options: nil) {
-            let pivot = SceneCarView.Coordinator.prepareInteriorPivot(
-                from: carScene, paint: paint, appearance: appearance)
-            _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
-            scene.rootNode.addChildNode(pivot)
-        }
-
+        let pivot = SceneCarView.Coordinator.prepareInteriorPivot(
+            from: carScene, paint: paint, appearance: appearance)
+        _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
+        scene.rootNode.addChildNode(pivot)
         let cam = SCNNode()
         cam.camera = SCNCamera()
         cam.camera?.fieldOfView = 38
         cam.camera?.zFar = 100
         scene.rootNode.addChildNode(cam)
-        context.coordinator.camNode = cam
-        view.scene = scene
+        return (scene, cam, worldBounds(of: pivot))
+    }
+
+    /// 车身世界包围盒：normalize 把均匀 scale 与居中 position 写在
+    /// pivot 自身（无旋转），世界角点 = position + scale × 本地角点
+    static func worldBounds(of pivot: SCNNode) -> (min: SCNVector3, max: SCNVector3) {
+        let bb = pivot.boundingBox
+        let s = pivot.scale.x
+        let p = pivot.position
+        func w(_ v: SCNVector3) -> SCNVector3 {
+            SCNVector3(p.x + v.x * s, p.y + v.y * s, p.z + v.z * s)
+        }
+        return (w(bb.min), w(bb.max))
+    }
+
+    /// 适配取景（v141）：方位/俯仰与旧 widgetCamera 同口径，距离按
+    /// 当前姿态下包围盒 8 个角点在相机右/上轴的投影范围反解——
+    /// 任何角度下车都恰好装满画布（留 6% 边距）、以包围盒中心
+    /// 为画面中心，大小不随姿态变。FOV 38 与画布 960×600 是
+    /// 预览与渲染的共用常量，两边代入同一公式结果逐位一致
+    static func fittedCamera(yawDeg: Double, pitchDeg: Double,
+                             bounds: (min: SCNVector3, max: SCNVector3))
+        -> (pos: SCNVector3, target: SCNVector3) {
+        let az = (45 + yawDeg) * Double.pi / 180
+        let el = min(max(16.96 + pitchDeg, 4), 48) * Double.pi / 180
+        // u = 画面中心 → 相机方向；f = 相机前向
+        let u = SCNVector3(Float(cos(el) * cos(az)), Float(sin(el)),
+                           Float(cos(el) * sin(az)))
+        let f = SCNVector3(-u.x, -u.y, -u.z)
+        func cross(_ a: SCNVector3, _ b: SCNVector3) -> SCNVector3 {
+            SCNVector3(a.y * b.z - a.z * b.y,
+                       a.z * b.x - a.x * b.z,
+                       a.x * b.y - a.y * b.x)
+        }
+        func dot(_ a: SCNVector3, _ b: SCNVector3) -> Float {
+            a.x * b.x + a.y * b.y + a.z * b.z
+        }
+        var r = cross(f, SCNVector3(0, 1, 0))
+        let rl = sqrt(dot(r, r))
+        r = SCNVector3(r.x / rl, r.y / rl, r.z / rl)
+        let upv = cross(r, f)
+        let c = SCNVector3((bounds.min.x + bounds.max.x) / 2,
+                           (bounds.min.y + bounds.max.y) / 2,
+                           (bounds.min.z + bounds.max.z) / 2)
+        let tanV = tan(Float(19 * Double.pi / 180))
+        let tanH = tanV * Float(canvasSize.width / canvasSize.height)
+        var d: Float = 2.0
+        for x in [bounds.min.x, bounds.max.x] {
+            for y in [bounds.min.y, bounds.max.y] {
+                for z in [bounds.min.z, bounds.max.z] {
+                    let o = SCNVector3(x - c.x, y - c.y, z - c.z)
+                    let t = dot(o, f)
+                    d = max(d, abs(dot(o, r)) / tanH - t,
+                            abs(dot(o, upv)) / tanV - t)
+                }
+            }
+        }
+        d *= 1.06
+        return (SCNVector3(c.x + u.x * d, c.y + u.y * d, c.z + u.z * d), c)
+    }
+
+    /// 出图：建场 → 适配取景落相机 → 离屏渲染（先预热一帧丢弃再
+    /// 正式截，v138 稳态口径：冷截首帧环境/纹理未就绪会更暗）
+    static func renderImage(modelURL: URL, paint: UIColor, plate: String,
+                            appearance: ModelAppearance, lightCount: Int,
+                            yawDeg: Double, pitchDeg: Double) -> UIImage? {
+        guard let built = buildScene(modelURL: modelURL, paint: paint,
+                                     plate: plate, appearance: appearance,
+                                     lightCount: lightCount) else { return nil }
+        let wc = fittedCamera(yawDeg: yawDeg, pitchDeg: pitchDeg, bounds: built.bounds)
+        SceneCarView.Coordinator.setCamera(built.cam, position: wc.pos,
+                                           target: wc.target, up: SCNVector3(0, 1, 0))
+        let renderer = SCNRenderer(device: nil, options: nil)
+        renderer.scene = built.scene
+        renderer.pointOfView = built.cam
+        _ = renderer.snapshot(atTime: 0, with: canvasSize,
+                              antialiasingMode: .multisampling4X)
+        return renderer.snapshot(atTime: CACurrentMediaTime(), with: canvasSize,
+                                 antialiasingMode: .multisampling4X)
+    }
+
+    /// 出图并写进 App Group + 重载组件时间线；返回成品图（设置页
+    /// 姿态卡松手后直接展示这张图，与组件上的是同一张）
+    @discardableResult
+    static func renderAndSave(modelURL: URL, paint: UIColor, plate: String,
+                              appearance: ModelAppearance, lightCount: Int,
+                              yawDeg: Double, pitchDeg: Double) -> UIImage? {
+        guard let img = renderImage(modelURL: modelURL, paint: paint,
+                                    plate: plate, appearance: appearance,
+                                    lightCount: lightCount,
+                                    yawDeg: yawDeg, pitchDeg: pitchDeg),
+              let data = img.pngData(),
+              let dir = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: WidgetBridge.groupID)
+        else { return nil }
+        try? data.write(to: dir.appendingPathComponent("widget-car.png"),
+                        options: Data.WritingOptions.atomic)
+        WidgetCenter.shared.reloadAllTimelines()
+        return img
+    }
+}
+
+// MARK: - 组件车模姿态预览（v140，设置页「车模姿态」）
+
+/// 姿态实时预览（v141 起与组件车图共用 WidgetCarRender 管线）：
+/// 场景由 WidgetCarRender.buildScene 建（与离屏渲染同一份代码），
+/// 相机由同一条 fittedCamera 公式按包围盒适配取景；设置页侧把
+/// 显示框宽高比钉成画布的 1.6，预览的取景与成品图逐位一致。
+/// 拖动中用本视图实时转相机，松手后设置页直接 renderAndSave
+/// 并展示成品图——所见即所得。拖动在设置页侧用 SwiftUI 手势
+/// 改 yaw/pitch，本视图只负责摆相机（按值去重，角度没变不重复落位）。
+struct WidgetCarPosePreview: UIViewRepresentable {
+    let modelURL: URL
+    let paint: UIColor
+    let plate: String
+    let appearance: ModelAppearance
+    let lightCount: Int
+    var yawDeg: Double
+    var pitchDeg: Double
+
+    final class PoseCoordinator {
+        var camNode: SCNNode?
+        var bounds: (min: SCNVector3, max: SCNVector3)?
+        var appliedYaw: Double?
+        var appliedPitch: Double?
+    }
+
+    func makeCoordinator() -> PoseCoordinator { PoseCoordinator() }
+
+    func makeUIView(context: Context) -> SCNView {
+        let view = SCNView()
+        view.backgroundColor = .white
+        view.antialiasingMode = .multisampling4X
+        view.allowsCameraControl = false
+        view.autoenablesDefaultLighting = false
+        if let built = WidgetCarRender.buildScene(
+            modelURL: modelURL, paint: paint, plate: plate,
+            appearance: appearance, lightCount: lightCount) {
+            view.scene = built.scene
+            context.coordinator.camNode = built.cam
+            context.coordinator.bounds = built.bounds
+        }
         applyCamera(context.coordinator)
         return view
     }
@@ -2431,11 +2479,12 @@ struct WidgetCarPosePreview: UIViewRepresentable {
     }
 
     private func applyCamera(_ c: PoseCoordinator) {
-        guard let cam = c.camNode else { return }
+        guard let cam = c.camNode, let bounds = c.bounds else { return }
         guard c.appliedYaw != yawDeg || c.appliedPitch != pitchDeg else { return }
         c.appliedYaw = yawDeg
         c.appliedPitch = pitchDeg
-        let wc = SceneCarView.widgetCamera(yawDeg: yawDeg, pitchDeg: pitchDeg)
+        let wc = WidgetCarRender.fittedCamera(yawDeg: yawDeg, pitchDeg: pitchDeg,
+                                              bounds: bounds)
         SceneCarView.Coordinator.setCamera(cam, position: wc.pos,
                                            target: wc.target, up: SCNVector3(0, 1, 0))
     }

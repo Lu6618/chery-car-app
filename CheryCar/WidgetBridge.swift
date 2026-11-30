@@ -39,6 +39,12 @@ enum WidgetBridge {
             "odometer": s("odometer"),
             "airState": s("airState"),
             "doorLock": s("doorLock"),
+            // v141：成对动作合并成开关后，组件格与控制中心 Toggle 要按
+            // 当前状态显示对应面，快照补齐这三个状态字段（与扩展侧
+            // refreshSnapshot 同字段集，两边写的快照结构一致）
+            "engineState": s("engineState"),
+            "sunroofOperateState": s("sunroofOperateState"),
+            "dSeatHeatingState": s("dSeatHeatingState"),
             "windowsClosed": windowsClosed,
             "online": app.isOnline,
             "updatedAt": Date().timeIntervalSince1970,
@@ -68,9 +74,15 @@ enum WidgetBridge {
 /// .loadButtons 同键同缺省）；每次变更立刻 reloadAllTimelines 生效。
 /// 动作池 = 扩展内已实现的真命令动作（与组件侧 knownButtons 一致），
 /// 占位动作（尾门/方向盘加热/一键升温）不进池。缺省 = 现状四件。
+/// v141（Lu 定）：成对动作合并成开关——远程启动+熄火 → 发动机开关、
+/// 打开/关闭车窗 → 车窗开关（通风不并入）、打开/关闭天窗 → 天窗开关
+/// （翘起不并入）、座椅加热开/关 → 主驾座椅加热开关；池子 14 → 10。
+/// 开关方向在执行时以最新车况为准（扩展侧现拉车况判，见
+/// ControlClient 的 perform*Toggles）。已存的旧 ID 在 load 时迁移
+/// （映射到新开关、取首次出现位置、去重），用户配置不丢。
 enum WidgetButtonsConfig {
     static let key = "widgetButtons.v1"
-    static let defaultIDs = ["lock", "start", "find", "air"]
+    static let defaultIDs = ["lock", "engine", "find", "air"]
 
     struct Item: Identifiable {
         let id: String
@@ -82,31 +94,49 @@ enum WidgetButtonsConfig {
     static let pool: [Item] = [
         Item(id: "lock", name: "锁车开关", icon: "lock.fill"),
         Item(id: "air", name: "空调开关", icon: "snowflake"),
-        Item(id: "start", name: "远程启动", icon: "power"),
-        Item(id: "engineStop", name: "熄火", icon: "stop.circle"),
+        Item(id: "engine", name: "发动机开关", icon: "power"),
         Item(id: "find", name: "寻车", icon: "megaphone.fill"),
+        Item(id: "windows", name: "车窗开关", icon: "arrow.up.arrow.down"),
         Item(id: "windowVentilate", name: "车窗通风", icon: "wind"),
-        Item(id: "windowOpen", name: "打开车窗", icon: "arrow.down.to.line"),
-        Item(id: "windowClose", name: "关闭车窗", icon: "arrow.up.to.line"),
-        Item(id: "sunroofOpen", name: "打开天窗", icon: "sun.max"),
+        Item(id: "sunroof", name: "天窗开关", icon: "sun.max"),
         Item(id: "sunroofTilt", name: "天窗翘起", icon: "sun.haze"),
-        Item(id: "sunroofClose", name: "关闭天窗", icon: "sun.min"),
         Item(id: "trunk", name: "解锁后备箱", icon: "car.rear.fill"),
-        Item(id: "seatHeatOn", name: "打开主驾座椅加热", icon: "flame.fill"),
-        Item(id: "seatHeatOff", name: "关闭主驾座椅加热", icon: "flame"),
+        Item(id: "seatHeat", name: "主驾座椅加热开关", icon: "flame.fill"),
     ]
 
     static func item(_ id: String) -> Item? { pool.first { $0.id == id } }
 
+    /// v141 旧 ID → 新开关 ID（v140 及更早的已存选择迁移用；
+    /// 组件侧 Provider.loadButtons 有同一份映射，两边口径一致）
+    static let legacyMap: [String: String] = [
+        "start": "engine", "engineStop": "engine",
+        "windowOpen": "windows", "windowClose": "windows",
+        "sunroofOpen": "sunroof", "sunroofClose": "sunroof",
+        "seatHeatOn": "seatHeat", "seatHeatOff": "seatHeat",
+    ]
+
+    /// 迁移 + 校验 + 去重：旧 ID 先映射成新开关（首次出现的位置
+    /// 就是它在新序里的位置），已下线 ID 滤掉，重复只留首次
+    static func migrated(_ ids: [String]) -> [String] {
+        let valid = Set(pool.map(\.id))
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in ids {
+            let id = legacyMap[raw] ?? raw
+            guard valid.contains(id) else { continue }
+            if seen.insert(id).inserted { out.append(id) }
+        }
+        return out
+    }
+
     /// 当前选定序：键不存在 → 缺省四件；存在（含空数组）→ 照存的读
-    /// （空 = 用户明确一个都不要），顺手滤掉已下线的 ID
+    /// （空 = 用户明确一个都不要），顺手做 v141 迁移与去重
     static func load() -> [String] {
         guard let defaults = UserDefaults(suiteName: WidgetBridge.groupID),
               let arr = defaults.array(forKey: key) as? [String] else {
             return defaultIDs
         }
-        let valid = Set(pool.map(\.id))
-        return arr.filter { valid.contains($0) }
+        return migrated(arr)
     }
 
     static func save(_ ids: [String]) {

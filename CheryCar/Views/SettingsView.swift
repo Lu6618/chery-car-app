@@ -58,6 +58,12 @@ struct SettingsView: View {
     @State private var poseDraftYaw = 0.0
     @State private var poseDraftPitch = 0.0
     @State private var poseDragStart: (yaw: Double, pitch: Double)?
+    /// v141 姿态成品图：松手直渲出的那张（与组件上同一张 PNG），
+    /// 非拖动期间卡内展示它而非实时预览——所见即所得；进卡时先读
+    /// App Group 里现成的 widget-car.png 顶上
+    @State private var poseProduct: UIImage?
+    /// v141：拖动中切回实时预览，松手直渲完成后切回成品图
+    @State private var poseDragging = false
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
 
     /// 结果通知开关的 App Group 落点（与扩展 ControlClient 同组同键）
@@ -480,28 +486,42 @@ struct SettingsView: View {
 
     // MARK: 车模姿态（v140：拖定组件车图的渲染角度）
 
-    /// 姿态预览（与组件车图同管线同机位公式，所见即所得）+ 拖动
-    /// 手势：横拖转方位（全周）、纵拖调俯仰（增量钳 −12…30）。拖动
-    /// 中只改草稿值驱动预览，松手才写 @AppStorage——CarShowcase
-    /// 经 SceneCarView 把角度透传给离屏渲染、去重后重渲一次组件
-    /// 车图并重载时间线，不逐帧重渲
+    /// 姿态预览（与组件车图共用 WidgetCarRender 管线，所见即所得）
+    /// + 拖动手势：横拖转方位（全周）、纵拖调俯仰（增量钳 −12…30）。
+    /// 拖动中只改草稿值驱动实时预览，松手写 @AppStorage 并立刻直渲
+    /// 一次组件车图（renderPoseProduct，不依赖首页更新周期），
+    /// 成品图回填卡内展示；首页 SceneCarView 的去重重渲链保留为兜底
     private var carPoseCard: some View {
         VStack(alignment: .leading, spacing: 12) {
             if let url = CarShowcase.modelURL {
-                WidgetCarPosePreview(
-                    modelURL: url,
-                    paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
-                    plate: posePlate,
-                    appearance: poseAppearance,
-                    lightCount: lightCount,
-                    yawDeg: poseDraftYaw,
-                    pitchDeg: poseDraftPitch)
-                    .frame(height: 190)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                        .strokeBorder(Color.hairline, lineWidth: 1))
-                    .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    .gesture(poseDragGesture)
+                // v141：显示框宽高比钉成渲染画布的 1.6（旧版固定高
+                // 190、整卡宽 ≈1.88，取景与成品图天然不一致）；非拖动
+                // 期间展示直渲成品图（与组件上同一张），拖动中切实时
+                // 预览——预览里是什么样，组件上就是什么样
+                ZStack {
+                    if let img = poseProduct, !poseDragging {
+                        Image(uiImage: img)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        WidgetCarPosePreview(
+                            modelURL: url,
+                            paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
+                            plate: posePlate,
+                            appearance: poseAppearance,
+                            lightCount: lightCount,
+                            yawDeg: poseDraftYaw,
+                            pitchDeg: poseDraftPitch)
+                    }
+                }
+                .aspectRatio(960.0 / 600.0, contentMode: .fit)
+                .frame(maxWidth: .infinity)
+                .background(Color.white)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
+                    .strokeBorder(Color.hairline, lineWidth: 1))
+                .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .gesture(poseDragGesture)
                 Text("拖动车模选角度：左右拖转一圈、上下拖调俯仰。松手即保存，桌面小组件上的车图随之换成这个姿态；首页车模不受影响。")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.dimText)
@@ -515,6 +535,7 @@ struct SettingsView: View {
                         poseDraftPitch = 0
                         poseYaw = 0
                         posePitch = 0
+                        renderPoseProduct(yaw: 0, pitch: 0)
                     }
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
@@ -532,6 +553,14 @@ struct SettingsView: View {
         .onAppear {
             poseDraftYaw = poseYaw
             poseDraftPitch = posePitch
+            // 进卡先把组件上现用的那张图顶进卡里（与当前已存姿态对应）
+            if poseProduct == nil,
+               let dir = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: WidgetBridge.groupID),
+               let img = UIImage(contentsOfFile: dir
+                .appendingPathComponent("widget-car.png").path) {
+                poseProduct = img
+            }
         }
     }
 
@@ -552,6 +581,7 @@ struct SettingsView: View {
     private var poseDragGesture: some Gesture {
         DragGesture(minimumDistance: 2)
             .onChanged { v in
+                poseDragging = true
                 if poseDragStart == nil {
                     poseDragStart = (yaw: poseDraftYaw, pitch: poseDraftPitch)
                 }
@@ -564,9 +594,35 @@ struct SettingsView: View {
             }
             .onEnded { _ in
                 poseDragStart = nil
+                poseDragging = false
                 poseYaw = poseDraftYaw
                 posePitch = poseDraftPitch
+                // v141：保存即直渲——不等首页 updateUIView 的更新周期，
+                // 退回桌面时组件图已是新姿态（旧链路只靠首页重渲，
+                // 设置 sheet 盖着首页时迟迟不触发，是「调了没换」的主因）
+                renderPoseProduct(yaw: poseDraftYaw, pitch: poseDraftPitch)
             }
+    }
+
+    /// v141：按给定姿态在后台直渲组件车图（写 App Group + 重载
+    /// 时间线在 WidgetCarRender.renderAndSave 内完成），完成后把
+    /// 成品图回填卡内展示。渲染是重活（载模 + 两帧离屏），放
+    /// 全局队列，不卡设置页的手势收尾
+    private func renderPoseProduct(yaw: Double, pitch: Double) {
+        guard let url = CarShowcase.modelURL else { return }
+        let paint = (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor
+        let plate = posePlate
+        let appearance = poseAppearance
+        let lights = lightCount
+        DispatchQueue.global(qos: .userInitiated).async {
+            let img = WidgetCarRender.renderAndSave(
+                modelURL: url, paint: paint, plate: plate,
+                appearance: appearance, lightCount: lights,
+                yawDeg: yaw, pitchDeg: pitch)
+            if let img {
+                DispatchQueue.main.async { poseProduct = img }
+            }
+        }
     }
 
     // MARK: 色圈（车漆与背景色共用）

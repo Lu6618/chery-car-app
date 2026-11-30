@@ -420,7 +420,7 @@ enum WidgetCarClient {
 
     /// v110 执行反馈：扩展内 Intent 没有任何系统提示面（Lu 实测点完毫无
     /// 反应）——成功 / 失败都发一条本地通知送达（App 已获通知授权为前提，
-    /// 未授权时系统静默丢弃、不报错）；同时刷新控制中心四个控件的开关态。
+    /// 未授权时系统静默丢弃、不报错）；同时刷新控制中心各控件的开关态。
     /// 失败仍旧原样抛错（控件失败态行为不变），通知只是补上「看得见」这层。
     /// optimistic = 本次动作在车况里的目标状态（字段 → 目标值）：动作已经
     /// remoteResult 确认执行，但车况回读（T-BOX 上报）滞后、常还带着动作前
@@ -490,23 +490,19 @@ enum WidgetCarClient {
 
     /// 控制中心控件刷新：开关态读快照，动作后逐 kind 通知系统重读
     /// （reloadAllTimelines 只管小组件时间线，控件要走这个专用口）；
-    /// v137 控件扩到 14 个，kind 列表同步补全（Button 控件无状态，
-    /// 重读一遍无副作用，与原 4 个同口径一并刷）
+    /// v141 控件随成对动作合并成开关收敛到 10 个，kind 列表同步
+    /// （Button 控件无状态，重读一遍无副作用，一并刷）
     private static func reloadControls() {
         for kind in ["com.lu6618.cherycar.controls.lock",
                      "com.lu6618.cherycar.controls.air",
-                     "com.lu6618.cherycar.controls.start",
+                     "com.lu6618.cherycar.controls.engine",
                      "com.lu6618.cherycar.controls.find",
-                     "com.lu6618.cherycar.controls.engineStop",
+                     "com.lu6618.cherycar.controls.windows",
                      "com.lu6618.cherycar.controls.windowVentilate",
-                     "com.lu6618.cherycar.controls.windowOpen",
-                     "com.lu6618.cherycar.controls.windowClose",
-                     "com.lu6618.cherycar.controls.sunroofOpen",
+                     "com.lu6618.cherycar.controls.sunroof",
                      "com.lu6618.cherycar.controls.sunroofTilt",
-                     "com.lu6618.cherycar.controls.sunroofClose",
                      "com.lu6618.cherycar.controls.trunk",
-                     "com.lu6618.cherycar.controls.seatHeatOn",
-                     "com.lu6618.cherycar.controls.seatHeatOff"] {
+                     "com.lu6618.cherycar.controls.seatHeat"] {
             ControlCenter.shared.reloadControls(ofKind: kind)
         }
     }
@@ -666,6 +662,91 @@ enum WidgetCarClient {
         try await performAir(on: !isOn)
     }
 
+    // MARK: - v141 开关合并（成对动作 → 一个开关，方向执行时现判）
+
+    /// 快照里的状态值（本地读 App Group 快照 JSON）：新鲜车况拉不到时
+    /// 退回它判开关方向；字段不存在（旧版快照）返回 ""
+    private static func snapshotField(_ key: String) -> String {
+        guard let defaults = UserDefaults(suiteName: groupID),
+              let data = defaults.data(forKey: snapshotKey),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return "" }
+        return stringify(obj[key])
+    }
+
+    /// 开关方向判定的前置读（与 performAirToggle 同构）：凭据缺失在这里
+    /// 补发通知后原样抛出；车况现拉优先、拉不到退快照，由各开关的
+    /// decide 闭包据 (新鲜车况?, 快照读值) 定方向——绝不拿可能过期的
+    /// 单一来源判反
+    private static func toggleDirection<T>(_ decide: ([String: Any]?, (String) -> String) -> T) async throws -> T {
+        do {
+            let creds = try requireCreds()
+            let fresh = try? await getCondition(creds)
+            return decide(fresh, { snapshotField($0) })
+        } catch let f as Failure {
+            notify(f.message)
+            reloadControls()
+            throw f
+        }
+    }
+
+    /// 发动机开关（合并远程启动 / 熄火）：运行中 → 熄火，否则启动。
+    /// 状态口径与首页大按钮一致：engineState 有值且非 "0" = 运行中，
+    /// "0" / 无数据 = 未启动
+    static func performEngineToggle() async throws {
+        let running: Bool = try await toggleDirection { fresh, snap in
+            let es = fresh != nil ? stringify(fresh?["engineState"]) : snap("engineState")
+            return !es.isEmpty && es != "0" && es != "-"
+        }
+        if running {
+            try await performEngineStop()
+        } else {
+            try await performEngineStart()
+        }
+    }
+
+    /// 车窗开关（合并打开 / 关闭车窗；通风不并入）：四窗全关 → 全开，
+    /// 任一未关 → 全关。新鲜车况看四窗状态，退快照看 windowsClosed
+    static func performWindowToggle() async throws {
+        let closed: Bool = try await toggleDirection { fresh, snap in
+            if let fresh {
+                let keys = ["frontLeftWindowState", "frontRightWindowState",
+                            "backLeftWindowState", "backRightWindowState"]
+                return keys.allSatisfy { stringify(fresh[$0]) == "2" }
+            }
+            return snap("windowsClosed") == "1"
+        }
+        if closed {
+            try await performWindowOpen()
+        } else {
+            try await performWindowClose()
+        }
+    }
+
+    /// 天窗开关（合并打开 / 关闭天窗；翘起不并入）：关着（状态 "2"）
+    /// → 开；开着（"7"）/ 翘起（"1"）/ 动作中 → 关。两边都读不到时
+    /// 走打开（performSunroofOpen 自带翘起本地拦截兜底）
+    static func performSunroofToggle() async throws {
+        let state: String = try await toggleDirection { fresh, snap in
+            fresh != nil ? stringify(fresh?["sunroofOperateState"]) : snap("sunroofOperateState")
+        }
+        if state == "2" || state.isEmpty || state == "-" {
+            try await performSunroofOpen()
+        } else {
+            try await performSunroofClose()
+        }
+    }
+
+    /// 主驾座椅加热开关（合并开 / 关）：状态 > 0 = 开着 → 关，
+    /// 否则开（与主 App driverSeatHeatingOn 同口径）
+    static func performSeatHeatToggle() async throws {
+        let on: Bool = try await toggleDirection { fresh, snap in
+            let raw = fresh != nil ? stringify(fresh?["dSeatHeatingState"]) : snap("dSeatHeatingState")
+            return (Int(raw) ?? 0) > 0
+        }
+        try await performDriverSeatHeat(on: !on)
+    }
+
     // MARK: - 快照回写（与主 App WidgetBridge.write 同字段同口径）
 
     /// 动作完成后回读车况并回写快照：控制中心开关与桌面小组件的
@@ -712,6 +793,10 @@ enum WidgetCarClient {
             "odometer": s("odometer"),
             "airState": s("airState"),
             "doorLock": s("doorLock"),
+            // v141：与主 App WidgetBridge.write 同字段集（开关面判定用）
+            "engineState": s("engineState"),
+            "sunroofOperateState": s("sunroofOperateState"),
+            "dSeatHeatingState": s("dSeatHeatingState"),
             "windowsClosed": windowsClosed,
             "online": s("online") == "1",
             "updatedAt": Date().timeIntervalSince1970,
@@ -784,16 +869,6 @@ struct UnlockCarWidgetIntent: LiveActivityIntent {
     }
 }
 
-struct StartEngineWidgetIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "远程启动"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        try await WidgetCarClient.performEngineStart()
-        return .result()
-    }
-}
-
 struct FindCarWidgetIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "寻车"
     static var openAppWhenRun = false
@@ -817,16 +892,131 @@ struct AirToggleWidgetIntent: LiveActivityIntent {
     }
 }
 
-/// 小组件专用启动 Intent（v111）：与控制中心共用的 StartEngineWidgetIntent
-/// 只差进门先写忙碌标记 + defer 清理；控制中心继续用原 Intent，不受影响。
-struct WidgetStartEngineIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "远程启动"
+/// 发动机开关的 SetValueIntent（v141，控制中心 Toggle 用）：
+/// value = 目标运行状态（true 启动 / false 熄火），与锁车/空调开关同构
+struct SetEngineStateIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "发动机开关"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+
+    @Parameter(title: "启动")
+    var value: Bool
+
+    func perform() async throws -> some IntentResult {
+        if value {
+            try await WidgetCarClient.performEngineStart()
+        } else {
+            try await WidgetCarClient.performEngineStop()
+        }
+        return .result()
+    }
+}
+
+/// 车窗开关的 SetValueIntent（v141，控制中心 Toggle 用）：
+/// value = 目标开启状态（true 全开 / false 关闭）
+struct SetWindowStateIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "车窗开关"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+
+    @Parameter(title: "打开")
+    var value: Bool
+
+    func perform() async throws -> some IntentResult {
+        if value {
+            try await WidgetCarClient.performWindowOpen()
+        } else {
+            try await WidgetCarClient.performWindowClose()
+        }
+        return .result()
+    }
+}
+
+/// 天窗开关的 SetValueIntent（v141，控制中心 Toggle 用）：
+/// value = 目标开启状态（true 打开——自带翘起拦截 / false 关闭）
+struct SetSunroofStateIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "天窗开关"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+
+    @Parameter(title: "打开")
+    var value: Bool
+
+    func perform() async throws -> some IntentResult {
+        if value {
+            try await WidgetCarClient.performSunroofOpen()
+        } else {
+            try await WidgetCarClient.performSunroofClose()
+        }
+        return .result()
+    }
+}
+
+/// 主驾座椅加热开关的 SetValueIntent（v141，控制中心 Toggle 用）：
+/// value = 目标开启状态
+struct SetSeatHeatStateIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "主驾座椅加热开关"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+
+    @Parameter(title: "开启")
+    var value: Bool
+
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performDriverSeatHeat(on: value)
+        return .result()
+    }
+}
+
+/// 小组件专用发动机开关 Intent（v141）：点按按最新状态翻转，
+/// 进门先写忙碌标记 + defer 清理（与 v111 起的小组件分工一致）
+struct WidgetEngineToggleIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "发动机开关"
     static var openAppWhenRun = false
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
-        WidgetCarClient.markBusy("start")
+        WidgetCarClient.markBusy("engine")
         defer { WidgetCarClient.clearBusy() }
-        try await WidgetCarClient.performEngineStart()
+        try await WidgetCarClient.performEngineToggle()
+        return .result()
+    }
+}
+
+/// 小组件专用车窗开关 Intent（v141）：点按按最新状态翻转
+struct WidgetWindowToggleIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "车窗开关"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("windows")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performWindowToggle()
+        return .result()
+    }
+}
+
+/// 小组件专用天窗开关 Intent（v141）：点按按最新状态翻转
+struct WidgetSunroofToggleIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "天窗开关"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("sunroof")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performSunroofToggle()
+        return .result()
+    }
+}
+
+/// 小组件专用主驾座椅加热开关 Intent（v141）：点按按最新状态翻转
+struct WidgetSeatHeatToggleIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "主驾座椅加热开关"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("seatHeat")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performSeatHeatToggle()
         return .result()
     }
 }
@@ -844,31 +1034,12 @@ struct WidgetFindCarIntent: LiveActivityIntent {
     }
 }
 
-// MARK: - v137 新增 10 个动作的 Intent（控制中心控件用无忙碌标记版 +
-// 小组件按钮用带忙碌标记版，成对出现，与启动/寻车的既有分工一致；
-// 全部 isDiscoverable = false，不进快捷指令目录——v136 规矩）
-
-struct EngineStopIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "熄火"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        try await WidgetCarClient.performEngineStop()
-        return .result()
-    }
-}
-
-struct WidgetEngineStopIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "熄火"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        WidgetCarClient.markBusy("stop")
-        defer { WidgetCarClient.clearBusy() }
-        try await WidgetCarClient.performEngineStop()
-        return .result()
-    }
-}
+// MARK: - v137 新增动作的 Intent（控制中心控件用无忙碌标记版 +
+// 小组件按钮用带忙碌标记版，成对出现，与寻车的既有分工一致；
+// 全部 isDiscoverable = false，不进快捷指令目录——v136 规矩。
+// v141：成对的开/关 Intent 已随开关合并删除（发动机/车窗/天窗/
+// 座椅加热走上方的 SetValueIntent + Widget*ToggleIntent），
+// 这里只剩无对偶的三个动作：车窗通风 / 天窗翘起 / 解锁后备箱）
 
 struct WindowVentilateIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "车窗通风"
@@ -892,71 +1063,11 @@ struct WidgetWindowVentilateIntent: LiveActivityIntent {
     }
 }
 
-struct WindowOpenIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "打开车窗"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        try await WidgetCarClient.performWindowOpen()
-        return .result()
-    }
-}
 
-struct WidgetWindowOpenIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "打开车窗"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        WidgetCarClient.markBusy("winOpen")
-        defer { WidgetCarClient.clearBusy() }
-        try await WidgetCarClient.performWindowOpen()
-        return .result()
-    }
-}
 
-struct WindowCloseIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "关闭车窗"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        try await WidgetCarClient.performWindowClose()
-        return .result()
-    }
-}
 
-struct WidgetWindowCloseIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "关闭车窗"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        WidgetCarClient.markBusy("winClose")
-        defer { WidgetCarClient.clearBusy() }
-        try await WidgetCarClient.performWindowClose()
-        return .result()
-    }
-}
 
-struct SunroofOpenIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "打开天窗"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        try await WidgetCarClient.performSunroofOpen()
-        return .result()
-    }
-}
 
-struct WidgetSunroofOpenIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "打开天窗"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        WidgetCarClient.markBusy("roofOpen")
-        defer { WidgetCarClient.clearBusy() }
-        try await WidgetCarClient.performSunroofOpen()
-        return .result()
-    }
-}
 
 struct SunroofTiltIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "天窗翘起"
@@ -980,27 +1091,7 @@ struct WidgetSunroofTiltIntent: LiveActivityIntent {
     }
 }
 
-struct SunroofCloseIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "关闭天窗"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        try await WidgetCarClient.performSunroofClose()
-        return .result()
-    }
-}
 
-struct WidgetSunroofCloseIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "关闭天窗"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        WidgetCarClient.markBusy("roofClose")
-        defer { WidgetCarClient.clearBusy() }
-        try await WidgetCarClient.performSunroofClose()
-        return .result()
-    }
-}
 
 struct TrunkUnlockIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "解锁后备箱"
@@ -1020,50 +1111,6 @@ struct WidgetTrunkUnlockIntent: LiveActivityIntent {
         WidgetCarClient.markBusy("trunk")
         defer { WidgetCarClient.clearBusy() }
         try await WidgetCarClient.performTrunkUnlock()
-        return .result()
-    }
-}
-
-struct SeatHeatOnIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "打开主驾座椅加热"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        try await WidgetCarClient.performDriverSeatHeat(on: true)
-        return .result()
-    }
-}
-
-struct WidgetSeatHeatOnIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "打开主驾座椅加热"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        WidgetCarClient.markBusy("seatOn")
-        defer { WidgetCarClient.clearBusy() }
-        try await WidgetCarClient.performDriverSeatHeat(on: true)
-        return .result()
-    }
-}
-
-struct SeatHeatOffIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "关闭主驾座椅加热"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        try await WidgetCarClient.performDriverSeatHeat(on: false)
-        return .result()
-    }
-}
-
-struct WidgetSeatHeatOffIntent: LiveActivityIntent {
-    static var title: LocalizedStringResource = "关闭主驾座椅加热"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-    func perform() async throws -> some IntentResult {
-        WidgetCarClient.markBusy("seatOff")
-        defer { WidgetCarClient.clearBusy() }
-        try await WidgetCarClient.performDriverSeatHeat(on: false)
         return .result()
     }
 }

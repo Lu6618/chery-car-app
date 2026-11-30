@@ -8,7 +8,9 @@ import SwiftUI
 /// 导航类按钮仍是 Link 深链接打开主 App：cherycar://unlock|lock|status|location|refresh。
 /// v97 起另有一排交互按钮（controlRow）：Button(intent:) 挂扩展内 Intent，
 /// 在扩展进程凭镜像凭据直接发车控命令、不打开 App（见 ControlClient.swift）；
-/// 同文件还注册了四个控制中心控件（锁车/启动/寻车/空调）。
+/// 同文件还注册控制中心控件（v141 收敛为 10 个：锁车/空调/发动机/车窗/
+/// 天窗/座椅加热 6 个开关 Toggle + 寻车/车窗通风/天窗翘起/解锁后备箱
+/// 4 个 Button）。
 
 // MARK: - 快照（与主 App WidgetBridge.write 的 JSON 字段一一对应）
 
@@ -22,6 +24,11 @@ struct Snapshot: Codable {
     /// 平均油耗（L/100km，真实字段 averageFuel）；可选是为兼容旧版 App 写的快照（无此键也能解码）
     var averageFuel: String?
     var doorLock: String
+    /// v141 开关面判定字段（发动机/天窗/主驾座椅加热的当前状态）；
+    /// 可选是为兼容旧版 App 写的快照（无此三键也能解码，缺失按未开处理）
+    var engineState: String?
+    var sunroofOperateState: String?
+    var dSeatHeatingState: String?
     var windowsClosed: Bool
     var online: Bool
     var updatedAt: Double
@@ -47,6 +54,17 @@ struct Snapshot: Codable {
         doorLock == "0" ? "已锁" : doorLock == "1" ? "未锁" : "—"
     }
     var windowText: String { windowsClosed ? "已关闭" : "未关闭" }
+    /// v141 开关面判定（与主 App 首页口径一致）：发动机有值且非 "0"
+    /// 且非 "-" = 运行中；天窗 "7" 已打开 / "1" 翘起都算开面；
+    /// 主驾座椅加热状态 > 0 = 开着。字段缺失（旧快照）一律按关面
+    var engineOn: Bool {
+        let v = engineState ?? ""
+        return !v.isEmpty && v != "0" && v != "-"
+    }
+    var sunroofOpenOrTilted: Bool {
+        sunroofOperateState == "7" || sunroofOperateState == "1"
+    }
+    var seatHeatOn: Bool { (Int(dSeatHeatingState ?? "") ?? 0) > 0 }
     var fuelRangeText: String { "油量 \(oilSurplus)% · 续航 \(mileageSurplus) km" }
 
     // MARK: v140 可配置数据网格（设置页「组件数据」选定项 → 网格格子；
@@ -92,8 +110,8 @@ struct Entry: TimelineEntry {
     let car: UIImage?
     /// v111 忙碌动作标识（扩展内 Intent 点下即写、Provider 读时校验
     /// 新鲜度）；非 nil 时对应格子渲染转圈执行中。标识与动作一一对应：
-    /// lock/start/find/air（v111 原四件）+ stop/winVent/winOpen/winClose/
-    /// roofOpen/roofTilt/roofClose/trunk/seatOn/seatOff（v137 新增）
+    /// lock/find/air/winVent/roofTilt/trunk（单向动作）+ engine/windows/
+    /// sunroof/seatHeat（v141 合并后的四个开关）
     let busy: String?
     /// v137 可配置按钮：设置页选定的动作 ID 序（App Group 读，缺省四件）
     let buttons: [String]
@@ -137,19 +155,35 @@ struct Provider: TimelineProvider {
 
     /// v137 可配置按钮（设置页「小组件按钮」写 App Group，主 App 侧
     /// WidgetButtonsConfig 与此处同键同缺省）：缺省 = 现状四件；
-    /// 键存在但为空数组 = 用户明确一个都不要，照空渲染不回退缺省
+    /// 键存在但为空数组 = 用户明确一个都不要，照空渲染不回退缺省。
+    /// v141：池子合并成 10 个开关/动作；已存的旧 ID 在此独立迁移
+    /// （映射 + 取首次位置 + 去重，与主 App 侧 migrated 同口径）——
+    /// 存储数组在主 App 下次保存前仍可能是旧 ID，组件侧不能只过滤
     static let buttonsKey = "widgetButtons.v1"
-    static let defaultButtons = ["lock", "start", "find", "air"]
-    static let knownButtons: Set<String> = ["lock", "air", "start", "engineStop", "find",
-                                            "windowVentilate", "windowOpen", "windowClose",
-                                            "sunroofOpen", "sunroofTilt", "sunroofClose",
-                                            "trunk", "seatHeatOn", "seatHeatOff"]
+    static let defaultButtons = ["lock", "engine", "find", "air"]
+    static let knownButtons: Set<String> = ["lock", "air", "engine", "find",
+                                            "windows", "windowVentilate",
+                                            "sunroof", "sunroofTilt",
+                                            "trunk", "seatHeat"]
+    static let legacyButtonMap: [String: String] = [
+        "start": "engine", "engineStop": "engine",
+        "windowOpen": "windows", "windowClose": "windows",
+        "sunroofOpen": "sunroof", "sunroofClose": "sunroof",
+        "seatHeatOn": "seatHeat", "seatHeatOff": "seatHeat",
+    ]
     static func loadButtons() -> [String] {
         guard let defaults = UserDefaults(suiteName: groupID),
               let arr = defaults.array(forKey: buttonsKey) as? [String] else {
             return defaultButtons
         }
-        return arr.filter { knownButtons.contains($0) }
+        var seen = Set<String>()
+        var out: [String] = []
+        for raw in arr {
+            let id = legacyButtonMap[raw] ?? raw
+            guard knownButtons.contains(id) else { continue }
+            if seen.insert(id).inserted { out.append(id) }
+        }
+        return out
     }
 
     /// v140 可配置数据（设置页「组件数据」写 App Group，主 App 侧
@@ -264,11 +298,14 @@ struct WidgetView: View {
         return "更新于 \(f.string(from: Date(timeIntervalSince1970: s.updatedAt)))"
     }
 
-    // MARK: v140 数据网格（Lu 定：规整等宽网格替掉主次悬殊的艺术排版；
-    // label 在上、值在下，等宽分栏对齐成线；油量格内带量条。
-    // 渲染集合 = 设置页「组件数据」选定序，各尺寸按格数截断：
-    // 小号 2 列 × 2 行 = 前 4 项 / 中号 2 列 × 3 行 = 前 6 项 /
-    // 大号 3 列 × 2 行 = 前 6 项）
+    // MARK: 数据网格（v140 定等宽网格：label 在上、值在下，等宽分栏
+    // 对齐成线，油量格内带量条；v141 改均衡排布——Lu 截图实证旧
+    // LazyVGrid 固定列数下 4 项排 3 列会出「第二行只剩 1 项、右边
+    // 2/3 整行空白」的孤行。现按项数均分行：4 项 2+2、5 项 3+2、
+    // 6 项 3+3，短行补透明占位保持列宽、格子等宽撑满整行。
+    // 渲染集合 = 设置页「组件数据」选定序，各尺寸截断：
+    // 小号前 4 项（每行至多 2）/ 中号前 6 项（每行至多 3）/
+    // 大号前 6 项（每行至多 3））
 
     /// 数据格：label（上）→ 值 + 单位（下）→ 油量格再挂一条量条
     private func dataCell(_ id: String, _ s: Snapshot, valueSize: CGFloat) -> some View {
@@ -300,13 +337,36 @@ struct WidgetView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// 等宽网格本体：列数与字号由各尺寸传入，行距统一
-    private func dataGrid(_ s: Snapshot, ids: [String], columns: Int,
+    /// 均衡网格本体：按项数把行数定为 ceil(项数 / 每行上限)，再把
+    /// 项数均分到各行（前若干行多一项），每行格子等宽撑满；短行
+    /// 末尾补透明占位格，列宽与满行一致、不留孤行空白
+    private func dataGrid(_ s: Snapshot, ids: [String], maxPerRow: Int,
                           valueSize: CGFloat) -> some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: columns),
-                  alignment: .leading, spacing: 7) {
-            ForEach(ids, id: \.self) { id in
-                dataCell(id, s, valueSize: valueSize)
+        let n = ids.count
+        let rows = max(1, (n + maxPerRow - 1) / maxPerRow)
+        let base = n / rows
+        let extra = n % rows
+        let rowCounts = (0..<rows).map { base + ($0 < extra ? 1 : 0) }
+        let widest = rowCounts.max() ?? 0
+        var chunks: [[String]] = []
+        var idx = 0
+        for c in rowCounts {
+            chunks.append(Array(ids[idx..<idx + c]))
+            idx += c
+        }
+        return VStack(spacing: 7) {
+            ForEach(Array(chunks.enumerated()), id: \.offset) { _, row in
+                HStack(alignment: .top, spacing: 10) {
+                    ForEach(row, id: \.self) { id in
+                        dataCell(id, s, valueSize: valueSize)
+                    }
+                    if row.count < widest {
+                        ForEach(0..<(widest - row.count), id: \.self) { _ in
+                            Color.clear
+                                .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
             }
         }
     }
@@ -328,10 +388,12 @@ struct WidgetView: View {
         .widgetURL(URL(string: "cherycar://status"))
     }
 
-    // 小号（v140）：车名（字号调小）+ 锁车徽章一行 / 车图放大独占
-    // 一行 / 数据网格（2 列 × 2 行 = 选定前 4 项，label 上值下；
-    // 车门状态选入网格时顶部锁车徽章让位、不重复显示）/ 图标行
-    // （可配置按钮）收底。v139 的油量纵排组并入统一网格
+    // 小号（v141 重排，Lu 截图定）：头部（车名小字 + 锁车徽章）→
+    // 车图整行居中放大 → 数据网格（均衡排布，选定前 4 项、每行
+    // 至多 2 项；车门状态选入网格时顶部锁车徽章让位）→ 图标行
+    // （可配置按钮）收底。v140 的车图固定高 40 且左对齐——压在
+    // 左边小小一辆、右边一大片死白；现整行居中，高度 40→48，
+    // 且渲染图已按姿态适配取景装满画布，车的有效显示宽度近翻倍
     private func smallView(_ s: Snapshot) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -345,10 +407,10 @@ struct WidgetView: View {
                 }
             }
             carPic
-                .frame(height: 40)
-                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(height: 48)
+                .frame(maxWidth: .infinity, alignment: .center)
             if !entry.dataIDs.isEmpty {
-                dataGrid(s, ids: Array(entry.dataIDs.prefix(4)), columns: 2, valueSize: 14.5)
+                dataGrid(s, ids: Array(entry.dataIDs.prefix(4)), maxPerRow: 2, valueSize: 14.5)
             }
             Divider().background(Color.black.opacity(0.06))
             iconRow(s)
@@ -404,30 +466,22 @@ struct WidgetView: View {
             return iconButton(icon: icon, busy: busy, intent: LockCarWidgetIntent())
         case "air":
             return iconButton(icon: icon, busy: busy, intent: AirToggleWidgetIntent())
-        case "start":
-            return iconButton(icon: icon, busy: busy, intent: WidgetStartEngineIntent())
-        case "engineStop":
-            return iconButton(icon: icon, busy: busy, intent: WidgetEngineStopIntent())
+        case "engine":
+            return iconButton(icon: icon, busy: busy, intent: WidgetEngineToggleIntent())
         case "find":
             return iconButton(icon: icon, busy: busy, intent: WidgetFindCarIntent())
+        case "windows":
+            return iconButton(icon: icon, busy: busy, intent: WidgetWindowToggleIntent())
         case "windowVentilate":
             return iconButton(icon: icon, busy: busy, intent: WidgetWindowVentilateIntent())
-        case "windowOpen":
-            return iconButton(icon: icon, busy: busy, intent: WidgetWindowOpenIntent())
-        case "windowClose":
-            return iconButton(icon: icon, busy: busy, intent: WidgetWindowCloseIntent())
-        case "sunroofOpen":
-            return iconButton(icon: icon, busy: busy, intent: WidgetSunroofOpenIntent())
+        case "sunroof":
+            return iconButton(icon: icon, busy: busy, intent: WidgetSunroofToggleIntent())
         case "sunroofTilt":
             return iconButton(icon: icon, busy: busy, intent: WidgetSunroofTiltIntent())
-        case "sunroofClose":
-            return iconButton(icon: icon, busy: busy, intent: WidgetSunroofCloseIntent())
         case "trunk":
             return iconButton(icon: icon, busy: busy, intent: WidgetTrunkUnlockIntent())
-        case "seatHeatOn":
-            return iconButton(icon: icon, busy: busy, intent: WidgetSeatHeatOnIntent())
-        case "seatHeatOff":
-            return iconButton(icon: icon, busy: busy, intent: WidgetSeatHeatOffIntent())
+        case "seatHeat":
+            return iconButton(icon: icon, busy: busy, intent: WidgetSeatHeatToggleIntent())
         default:
             return AnyView(EmptyView())
         }
@@ -441,142 +495,142 @@ struct WidgetView: View {
         switch id {
         case "lock": return "lock"
         case "air": return "air"
-        case "start": return "start"
-        case "engineStop": return "stop"
+        case "engine": return "engine"
         case "find": return "find"
+        case "windows": return "windows"
         case "windowVentilate": return "winVent"
-        case "windowOpen": return "winOpen"
-        case "windowClose": return "winClose"
-        case "sunroofOpen": return "roofOpen"
+        case "sunroof": return "sunroof"
         case "sunroofTilt": return "roofTilt"
-        case "sunroofClose": return "roofClose"
         case "trunk": return "trunk"
-        case "seatHeatOn": return "seatOn"
-        case "seatHeatOff": return "seatOff"
+        case "seatHeat": return "seatHeat"
         default: return id
         }
     }
 
-    /// 动作图标：锁格按快照翻转（已锁显示解锁图标、未锁显示上锁图标）
+    /// 动作图标：开关类按快照状态翻面（与锁格同一口径——显示点下去
+    /// 将执行的那个动作）：锁已锁→解锁图标；车窗全关→开窗图标；
+    /// 天窗开/翘→关图标；座椅加热开着→关面（空心火苗）
     private func actionIcon(_ id: String, _ s: Snapshot) -> String {
         switch id {
         case "lock": return s.doorLock == "0" ? "lock.open.fill" : "lock.fill"
         case "air": return "snowflake"
-        case "start": return "power"
-        case "engineStop": return "stop.circle"
+        case "engine": return "power"
         case "find": return "megaphone.fill"
+        case "windows": return s.windowsClosed ? "arrow.down.to.line" : "arrow.up.to.line"
         case "windowVentilate": return "wind"
-        case "windowOpen": return "arrow.down.to.line"
-        case "windowClose": return "arrow.up.to.line"
-        case "sunroofOpen": return "sun.max"
+        case "sunroof": return s.sunroofOpenOrTilted ? "sun.min" : "sun.max"
         case "sunroofTilt": return "sun.haze"
-        case "sunroofClose": return "sun.min"
         case "trunk": return "car.rear.fill"
-        case "seatHeatOn": return "flame.fill"
-        case "seatHeatOff": return "flame"
+        case "seatHeat": return s.seatHeatOn ? "flame" : "flame.fill"
         default: return "circle"
         }
     }
 
-    /// 动作格内短标签：锁/空调随状态翻转为目标动作，其余恒定
+    /// 动作格内短标签：开关类随状态翻转为目标动作（发动机运行中→
+    /// 「熄火」），单向动作恒定
     private func actionLabel(_ id: String, _ s: Snapshot) -> String {
         switch id {
         case "lock": return s.doorLock == "0" ? "解锁" : "上锁"
         case "air": return s.airState == "0" ? "关空调" : "开空调"
-        case "start": return "启动"
-        case "engineStop": return "熄火"
+        case "engine": return s.engineOn ? "熄火" : "启动"
         case "find": return "寻车"
+        case "windows": return s.windowsClosed ? "开窗" : "关窗"
         case "windowVentilate": return "通风"
-        case "windowOpen": return "开窗"
-        case "windowClose": return "关窗"
-        case "sunroofOpen": return "开天窗"
+        case "sunroof": return s.sunroofOpenOrTilted ? "关天窗" : "开天窗"
         case "sunroofTilt": return "翘起"
-        case "sunroofClose": return "关天窗"
         case "trunk": return "后备箱"
-        case "seatHeatOn": return "加热开"
-        case "seatHeatOff": return "加热关"
+        case "seatHeat": return s.seatHeatOn ? "加热关" : "加热开"
         default: return ""
         }
     }
 
-    // 中号（v140）：左列车图（放大）+ 车名（调小）；右 = 数据网格
-    // （2 列 × 3 行 = 选定前 6 项，与小/大号同一套网格语言）；
-    // 下排可配置按钮行。v137 的油量主角行 + 三项分栏并入统一网格
+    // 中号（v141 改与小/大号同语言，Lu 截图定）：顶部车名 + 锁车
+    // 徽章一行 → 车图整行居中放大（宽度驱动）→ 数据网格（均衡
+    // 排布，选定前 6 项、每行至多 3 项 = 3+3 两行）→ 按钮行收底。
+    // v140 的左列挤车（132 宽小列 + 车名压车下）+ 右侧 2 列网格
+    // 构图失衡，整版重排；纵向预算紧，按钮行走紧凑档、网格字号
+    // 略收，Spacer(minLength: 0) 有余量时把按钮行钉在底部
     private func mediumView(_ s: Snapshot) -> some View {
-        VStack(spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    carPic
-                        .frame(height: 64)
-                    Text(carName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(ink)
-                        .lineLimit(1)
-                }
-                .frame(width: 132, alignment: .leading)
-                if !entry.dataIDs.isEmpty {
-                    dataGrid(s, ids: Array(entry.dataIDs.prefix(6)), columns: 2, valueSize: 15)
-                }
+        VStack(spacing: 3) {
+            HStack(spacing: 6) {
+                Text(carName)
+                    .font(.system(size: 11.5, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
                 Spacer()
+                if !entry.dataIDs.prefix(6).contains("door") {
+                    lockPill(s)
+                }
             }
-            controlRow(s)
+            carPic
+                .frame(height: 38)
+                .frame(maxWidth: .infinity, alignment: .center)
+            if !entry.dataIDs.isEmpty {
+                dataGrid(s, ids: Array(entry.dataIDs.prefix(6)), maxPerRow: 3, valueSize: 13.5)
+            }
+            Spacer(minLength: 0)
+            controlRow(s, compact: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    // 大号（v140）：层级 = 头部（车图放大 + 车名调小/车牌/锁车徽章）
-    // → 数据网格（3 列 × 2 行 = 选定前 6 项，label 上值下；车门/
-    // 车窗选入网格后，头部锁车徽章与状态徽标行对应项自动让位、
-    // 不重复显示同一数据）→ 状态行（未入网格的车门/车窗徽标 +
-    // 更新时间弱化）→ 可配置按钮区收底（最多 3 排 × 4 = 12）。
-    // 区块间 Spacer(minLength:) 摊匀纵向留白（v139）；按钮 3 排
-    // （>8 个）时紧凑档：车图 92→72、Spacer 下限 10→8、按钮格
-    // 纵向内边距 8→6、排距 8→7，最坏构成总高仍入框不裁切
+    // 大号（v141）：层级 = 头部（车图 + 车名/车牌/锁车徽章）→ 数据
+    // 网格（均衡排布，选定前 6 项、每行至多 3 项；车门/车窗选入
+    // 网格后，头部锁车徽章与状态徽标行对应项自动让位）→ 状态行
+    // （未入网格的车门/车窗徽标 + 更新时间弱化）→ 可配置按钮区
+    // 收底（最多 3 排 × 4 = 12）。纵向填满画框：整版包进
+    // GeometryReader 钉满系统给的高度，区块间 Spacer 才能真正
+    // 摊匀（v140 没包时 Spacer 只取下限、余量全沉在按钮区下方
+    // 成一大块空白——Lu v141 截图实证）；8 个与 12 个按钮两种
+    // 构成同理。按钮 3 排（>8 个）时紧凑档：车图 92→72、Spacer
+    // 下限 10→8、按钮格纵向内边距 8→6、排距 8→7，保入框不裁切
     private func largeView(_ s: Snapshot) -> some View {
         let compact = entry.buttons.count > 8
         let gridIDs = Array(entry.dataIDs.prefix(6))
-        return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 14) {
-                carPic
-                    .frame(height: compact ? 72 : 92)
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(carName)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(ink)
-                        .lineLimit(1)
-                    Text(s.plate)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(sub)
-                        .lineLimit(1)
-                    if !gridIDs.contains("door") {
-                        lockPill(s)
+        return GeometryReader { _ in
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 14) {
+                    carPic
+                        .frame(height: compact ? 72 : 92)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(carName)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(ink)
+                            .lineLimit(1)
+                        Text(s.plate)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(sub)
+                            .lineLimit(1)
+                        if !gridIDs.contains("door") {
+                            lockPill(s)
+                        }
                     }
+                    Spacer()
                 }
-                Spacer()
-            }
-            Spacer(minLength: compact ? 8 : 10)
-            if !gridIDs.isEmpty {
-                dataGrid(s, ids: gridIDs, columns: 3, valueSize: 16.5)
-            }
-            Spacer(minLength: compact ? 8 : 10)
-            HStack(spacing: 8) {
-                if !gridIDs.contains("door") {
-                    statusBadge(text: "车门 \(s.doorText)",
-                                tint: s.doorLock == "0" ? mint : (s.doorLock == "1" ? amber : sub))
+                Spacer(minLength: compact ? 8 : 10)
+                if !gridIDs.isEmpty {
+                    dataGrid(s, ids: gridIDs, maxPerRow: 3, valueSize: 16.5)
                 }
-                if !gridIDs.contains("window") {
-                    statusBadge(text: "车窗 \(s.windowText)",
-                                tint: s.windowsClosed ? mint : amber)
+                Spacer(minLength: compact ? 8 : 10)
+                HStack(spacing: 8) {
+                    if !gridIDs.contains("door") {
+                        statusBadge(text: "车门 \(s.doorText)",
+                                    tint: s.doorLock == "0" ? mint : (s.doorLock == "1" ? amber : sub))
+                    }
+                    if !gridIDs.contains("window") {
+                        statusBadge(text: "车窗 \(s.windowText)",
+                                    tint: s.windowsClosed ? mint : amber)
+                    }
+                    Spacer()
+                    Text(updatedText(s))
+                        .font(.system(size: 10))
+                        .foregroundStyle(Color(white: 0.55))
                 }
-                Spacer()
-                Text(updatedText(s))
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color(white: 0.55))
+                Spacer(minLength: compact ? 8 : 10)
+                buttonGrid(s, compact: compact)
             }
-            Spacer(minLength: compact ? 8 : 10)
-            buttonGrid(s, compact: compact)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .widgetURL(URL(string: "cherycar://status"))
     }
 
@@ -599,14 +653,14 @@ struct WidgetView: View {
     /// 命令、不打开 App（Button(intent:) 挂 ControlClient.swift 里的
     /// 扩展内 Intent，走凭据镜像自走 ASD 链 + cloudrive 签名；动作后
     /// 回写快照刷新状态）。渲染集合与顺序 = 设置页「小组件按钮」的
-    /// 选定序（entry.buttons，缺省四件 lock/start/find/air）；中号
+    /// 选定序（entry.buttons，缺省四件 lock/engine/find/air）；中号
     /// 一排最多 4 格、大号最多 3 排 × 4 格（v139 由 8 升到 12）、
     /// 小号图标行最多 4 个，超出按序截断。锁车格按快照 doorLock 显示当前可执行动作
     /// （已锁→解锁、未锁→上锁），空调格按 airState 显示目标。
-    private func controlRow(_ s: Snapshot) -> some View {
+    private func controlRow(_ s: Snapshot, compact: Bool = false) -> some View {
         HStack(spacing: 8) {
             ForEach(Array(entry.buttons.prefix(4)), id: \.self) { id in
-                actionCell(id, s)
+                actionCell(id, s, compact: compact)
             }
         }
     }
@@ -643,30 +697,22 @@ struct WidgetView: View {
             return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: LockCarWidgetIntent()))
         case "air":
             return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: AirToggleWidgetIntent()))
-        case "start":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetStartEngineIntent()))
-        case "engineStop":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetEngineStopIntent()))
+        case "engine":
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetEngineToggleIntent()))
         case "find":
             return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetFindCarIntent()))
+        case "windows":
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetWindowToggleIntent()))
         case "windowVentilate":
             return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetWindowVentilateIntent()))
-        case "windowOpen":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetWindowOpenIntent()))
-        case "windowClose":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetWindowCloseIntent()))
-        case "sunroofOpen":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSunroofOpenIntent()))
+        case "sunroof":
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSunroofToggleIntent()))
         case "sunroofTilt":
             return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSunroofTiltIntent()))
-        case "sunroofClose":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSunroofCloseIntent()))
         case "trunk":
             return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetTrunkUnlockIntent()))
-        case "seatHeatOn":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSeatHeatOnIntent()))
-        case "seatHeatOff":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSeatHeatOffIntent()))
+        case "seatHeat":
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSeatHeatToggleIntent()))
         default:
             return AnyView(EmptyView())
         }
@@ -716,7 +762,8 @@ struct CarWidget: Widget {
     }
 }
 
-// MARK: - 控制中心控件（v97 建 4 个，v137 补到 14 个）
+// MARK: - 控制中心控件（v97 建 4 个，v137 补到 14 个，v141 随
+// 成对动作合并成开关收敛为 10 个：6 开关 Toggle + 4 单向 Button）
 //
 // 全部控件的动作都由 ControlClient.swift 的扩展内 Intent 在扩展进程
 // 后台执行（凭据镜像 + ASD 链 + cloudrive 签名），点完不打开 App；
@@ -765,15 +812,25 @@ struct AirControl: ControlWidget {
     }
 }
 
-struct StartEngineControl: ControlWidget {
+/// 发动机开关（v141 由「远程启动」Button 与「熄火」Button 合并）：
+/// 状态读快照 engineState（有值且非 "0" = 运行中，口径同首页）
+struct EngineValueProvider: ControlValueProvider {
+    var previewValue: Bool { false }
+    func currentValue() async throws -> Bool {
+        Provider.load()?.engineOn ?? false
+    }
+}
+
+struct EngineControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.start") {
-            ControlWidgetButton(action: StartEngineWidgetIntent()) {
-                Label("远程启动", systemImage: "power")
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.engine",
+                                   provider: EngineValueProvider()) { on in
+            ControlWidgetToggle(isOn: on, action: SetEngineStateIntent()) {
+                Label(on ? "发动机运行中" : "发动机已熄火", systemImage: "power")
             }
         }
-        .displayName("远程启动")
-        .description("远程启动车辆，不打开 App")
+        .displayName("发动机")
+        .description("远程启动 / 熄火，不打开 App")
     }
 }
 
@@ -789,21 +846,10 @@ struct FindCarControl: ControlWidget {
     }
 }
 
-// MARK: - v137 新增 10 个控制中心 Button 控件（有真命令的动作补齐；
-// Intent 全部在 ControlClient.swift、isDiscoverable = false 不进
-// 快捷指令目录；占位 6 个（尾门/方向盘加热/一键升温）不做控件）
-
-struct EngineStopControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.engineStop") {
-            ControlWidgetButton(action: EngineStopIntent()) {
-                Label("熄火", systemImage: "stop.circle")
-            }
-        }
-        .displayName("熄火")
-        .description("远程熄火，不打开 App")
-    }
-}
+// MARK: - 其余控制中心控件（v137 补齐真命令动作，v141 开关合并：
+// 车窗/天窗/座椅加热改 Toggle；车窗通风/天窗翘起/解锁后备箱保持
+// 单向 Button。Intent 全部在 ControlClient.swift、isDiscoverable
+// = false 不进快捷指令目录；占位 6 个不做控件）
 
 struct WindowVentilateControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
@@ -814,42 +860,6 @@ struct WindowVentilateControl: ControlWidget {
         }
         .displayName("车窗通风")
         .description("车窗通风，不打开 App")
-    }
-}
-
-struct WindowOpenControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.windowOpen") {
-            ControlWidgetButton(action: WindowOpenIntent()) {
-                Label("打开车窗", systemImage: "arrow.down.to.line")
-            }
-        }
-        .displayName("打开车窗")
-        .description("四窗全开，不打开 App")
-    }
-}
-
-struct WindowCloseControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.windowClose") {
-            ControlWidgetButton(action: WindowCloseIntent()) {
-                Label("关闭车窗", systemImage: "arrow.up.to.line")
-            }
-        }
-        .displayName("关闭车窗")
-        .description("关闭车窗，不打开 App")
-    }
-}
-
-struct SunroofOpenControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sunroofOpen") {
-            ControlWidgetButton(action: SunroofOpenIntent()) {
-                Label("打开天窗", systemImage: "sun.max")
-            }
-        }
-        .displayName("打开天窗")
-        .description("打开天窗，不打开 App")
     }
 }
 
@@ -865,18 +875,6 @@ struct SunroofTiltControl: ControlWidget {
     }
 }
 
-struct SunroofCloseControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sunroofClose") {
-            ControlWidgetButton(action: SunroofCloseIntent()) {
-                Label("关闭天窗", systemImage: "sun.min")
-            }
-        }
-        .displayName("关闭天窗")
-        .description("关闭天窗，不打开 App")
-    }
-}
-
 struct TrunkControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.trunk") {
@@ -889,27 +887,75 @@ struct TrunkControl: ControlWidget {
     }
 }
 
-struct SeatHeatOnControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.seatHeatOn") {
-            ControlWidgetButton(action: SeatHeatOnIntent()) {
-                Label("打开主驾座椅加热", systemImage: "flame.fill")
-            }
-        }
-        .displayName("打开主驾座椅加热")
-        .description("打开主驾座椅加热，不打开 App")
+/// 车窗开关（v141 由「打开车窗」/「关闭车窗」两 Button 合并）：
+/// 状态读快照 windowsClosed（全关 = 关面）；通风不并入、独立控件
+struct WindowsValueProvider: ControlValueProvider {
+    var previewValue: Bool { false }
+    func currentValue() async throws -> Bool {
+        guard let s = Provider.load() else { return false }
+        return !s.windowsClosed
     }
 }
 
-struct SeatHeatOffControl: ControlWidget {
+struct WindowsControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.seatHeatOff") {
-            ControlWidgetButton(action: SeatHeatOffIntent()) {
-                Label("关闭主驾座椅加热", systemImage: "flame")
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.windows",
+                                   provider: WindowsValueProvider()) { open in
+            ControlWidgetToggle(isOn: open, action: SetWindowStateIntent()) {
+                Label(open ? "车窗已打开" : "车窗已关闭",
+                      systemImage: open ? "arrow.down.to.line" : "arrow.up.to.line")
             }
         }
-        .displayName("关闭主驾座椅加热")
-        .description("关闭主驾座椅加热，不打开 App")
+        .displayName("车窗")
+        .description("四窗全开 / 关闭，不打开 App")
+    }
+}
+
+/// 天窗开关（v141 由「打开天窗」/「关闭天窗」两 Button 合并）：
+/// 状态只认全开（sunroofOperateState == "7"）为开面——翘起（"1"）
+/// 读作关面，此时拨开走打开路径、被扩展侧翘起拦截挡下并回
+/// 「请先关闭天窗」（与主 App 同口径）；翘起本身另有独立控件
+struct SunroofValueProvider: ControlValueProvider {
+    var previewValue: Bool { false }
+    func currentValue() async throws -> Bool {
+        Provider.load()?.sunroofOperateState == "7"
+    }
+}
+
+struct SunroofControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sunroof",
+                                   provider: SunroofValueProvider()) { open in
+            ControlWidgetToggle(isOn: open, action: SetSunroofStateIntent()) {
+                Label(open ? "天窗已打开" : "天窗已关闭",
+                      systemImage: open ? "sun.max.fill" : "sun.max")
+            }
+        }
+        .displayName("天窗")
+        .description("打开 / 关闭天窗，不打开 App")
+    }
+}
+
+/// 主驾座椅加热开关（v141 由开/关两 Button 合并）：状态读快照
+/// dSeatHeatingState（> 0 = 开着）
+struct SeatHeatValueProvider: ControlValueProvider {
+    var previewValue: Bool { false }
+    func currentValue() async throws -> Bool {
+        Provider.load()?.seatHeatOn ?? false
+    }
+}
+
+struct SeatHeatControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.seatHeat",
+                                   provider: SeatHeatValueProvider()) { on in
+            ControlWidgetToggle(isOn: on, action: SetSeatHeatStateIntent()) {
+                Label(on ? "座椅加热开" : "座椅加热关",
+                      systemImage: on ? "flame.fill" : "flame")
+            }
+        }
+        .displayName("主驾座椅加热")
+        .description("主驾座椅加热开 / 关，不打开 App")
     }
 }
 
@@ -918,18 +964,14 @@ struct CheryCarWidgets: WidgetBundle {
     var body: some Widget {
         CarWidget()
         LockControl()
-        StartEngineControl()
-        FindCarControl()
         AirControl()
-        EngineStopControl()
+        EngineControl()
+        FindCarControl()
+        WindowsControl()
         WindowVentilateControl()
-        WindowOpenControl()
-        WindowCloseControl()
-        SunroofOpenControl()
+        SunroofControl()
         SunroofTiltControl()
-        SunroofCloseControl()
         TrunkControl()
-        SeatHeatOnControl()
-        SeatHeatOffControl()
+        SeatHeatControl()
     }
 }
