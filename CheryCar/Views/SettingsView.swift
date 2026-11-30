@@ -359,7 +359,7 @@ struct SettingsView: View {
                         widgetButtonRow(item, selected: widgetButtonIDs.contains(item.id))
                     }
                 }
-                Text("中号组件显示前 4 个、大号前 12 个（每排 4 个、最多 3 排）、小号前 4 个图标，超出的按顺序截断。")
+                Text("中号组件显示前 4 个、大号前 12 个（每排 4 个、最多 3 排）、小号前 2 个（带文字按钮），超出的按顺序截断。")
                     .font(.system(size: 11.5))
                     .foregroundStyle(Color.dimText)
             }

@@ -253,6 +253,18 @@ struct WidgetView: View {
         return n.isEmpty ? "瑞云智行" : n
     }
 
+    /// 大号车名两行展示（v143，Lu 定）：不截断、不缩字——完整车型名
+    /// 在车型名与版本后缀之间断行（「艾瑞泽8」/「高能版2.0T」，
+    /// 断点 = 「高能版」起始处）；无该后缀或短名（自定义车名等）
+    /// 保持单行
+    private var carNameLines: [String] {
+        let n = carName
+        if let r = n.range(of: "高能版"), r.lowerBound != n.startIndex {
+            return [String(n[..<r.lowerBound]), String(n[r.lowerBound...])]
+        }
+        return [n]
+    }
+
     /// 车图：优先主 App 渲的本车模型图，回退包内占位图
     @ViewBuilder private var carPic: some View {
         if let ui = entry.car {
@@ -341,7 +353,7 @@ struct WidgetView: View {
     /// 项数均分到各行（前若干行多一项），每行格子等宽撑满；短行
     /// 末尾补透明占位格，列宽与满行一致、不留孤行空白
     private func dataGrid(_ s: Snapshot, ids: [String], maxPerRow: Int,
-                          valueSize: CGFloat) -> some View {
+                          valueSize: CGFloat, rowSpacing: CGFloat = 7) -> some View {
         let n = ids.count
         let rows = max(1, (n + maxPerRow - 1) / maxPerRow)
         let base = n / rows
@@ -354,7 +366,7 @@ struct WidgetView: View {
             chunks.append(Array(ids[idx..<idx + c]))
             idx += c
         }
-        return VStack(spacing: 7) {
+        return VStack(spacing: rowSpacing) {
             ForEach(Array(chunks.enumerated()), id: \.offset) { _, row in
                 HStack(alignment: .top, spacing: 10) {
                     ForEach(row, id: \.self) { id in
@@ -388,106 +400,45 @@ struct WidgetView: View {
         .widgetURL(URL(string: "cherycar://status"))
     }
 
-    // 小号（v141 重排，Lu 截图定）：头部（车名小字 + 锁车徽章）→
-    // 车图整行居中放大 → 数据网格（均衡排布，选定前 4 项、每行
-    // 至多 2 项；车门状态选入网格时顶部锁车徽章让位）→ 图标行
-    // （可配置按钮）收底。渲染图已按姿态适配取景装满画布，车的
-    // 有效显示宽度近翻倍。
-    // v142 按钮行上提（Lu 定：原来贴着组件下边缘、点按局促）：
-    // 整版底部加 8pt 内边距、图标格点按高 20→30；腾出的高度由
-    // 车图（48→40）与网格字号（14.5→14）、行距（4→3）让出
+    // 小号（v143 改版，Lu 10:55/10:56 定版式）：不再显示车模、不
+    // 显示车名——头部只留已锁车徽标（带顶部内边距、不贴顶）→
+    // 数据网格 2×2 撑满中部（选定前 4 项、每行至多 2 项、行距
+    // 拉开；车门状态选入网格时徽标照旧让位）→ 底部两个带文字
+    // 的宽格按钮（已选前 2 个，与中/大号同款灰底圆角格、横排
+    // 图标 + 文字、高 40、点按区给足）。纵向由两段 Spacer 把
+    // 余量摊给数据区与按钮区、整版填满。对齐口径（Lu 强迫症
+    // 标准）：三段同为整宽子视图，左缘共线（徽标左缘 = 网格
+    // 首列左缘 = 首个按钮左缘）、右缘共线、左右边距对称，
+    // 网格列等宽对齐成线、行距均匀
     private func smallView(_ s: Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 6) {
-                Text(carName)
-                    .font(.system(size: 12.5, weight: .semibold))
-                    .foregroundStyle(ink)
-                    .lineLimit(1)
-                Spacer()
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 0) {
                 if !entry.dataIDs.prefix(4).contains("door") {
                     lockPill(s)
                 }
+                Spacer()
             }
-            carPic
-                .frame(height: 40)
-                .frame(maxWidth: .infinity, alignment: .center)
+            .padding(.top, 5)
+            Spacer(minLength: 6)
             if !entry.dataIDs.isEmpty {
-                dataGrid(s, ids: Array(entry.dataIDs.prefix(4)), maxPerRow: 2, valueSize: 14)
+                dataGrid(s, ids: Array(entry.dataIDs.prefix(4)), maxPerRow: 2,
+                         valueSize: 15, rowSpacing: 11)
             }
-            Divider().background(Color.black.opacity(0.06))
-            iconRow(s)
+            Spacer(minLength: 6)
+            smallButtonRow(s)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(.bottom, 8)
         .widgetURL(URL(string: "cherycar://status"))
     }
 
-    /// 小号图标行（v137）：设置页选定的动作（最多 4 个）渲染成图标按钮，
-    /// 与中/大号同一套小组件 Intent（带忙碌标记）；忙碌时图标位换转圈
-    private func iconRow(_ s: Snapshot) -> some View {
-        HStack(spacing: 0) {
-            ForEach(Array(entry.buttons.prefix(4)), id: \.self) { id in
-                iconCell(id, s)
+    /// 小号按钮行（v143）：已选动作的前 2 个渲染成带文字的宽格
+    /// （走 actionCell 的 wide 分支，与中/大号文字格同一套 Intent
+    /// 分发与忙碌呈现，只是格形改横排、高 40）
+    private func smallButtonRow(_ s: Snapshot) -> some View {
+        HStack(spacing: 8) {
+            ForEach(Array(entry.buttons.prefix(2)), id: \.self) { id in
+                actionCell(id, s, wide: true)
             }
-        }
-    }
-
-    /// 图标格本体：忙碌时图标位换转圈，其余与常态同几何
-    private func iconButton<I: AppIntent>(icon: String, busy: Bool, intent: I) -> AnyView {
-        AnyView(
-            Button(intent: intent) {
-                Group {
-                    if busy {
-                        ProgressView()
-                            .controlSize(.small)
-                            .tint(ink)
-                    } else {
-                        Image(systemName: icon)
-                            .font(.system(size: 15, weight: .light))
-                    }
-                }
-                .foregroundStyle(ink)
-                .opacity(busy ? 0.65 : 1)
-                // v142：点按高 20→30，手指好落（小号按钮行上提的一半）
-                .frame(maxWidth: .infinity, minHeight: 30)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-        )
-    }
-
-    /// 小号图标格（按动作 ID 分发到对应的小组件 Intent）：锁/空调两格的
-    /// 图标与目标随快照状态翻转（已锁→解锁图标、空调开→关），与中/大号
-    /// 文字格同一口径（actionIcon / actionLabel 共用）
-    private func iconCell(_ id: String, _ s: Snapshot) -> AnyView {
-        let busy = entry.busy == busyID(id)
-        let icon = actionIcon(id, s)
-        switch id {
-        case "lock":
-            if s.doorLock == "0" {
-                return iconButton(icon: icon, busy: busy, intent: UnlockCarWidgetIntent())
-            }
-            return iconButton(icon: icon, busy: busy, intent: LockCarWidgetIntent())
-        case "air":
-            return iconButton(icon: icon, busy: busy, intent: AirToggleWidgetIntent())
-        case "engine":
-            return iconButton(icon: icon, busy: busy, intent: WidgetEngineToggleIntent())
-        case "find":
-            return iconButton(icon: icon, busy: busy, intent: WidgetFindCarIntent())
-        case "windows":
-            return iconButton(icon: icon, busy: busy, intent: WidgetWindowToggleIntent())
-        case "windowVentilate":
-            return iconButton(icon: icon, busy: busy, intent: WidgetWindowVentilateIntent())
-        case "sunroof":
-            return iconButton(icon: icon, busy: busy, intent: WidgetSunroofToggleIntent())
-        case "sunroofTilt":
-            return iconButton(icon: icon, busy: busy, intent: WidgetSunroofTiltIntent())
-        case "trunk":
-            return iconButton(icon: icon, busy: busy, intent: WidgetTrunkUnlockIntent())
-        case "seatHeat":
-            return iconButton(icon: icon, busy: busy, intent: WidgetSeatHeatToggleIntent())
-        default:
-            return AnyView(EmptyView())
         }
     }
 
@@ -587,7 +538,10 @@ struct WidgetView: View {
     // 按钮格纵向内边距 8→6、排距 8→7，保入框不裁切。
     // v142 头部宽度再分配（Lu 定）：不再车图与信息列五五分——
     // 车图占满左侧剩余宽度并放大（高 92→104、紧凑档 72→80），
-    // 车名/车牌/锁车徽标收成 100 宽窄列贴右侧竖排
+    // 车名/车牌/锁车徽标收成窄列贴右侧竖排。
+    // v143（Lu 定）：信息列 100→124 宽，车名改两行断行展示
+    // （车型名 / 版本后缀），三项在列高内等距均匀分布；
+    // 头部高度与车图大小维持 v142，不动数据与按钮区
     private func largeView(_ s: Snapshot) -> some View {
         let compact = entry.buttons.count > 8
         let gridIDs = Array(entry.dataIDs.prefix(6))
@@ -597,20 +551,32 @@ struct WidgetView: View {
                     carPic
                         .frame(height: compact ? 80 : 104)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(carName)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(ink)
-                            .lineLimit(1)
+                    // v143（Lu 定）：信息列加宽（100→124）容两行车名；
+                    // 车名（两行）/ 车牌 / 锁车徽标三项在列高（= 车图
+                    // 高）内用等距 Spacer 纵向均匀分布，不再挤在顶部
+                    // 一团；徽标让位时以同高透明占位保持分布不变
+                    VStack(alignment: .leading, spacing: 0) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            ForEach(carNameLines, id: \.self) { line in
+                                Text(line)
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundStyle(ink)
+                                    .lineLimit(1)
+                            }
+                        }
+                        Spacer(minLength: 4)
                         Text(s.plate)
                             .font(.system(size: 11.5))
                             .foregroundStyle(sub)
                             .lineLimit(1)
+                        Spacer(minLength: 4)
                         if !gridIDs.contains("door") {
                             lockPill(s)
+                        } else {
+                            Color.clear.frame(height: 20)
                         }
                     }
-                    .frame(width: 100, alignment: .leading)
+                    .frame(width: 124, height: compact ? 80 : 104, alignment: .leading)
                 }
                 Spacer(minLength: compact ? 8 : 10)
                 if !gridIDs.isEmpty {
@@ -660,7 +626,7 @@ struct WidgetView: View {
     /// 回写快照刷新状态）。渲染集合与顺序 = 设置页「小组件按钮」的
     /// 选定序（entry.buttons，缺省四件 lock/engine/find/air）；中号
     /// 一排最多 4 格、大号最多 3 排 × 4 格（v139 由 8 升到 12）、
-    /// 小号图标行最多 4 个，超出按序截断。锁车格按快照 doorLock 显示当前可执行动作
+    /// 小号宽格最多 2 个（v143），超出按序截断。锁车格按快照 doorLock 显示当前可执行动作
     /// （已锁→解锁、未锁→上锁），空调格按 airState 显示目标。
     private func controlRow(_ s: Snapshot, compact: Bool = false) -> some View {
         HStack(spacing: 8) {
@@ -689,38 +655,76 @@ struct WidgetView: View {
     }
 
     /// 文字格工厂（按动作 ID 分发到对应的小组件 Intent；图标/标签/
-    /// 忙碌标识走 actionIcon / actionLabel / busyID 三张共用表）
-    private func actionCell(_ id: String, _ s: Snapshot, compact: Bool = false) -> AnyView {
+    /// 忙碌标识走 actionIcon / actionLabel / busyID 三张共用表）。
+    /// wide = 小号 v143 的横排宽格（高 40），中/大号仍走竖排格
+    private func actionCell(_ id: String, _ s: Snapshot, compact: Bool = false,
+                            wide: Bool = false) -> AnyView {
         let busy = entry.busy == busyID(id)
         let icon = actionIcon(id, s)
         let label = actionLabel(id, s)
+        func cell<I: AppIntent>(_ intent: I) -> AnyView {
+            if wide {
+                return AnyView(wideCell(icon, label, busy: busy, intent: intent))
+            }
+            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: intent))
+        }
         switch id {
         case "lock":
             if s.doorLock == "0" {
-                return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: UnlockCarWidgetIntent()))
+                return cell(UnlockCarWidgetIntent())
             }
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: LockCarWidgetIntent()))
+            return cell(LockCarWidgetIntent())
         case "air":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: AirToggleWidgetIntent()))
+            return cell(AirToggleWidgetIntent())
         case "engine":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetEngineToggleIntent()))
+            return cell(WidgetEngineToggleIntent())
         case "find":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetFindCarIntent()))
+            return cell(WidgetFindCarIntent())
         case "windows":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetWindowToggleIntent()))
+            return cell(WidgetWindowToggleIntent())
         case "windowVentilate":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetWindowVentilateIntent()))
+            return cell(WidgetWindowVentilateIntent())
         case "sunroof":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSunroofToggleIntent()))
+            return cell(WidgetSunroofToggleIntent())
         case "sunroofTilt":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSunroofTiltIntent()))
+            return cell(WidgetSunroofTiltIntent())
         case "trunk":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetTrunkUnlockIntent()))
+            return cell(WidgetTrunkUnlockIntent())
         case "seatHeat":
-            return AnyView(controlCell(icon, label, busy: busy, compact: compact, intent: WidgetSeatHeatToggleIntent()))
+            return cell(WidgetSeatHeatToggleIntent())
         default:
             return AnyView(EmptyView())
         }
+    }
+
+    /// 小号宽格（v143）：与中/大号文字格同底同语言（灰底圆角 12），
+    /// 改横排图标 + 文字、高 40、整格可点；忙碌呈现与 controlCell
+    /// 同口径（转圈 + 「执行中」+ 降亮、几何不变）
+    private func wideCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, intent: I) -> some View {
+        Button(intent: intent) {
+            HStack(spacing: 6) {
+                if busy {
+                    ProgressView()
+                        .controlSize(.small)
+                        .tint(ink)
+                    Text("执行中")
+                        .font(.system(size: 12, weight: .medium))
+                } else {
+                    Image(systemName: icon)
+                        .font(.system(size: 15, weight: .light))
+                    Text(label)
+                        .font(.system(size: 12, weight: .medium))
+                        .lineLimit(1)
+                }
+            }
+            .foregroundStyle(ink)
+            .opacity(busy ? 0.65 : 1)
+            .frame(maxWidth: .infinity)
+            .frame(height: 40)
+            .background(Color.black.opacity(busy ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
     }
 
     /// 单格：busy 时图标位换不定式 ProgressView 转圈（小组件里能真正动起来

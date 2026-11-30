@@ -2391,17 +2391,63 @@ enum WidgetCarRender {
         return (scene, cam, worldBounds(of: pivot))
     }
 
-    /// 车身世界包围盒：normalize 把 scale 与居中 position 写在 pivot
-    /// 自身（无旋转），世界角点 = position + scale × 本地角点。
-    /// v142 起 scale 是 stance 非均匀值（Y×0.93 / Z×1.04），逐轴乘
+    /// 车身世界包围盒（取景适配的唯一输入）。v143 根因修复：此前直接
+    /// 读容器节点 pivot.boundingBox——该聚合盒在这套 USD 深层级 +
+    /// rig 重挂的节点树上实机返回的盒比车身大一圈且中心偏移，
+    /// fittedCamera 公式本身经 usd-core 实测包围盒代入验证无误，
+    /// 错的是这个输入：组件图里车只占一小块、还偏左上（Lu v142
+    /// 截图实证）。改与首页 rig 同款的逐几何求并集（unionBBox
+    /// 同方法、v75 起实机验证）：遍历 pivot 下全部几何节点，各自
+    /// boundingBox 的 8 个角点经 convertPosition 变换到场景空间
+    /// 求并集——叶子几何盒 + 变换链都是实机验证过的量，得出的
+    /// 才是车身真盒。另加病理护栏：任一轴总尺寸超过闭合车身
+    /// 实测尺寸（usd-core：归一化 + stance 后约 1.84 × 1.24 ×
+    /// 4.58）的 1.6 倍时，以并集盒中心为准钳到 1.6 倍——防个别
+    /// 游离节点再次把取景撑爆（开门/开盖的正常外摆在 1.6 倍内）
     static func worldBounds(of pivot: SCNNode) -> (min: SCNVector3, max: SCNVector3) {
-        let bb = pivot.boundingBox
-        let sc = pivot.scale
-        let p = pivot.position
-        func w(_ v: SCNVector3) -> SCNVector3 {
-            SCNVector3(p.x + v.x * sc.x, p.y + v.y * sc.y, p.z + v.z * sc.z)
+        var mn = SCNVector3(Float.greatestFiniteMagnitude,
+                            Float.greatestFiniteMagnitude,
+                            Float.greatestFiniteMagnitude)
+        var mx = SCNVector3(-Float.greatestFiniteMagnitude,
+                            -Float.greatestFiniteMagnitude,
+                            -Float.greatestFiniteMagnitude)
+        var stack: [SCNNode] = [pivot]
+        while let node = stack.popLast() {
+            if let geo = node.geometry {
+                let (bmn, bmx) = geo.boundingBox
+                for cx in [bmn.x, bmx.x] {
+                    for cy in [bmn.y, bmx.y] {
+                        for cz in [bmn.z, bmx.z] {
+                            let p = node.convertPosition(SCNVector3(cx, cy, cz), to: nil)
+                            mn = SCNVector3(min(mn.x, p.x), min(mn.y, p.y), min(mn.z, p.z))
+                            mx = SCNVector3(max(mx.x, p.x), max(mx.y, p.y), max(mx.z, p.z))
+                        }
+                    }
+                }
+            }
+            stack.append(contentsOf: node.childNodes)
         }
-        return (w(bb.min), w(bb.max))
+        guard mn.x <= mx.x else {
+            // 无几何兜底（不应发生）：退回旧聚合盒口径
+            let bb = pivot.boundingBox
+            let sc = pivot.scale
+            let p = pivot.position
+            func w(_ v: SCNVector3) -> SCNVector3 {
+                SCNVector3(p.x + v.x * sc.x, p.y + v.y * sc.y, p.z + v.z * sc.z)
+            }
+            return (w(bb.min), w(bb.max))
+        }
+        // 病理护栏：单轴总尺寸钳到闭合车身实测的 1.6 倍（盒中心不动）
+        let caps = SCNVector3(1.84 * 1.6, 1.24 * 1.6, 4.58 * 1.6)
+        func clampAxis(_ lo: Float, _ hi: Float, _ cap: Float) -> (Float, Float) {
+            guard hi - lo > cap else { return (lo, hi) }
+            let c = (lo + hi) / 2
+            return (c - cap / 2, c + cap / 2)
+        }
+        let (x0, x1) = clampAxis(mn.x, mx.x, caps.x)
+        let (y0, y1) = clampAxis(mn.y, mx.y, caps.y)
+        let (z0, z1) = clampAxis(mn.z, mx.z, caps.z)
+        return (SCNVector3(x0, y0, z0), SCNVector3(x1, y1, z1))
     }
 
     /// 适配取景（v141）：方位/俯仰与旧 widgetCamera 同口径，距离按
