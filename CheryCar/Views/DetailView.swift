@@ -15,6 +15,9 @@ import SwiftUI
 /// 默认江苏、选省持久化，拉不到用同省缓存并标日期。
 /// v91：九格压小（定高 112 → 84）——车门 / 车窗逐项副文案去掉，
 /// 内容统一为「标签 + 主值」两层（主值点名口径不变）。
+/// v151：主值口径改 Lu 点名式——开着的逐个点名「左前门开启」/
+/// 「左前窗通风」（取代 v90 的「未关闭」口径）；网格加状态签名
+/// .id 强制随状态重建（见 stateSignature 注）。
 /// 字段全部来自 A 线 getVehicleConditionData；缺失字段不展示（不虚构）。
 struct DetailView: View {
     @EnvironmentObject private var store: AppStore
@@ -235,25 +238,27 @@ struct DetailView: View {
     private func stateModules() -> [Module] {
         var out: [Module] = []
         let posNames = ["左前", "右前", "左后", "右后"]
-        // 车门：四门汇总（v90 主值口径：全关 =「全部关闭」；有没关的直接
-        // 点名「<方位>未关闭」，多个并列如「左前、右后未关闭」）
+        // 车门：四门汇总（v151 Lu 口径：全关 =「全部关闭」；开着的逐个
+        // 点名「<方位>门开启」，多个并列如「左前门开启、右后门开启」；
+        // 取代 v90 的「<方位>未关闭」口径）
         let doors = ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor"].map { store.condStr($0) }
         if doors.contains(where: { $0 != "-" }) {
             let openIdx = doors.indices.filter { doors[$0] == "1" }
-            // v91：逐项副文案去掉——主值已点名未关闭的门，副文案冗余
+            // v91：逐项副文案去掉——主值已点名开着的门，副文案冗余
             out.append(Module(id: "doors", label: "车门",
-                              value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] }.joined(separator: "、") + "未关闭",
+                              value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] + "门开启" }.joined(separator: "、"),
                               alert: !openIdx.isEmpty))
         }
-        // 车窗：四窗汇总（v90 主值口径同车门：非「关闭」态——打开 / 通风 /
-        // 动作中——都算没关好，点名「<方位>窗未关闭」；无数据的窗不点名）
+        // 车窗：四窗汇总（v151 同车门口径：非「关闭」态逐个点名
+        // 「<方位>窗<状态>」，状态词沿 windowStateText（通风 / 打开 /
+        // 打开中 / 关闭中）；无数据的窗不点名）
         let wins = ["frontLeftWindowState", "frontRightWindowState", "backLeftWindowState", "backRightWindowState"].map { store.condStr($0) }
         if wins.contains(where: { $0 != "-" }) {
             let texts = wins.map { windowStateText($0) }
             let openIdx = texts.indices.filter { texts[$0] != "关闭" && texts[$0] != "-" }
             // v91：逐项副文案去掉，同车门口径
             out.append(Module(id: "windows", label: "车窗",
-                              value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] }.joined(separator: "、") + "窗未关闭",
+                              value: openIdx.isEmpty ? "全部关闭" : openIdx.map { posNames[$0] + "窗" + texts[$0] }.joined(separator: "、"),
                               alert: !openIdx.isEmpty))
         }
         // 天窗
@@ -300,6 +305,23 @@ struct DetailView: View {
         return out
     }
 
+    /// v151：九格所依据的原始状态签名——逐门 / 逐窗 / 天窗 / 后备箱 /
+    /// 车锁 / 引擎盖 / 发动机 / 空调的 condStr 原值拼接。网格以它作
+    /// .id：任一字段变化，整格身份翻新、单元格按新值全量重建，不
+    /// 依赖 LazyVGrid 对稳定 id 单元格的内容 diff（Lu v151 报车门 /
+    /// 车窗模块在页面常驻时不随状态更新——数据链逐段实证无误：抓包
+    /// 里逐门字段独立于 doorLock 且值会变、解析全量透传、Store 为
+    /// @MainActor @Published 无条件赋值、推导与已验的模型跟随同源；
+    /// 残存嫌疑只剩常驻页懒网格的单元格复用，故以构造强制实时）。
+    private var stateSignature: String {
+        ["frontLeftDoor", "frontRightDoor", "backLeftDoor", "backRightDoor",
+         "frontLeftWindowState", "frontRightWindowState", "backLeftWindowState", "backRightWindowState",
+         "sunroofOperateState", "sunroofState", "trunkDoor", "doorLock",
+         "hood", "engineState", "airState"]
+            .map { store.condStr($0) }
+            .joined(separator: "|")
+    }
+
     @ViewBuilder
     private var stateCard: some View {
         // v90：六模块 + 第三行三格（引擎盖 / 发动机 / 空调）同一个网格，
@@ -328,6 +350,8 @@ struct DetailView: View {
                         .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
                     }
                 }
+                // v151：状态签名作网格身份——字段一变整格重建（见 stateSignature）
+                .id(stateSignature)
             }
             .padding(.bottom, 16)
         }
