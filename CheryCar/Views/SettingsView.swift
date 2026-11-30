@@ -721,7 +721,7 @@ struct SettingsView: View {
     /// 短语小字整行移除、每行改 3 个、模块相应变大。
     private var shortcutsCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("以下动作装好 App 即可直接对 Siri 说出短语使用，全程免跳转、后台执行；本页仅作一览。没有预置短语的动作可在快捷指令 App 中选用；标注「待开放」的动作参数待抓包，暂不可用。")
+            Text("在快捷指令中选择 → 瑞云智行 → 对应的快捷指令，直接对 Siri 说出短语即可。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
             ScrollView {
