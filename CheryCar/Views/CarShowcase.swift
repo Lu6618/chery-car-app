@@ -222,7 +222,10 @@ extension CarModelState {
     /// 真实车况 → 模型状态打包（v66 口径，v142 从 CarShowcase.modelState
     /// 抽出共用）：首页展示动画与组件车图渲染（WidgetCarRender）调同一份，
     /// 保证两处镜像的键与语义永远一致（与 DetailView/Theme 的 doorText /
-    /// windowStateText / sunroofText 同口径）
+    /// windowStateText / sunroofText 同口径）。@MainActor：AppStore
+    /// 是主 actor 隔离，condStr 只能在主 actor 上下文同步调
+    /// （三个调用方都是 View，天然满足）
+    @MainActor
     static func real(from store: AppStore) -> CarModelState {
         func door(_ k: String) -> Bool { store.condStr(k) == "1" }
         func win(_ k: String) -> Float {
