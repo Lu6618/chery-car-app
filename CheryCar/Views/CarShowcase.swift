@@ -1397,6 +1397,18 @@ private struct SceneCarView: UIViewRepresentable {
             if SplashState.done {
                 playIntro(pivot)
             } else {
+                // v145：内容层提前挂载在启动图下面渲染（RootView
+                // v145 时序），此刻起就把车钉在入场起点（屏幕右侧
+                // 外，与 playIntro 起点同值、先按最终公式申明
+                // scale）——交接淡出开始的那一帧起，车要么还在画
+                // 外起点、要么已在滑行途中，绝不先以落位姿态在画
+                // 面中部露脸再跳去起点（旧时序下淡出头一两帧车是
+                // 落位姿态，是 Lu 录屏里「中部先空/中途弹出」观感
+                // 的一半来源）。广播到达后 playIntro 照常起步，
+                // 起点同值、重复钉固无副作用
+                applyModelScale()
+                pivot.position = SCNVector3(5.3033, 0, -5.3033)
+                pivot.eulerAngles = SCNVector3(0, 0, 0)
                 introObserver = NotificationCenter.default.addObserver(
                     forName: .cherySplashDone, object: nil, queue: .main) { [weak self] _ in
                     self?.playIntro(pivot)

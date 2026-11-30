@@ -45,7 +45,12 @@ extension Notification.Name {
 
 struct RootView: View {
     @EnvironmentObject private var store: AppStore
-    @State private var splash = true
+    /// 内容层已挂载（v145）：启动图还盖着时就提前挂到它下面
+    @State private var contentReady = false
+    /// 启动图淡出中（v145）：opacity 1→0 单向淡出
+    @State private var splashFading = false
+    /// 启动图已卸下（v145）：淡出走完后从视图树移除
+    @State private var splashGone = false
 
     var body: some View {
         ZStack {
@@ -55,49 +60,63 @@ struct RootView: View {
             // 的深蓝灰而非纯黑、也不露色差边
             Color(hex: 0x292732)
                 .ignoresSafeArea()
-            // v114 首帧瘦身（Lu 22:01：别的 App 点开直接弹启动页、没有
-            // 黑）：改动前 MainShellView 从第一帧就挂在 ZStack 里，
-            // HomeView 的 SceneKit 场景同步加载 13MB USDZ，窗口首帧
-            // 被模型加载拖住——启动快照交棒给一个还没渲染好的黑
-            // 窗口。改为开场期间只渲染 SplashView（一张图 + 光带，
-            // 极轻）；splash 落下（1.4s 定时或点按跳过）才挂载内容
-            // 层，模型加载藏在 0.4s 淡出动画的掩护下完成，交接
-            // 无缝。开场驶入走 SplashState.done 查询 / 通知的晚创建
-            // 路径（Coordinator.armIntro），延迟挂载不受影响
-            if !splash {
+            // v145 交接时序（见 dismissSplash 头注）：内容层提前在
+            // 启动图下面以完全不透明挂载、自身不带任何过渡——挂载
+            // 时机由 onAppear 的 +0.05s 拍控制，窗口首帧仍只渲染
+            // SplashView（一张图 + 光带，极轻），v114 首帧防黑不变
+            if contentReady {
                 AppBackground()
                 if store.session == nil {
                     LoginView()
-                        .transition(.opacity)
                 } else {
                     MainShellView()
-                        .transition(.opacity)
                 }
             }
-            if splash {
+            if !splashGone {
                 SplashView()
-                    .transition(.opacity)
+                    .opacity(splashFading ? 0 : 1)
                     .zIndex(1)
-                    .onTapGesture {
-                        withAnimation(.easeInOut(duration: 0.35)) { splash = false }
-                    }
+                    .onTapGesture { dismissSplash() }
             }
         }
         .animation(.easeInOut(duration: 0.35), value: store.session == nil)
         .onAppear {
-            // v112：启动动画 = Lu 的壁纸图全屏 + 光带扫过标志带（总时长
-            // 1.8s）——扫过约 1.1s + 定格 0.3s，此处 1.4s 触发整页淡出、
-            // 淡出 0.4s 收尾
+            // 内容提前挂载（v145）：首帧先给启动图（v114），紧接着
+            // 一拍把内容挂到启动图下面——启动图全不透明盖着，内容
+            // 在下面从容完成 13MB USDZ 加载与首帧渲染（车在此期间
+            // 已被 armIntro 钉在入场起点），等 1.4s 淡出开始时，
+            // 下面已是完整实像的首页
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                contentReady = true
+            }
+            // 启动计时不变（v112 起 1.4s，扫光 1.3s 在此之前扫完）：
+            // 到点走 dismissSplash 的单向淡出交接
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
-                withAnimation(.easeInOut(duration: 0.4)) { splash = false }
+                dismissSplash()
             }
         }
-        .onChange(of: splash) { _, newValue in
-            if !newValue {
-                SplashState.done = true
-                NotificationCenter.default.post(name: .cherySplashDone, object: nil)
-            }
-        }
+    }
+
+    /// 启动 → 首页交接（v145 时序重排；Lu 11:22 录屏逐帧实证旧版
+    /// 两处病：① 交接是双向交叉淡化——splash=false 同一事务里内容
+    /// 层才挂载并自带 .opacity 淡入、启动图同时淡出，两层半透明
+    /// 叠加，R 标与「瑞云智行」字样成暗色鬼影压在首页中部约 0.3s；
+    /// ② 内容在淡出开始那刻才挂载，模型加载迟到，入场滑行第一帧
+    /// 没赶上，车在滑行中途才第一次出现、且首页中部先空着）。
+    /// 新时序：① 内容已提前在启动图下面完全不透明地渲染完首帧
+    /// （见 onAppear），自身零淡入；② 此处先置 done 并广播——首页
+    /// 车模早已钉在入场起点（armIntro），playIntro 的滑行与淡出
+    /// 在同一拍开始，车从右缘平滑滑入、不中途弹出；③ 只让启动图
+    /// 这一层单向淡出 0.3s（easeOut），淡完卸下。交接全程只有一
+    /// 层在变透明、下方恒为完整实像，逐帧无双重曝光。
+    /// 点按跳过同样走这里：内容未及提前挂载时先补挂载，时序一致。
+    private func dismissSplash() {
+        guard !splashFading else { return }
+        contentReady = true
+        SplashState.done = true
+        NotificationCenter.default.post(name: .cherySplashDone, object: nil)
+        withAnimation(.easeOut(duration: 0.3)) { splashFading = true }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { splashGone = true }
     }
 }
 
@@ -106,10 +125,11 @@ struct RootView: View {
 /// 金属字，SplashArt imageset）全屏铺底、第一帧即显；
 /// LaunchScreen.storyboard 同图同式（aspectFill 满屏），点开首帧
 /// 就是它，与本页无缝衔接、不先黑不先石墨。一道斜光从 R 标上
-/// 扫过（见下 v144 重做说明），RootView 在 1.4s 触发 0.4s 整页
-/// 淡出，总时长 1.8s。点按跳过保留（RootView 处理）；淡出后
-/// playIntro 驶入不变。首帧防黑 = RootView 延迟挂载 + 垫
-/// #292732（新图底边实测采样色）兜底间隙帧。
+/// 扫过（见下 v144 重做说明），RootView 在 1.4s 触发整页淡出
+/// （v145 起淡出压到 0.3s 单向、内容提前在下面挂载，交接时序
+/// 见 RootView.dismissSplash 头注）。点按跳过保留（RootView
+/// 处理）；淡出后 playIntro 驶入不变。首帧防黑 = RootView
+/// 延迟挂载 + 垫 #292732（新图底边实测采样色）兜底间隙帧。
 /// v129 新图 1290×2796、233KB（源图本身已紧凑，未再压缩）。
 ///
 /// v144 扫光重做（Lu 11:07 录屏实证旧版是粗白光柱溢出标身、
@@ -135,8 +155,8 @@ struct RootView: View {
 struct SplashView: View {
     @State private var start = Date()
 
-    /// 扫过时长（s）；总时长 1.8 = 扫过 1.3（在 1.4 淡出触发前
-    /// 完成）+ 淡出 0.4（RootView）
+    /// 扫过时长（s）；扫过 1.3 在 1.4 淡出触发前完成，淡出
+    /// v145 起 0.3（RootView 单向淡出）
     private static let sweepDuration: TimeInterval = 1.3
 
     var body: some View {
