@@ -87,34 +87,8 @@ struct CarShowcase: View {
     /// 车门/车窗/天窗/后备箱的开合与车灯亮灭都跟随车辆实际上报状态。
     /// v71 起另有首页演示模式（双指双击进入）：HomeView 把手动值打包成 demoState 下发，
     /// Coordinator 合并层里非 nil 即全量覆盖，nil 即回到这里的真实状态。
-    /// 键与语义与 DetailView/Theme 现行口径一致（doorText / windowStateText / sunroofText）。
-    private var modelState: CarModelState {
-        func door(_ k: String) -> Bool { store.condStr(k) == "1" }
-        func win(_ k: String) -> Float {
-            switch store.condStr(k) {
-            case "1": return 0.26   // 通风：下滑玻璃高 × 0.26
-            case "3": return 0.78   // 打开：下滑玻璃高 × 0.78
-            default: return 0       // "2" 关闭、"5"/"6" 运动中按关、缺失按关
-            }
-        }
-        let sr: Int
-        switch store.condStr("sunroofOperateState") {
-        case "1", "8": sr = 1       // 翘起
-        case "6": sr = 2            // 打开（后滑）
-        default: sr = 0             // "2" 关闭 / 缺失按关
-        }
-        return CarModelState(
-            doors: [door("frontLeftDoor"), door("frontRightDoor"),
-                    door("backLeftDoor"), door("backRightDoor")],
-            windows: [win("frontLeftWindowState"), win("frontRightWindowState"),
-                      win("backLeftWindowState"), win("backRightWindowState")],
-            sunroof: sr,
-            trunkOpen: store.condStr("trunkDoor") == "1",
-            hoodOpen: false,   // 引擎盖无状态上报（v80），真实快照恒关
-            lightsOn: store.condStr("doorLock") == "1",
-            // 后视镜「跟随车锁」：上锁（doorLock=0）折叠、解锁展开（真车锁车自动折叠）
-            mirrorsFolded: store.condStr("doorLock") == "0")
-    }
+    /// 打包逻辑 v142 抽到 CarModelState.real(from:)，与组件车图渲染共用同一份。
+    private var modelState: CarModelState { CarModelState.real(from: store) }
 
     var body: some View {
         ZStack {
@@ -242,6 +216,40 @@ struct CarModelState: Equatable {
     /// 非 nil 仅出现在演示手动快照里（true/false = 演示开关）。默认 nil，
     /// CarShowcase.modelState 不设它——氛围灯不是车辆状态，不进 applyEffectiveState
     var ambientOn: Bool? = nil
+}
+
+extension CarModelState {
+    /// 真实车况 → 模型状态打包（v66 口径，v142 从 CarShowcase.modelState
+    /// 抽出共用）：首页展示动画与组件车图渲染（WidgetCarRender）调同一份，
+    /// 保证两处镜像的键与语义永远一致（与 DetailView/Theme 的 doorText /
+    /// windowStateText / sunroofText 同口径）
+    static func real(from store: AppStore) -> CarModelState {
+        func door(_ k: String) -> Bool { store.condStr(k) == "1" }
+        func win(_ k: String) -> Float {
+            switch store.condStr(k) {
+            case "1": return 0.26   // 通风：下滑玻璃高 × 0.26
+            case "3": return 0.78   // 打开：下滑玻璃高 × 0.78
+            default: return 0       // "2" 关闭、"5"/"6" 运动中按关、缺失按关
+            }
+        }
+        let sr: Int
+        switch store.condStr("sunroofOperateState") {
+        case "1", "8": sr = 1       // 翘起
+        case "6": sr = 2            // 打开（后滑）
+        default: sr = 0             // "2" 关闭 / 缺失按关
+        }
+        return CarModelState(
+            doors: [door("frontLeftDoor"), door("frontRightDoor"),
+                    door("backLeftDoor"), door("backRightDoor")],
+            windows: [win("frontLeftWindowState"), win("frontRightWindowState"),
+                      win("backLeftWindowState"), win("backRightWindowState")],
+            sunroof: sr,
+            trunkOpen: store.condStr("trunkDoor") == "1",
+            hoodOpen: false,   // 引擎盖无状态上报（v80），真实快照恒关
+            lightsOn: store.condStr("doorLock") == "1",
+            // 后视镜「跟随车锁」：上锁（doorLock=0）折叠、解锁展开（真车锁车自动折叠）
+            mirrorsFolded: store.condStr("doorLock") == "0")
+    }
 }
 
 /// 车模外观参数组（v70 车模设置页）：内饰染色 / 氛围灯 / 轮毂 / 卡钳
@@ -473,12 +481,13 @@ private struct SceneCarView: UIViewRepresentable {
         //（Coordinator 内部按值去重，变了才调 setLights；放在 applyModelState
         // 之后，让同一次更新里直连通道拥有最终话语权）
         context.coordinator.applyDemoLights(demoLights)
-        // 小组件用的本车模型渲染图：车漆/车牌/灯数量/姿态角度变了才
-        // 重渲（Coordinator 内部去重，角度没变不反复渲）
+        // 小组件用的本车模型渲染图：车漆/车牌/灯数量/姿态角度/真实
+        // 状态变了才重渲（Coordinator 内部去重，没变不反复渲）
         context.coordinator.renderWidgetCarIfNeeded(
             modelURL: modelURL, paint: paint, plate: plate, appearance: appearance,
             lightCount: lightCount,
-            yawDeg: widgetPoseYaw, pitchDeg: widgetPosePitch)
+            yawDeg: widgetPoseYaw, pitchDeg: widgetPosePitch,
+            state: modelState)
     }
 
     /// 深色背景下提一点环境光强，保证银车在黑底上不发暗
@@ -907,6 +916,9 @@ private struct SceneCarView: UIViewRepresentable {
         /// 组件车图姿态去重（v140）：上次重渲用的方位 / 俯仰增量
         private var lastRenderYaw: Double?
         private var lastRenderPitch: Double?
+        /// 组件车图状态去重（v142）：上次重渲用的真实状态快照——状态
+        /// 本身就是签名，车况有新数据且状态变了才重渲（Equatable 全等比对）
+        private var lastRenderState: CarModelState?
 
         /// 手动设定相机位置与朝向：由 position/target/up 唯一确定旋转矩阵。
         /// 不用 look(at:)——它对相机节点的 localFront 约定在 v9 把相机转得背对场景（看不到车），
@@ -1187,6 +1199,33 @@ private struct SceneCarView: UIViewRepresentable {
             return pivot
         }
 
+        /// 组件车图专用 pivot（v142）：与 prepareInteriorPivot 同一条外观
+        /// 管线（normalize → capturePristine → rebuildAppearance → 氛围灯
+        /// 光带），再补首页同款 rig 建置（setupModelState：车灯自建材质 +
+        /// 门/镜/轮/天窗/后备箱/引擎盖 pivot + 发动机舱盖板）并按传入的
+        /// 真实状态首次无动画落位（applyModelState 首次应用事务时长为 0）。
+        /// 组件图自此恢复低趴（建场后由 WidgetCarRender 叠 stance）+ 实时
+        /// 状态，不再是 v141 的静态标准车；姿态预览共用同一条建场，统一不破
+        static func prepareWidgetPivot(from carScene: SCNScene, paint: UIColor,
+                                       appearance: ModelAppearance,
+                                       state: CarModelState) -> SCNNode {
+            let pivot = SCNNode()
+            for child in carScene.rootNode.childNodes {
+                child.removeFromParentNode()
+                pivot.addChildNode(child)
+            }
+            SceneCarView.normalize(pivot)
+            let c = Coordinator()
+            c.capturePristine(pivot)
+            c.appliedAppearance = appearance
+            c.rebuildAppearance(pivot, paint: paint, appearance: appearance)
+            c.setupAmbientStrips(pivot)
+            c.updateAmbientStrips()
+            c.setupModelState(pivot)
+            c.applyModelState(state)
+            return pivot
+        }
+
         /// 灯材质安装（v78）：setupModelState 开头调一次（capturePristine 之后）。
         /// 为每个灯几何（token 沿用现表；含 v78 新拆的 trunk_weideng_* 中间段，
         /// 名字带 weideng token 天然命中）新建一个代码 SCNMaterial——与氛围灯
@@ -1450,37 +1489,43 @@ private struct SceneCarView: UIViewRepresentable {
             }
         }
 
-        /// 小组件车图去重：车漆、车牌、灯数量或姿态角度变了才重渲
-        /// （updateUIView 高频调用，靠这里挡住；角度没变绝不反复渲）
+        /// 小组件车图去重：车漆、车牌、灯数量、姿态角度或真实状态变了
+        /// 才重渲（updateUIView 高频调用，靠这里挡住；都没变绝不反复渲）。
+        /// v142 起状态纳入去重键：车况 3 秒轮询有新数据且状态变化时
+        /// 跟着重渲，组件上的车与数字快照同新鲜度地反映开合/灯光
         func renderWidgetCarIfNeeded(modelURL: URL, paint: UIColor, plate: String,
                                      appearance: ModelAppearance, lightCount: Int,
-                                     yawDeg: Double, pitchDeg: Double) {
+                                     yawDeg: Double, pitchDeg: Double,
+                                     state: CarModelState) {
             if let p = lastRenderPaint, p.isEqual(paint), lastRenderPlate == plate,
                lastRenderLightCount == lightCount,
-               lastRenderYaw == yawDeg, lastRenderPitch == pitchDeg { return }
+               lastRenderYaw == yawDeg, lastRenderPitch == pitchDeg,
+               lastRenderState == state { return }
             lastRenderPaint = paint
             lastRenderPlate = plate
             lastRenderLightCount = lightCount
             lastRenderYaw = yawDeg
             lastRenderPitch = pitchDeg
+            lastRenderState = state
             renderWidgetCar(modelURL: modelURL, paint: paint, plate: plate,
                             appearance: appearance, lightCount: lightCount,
-                            yawDeg: yawDeg, pitchDeg: pitchDeg)
+                            yawDeg: yawDeg, pitchDeg: pitchDeg, state: state)
         }
 
         /// 小组件车图渲染（v141 起委托 WidgetCarRender 共用渲染器）：
-        /// 与设置页姿态预览同一条建场/取景/出图管线——此前这里克隆
-        /// 首页活模型（带着 stance 非均匀缩放与 userScale、实时骨架
-        /// 状态），预览那边却是 prepareInteriorPivot 的静态标准车，
-        /// 两边大小/形状天然对不上（Lu 实测「调好后与组件不统一」）。
-        /// 统一后：首页重渲、设置保存直渲、预览展示的都是同一张图。
+        /// 与设置页姿态预览同一条建场/取景/出图管线。v141 曾为统一口径
+        /// 把组件图改成静态标准车，v142 按 Lu 要求恢复低趴 + 实时状态：
+        /// 建场走 prepareWidgetPivot（首页同款 rig + 真实状态落位）并叠
+        /// stance 缩放，预览同管线——统一与状态两者都保住。
         func renderWidgetCar(modelURL: URL, paint: UIColor, plate: String,
                              appearance: ModelAppearance, lightCount: Int,
-                             yawDeg: Double, pitchDeg: Double) {
+                             yawDeg: Double, pitchDeg: Double,
+                             state: CarModelState) {
             WidgetCarRender.renderAndSave(modelURL: modelURL, paint: paint,
                                           plate: plate, appearance: appearance,
                                           lightCount: lightCount,
-                                          yawDeg: yawDeg, pitchDeg: pitchDeg)
+                                          yawDeg: yawDeg, pitchDeg: pitchDeg,
+                                          state: state)
         }
 
         /// 拖动旋转：横向转 yaw（车身自转轴）；纵向调相机俯仰角，但只允许从初始角度向上抬
@@ -2264,19 +2309,26 @@ private struct SceneCarView: UIViewRepresentable {
 
 /// 小组件车图的唯一渲染管线：首页 Coordinator.renderWidgetCar、
 /// 设置页姿态保存的直渲、姿态预览的实时画面，三处共用同一套
-/// 建场（白底 / 环境 0.7 / 同款灯组 / 柔影 / prepareInteriorPivot
-/// 静态外观管线 + 牌照图集）、同一套适配取景（fittedCamera）、
+/// 建场（白底 / 环境 0.7 / 同款灯组 / 柔影 / prepareWidgetPivot
+/// 外观管线 + rig + 牌照图集）、同一套适配取景（fittedCamera）、
 /// 同一画布（960×600）——预览里是什么样，组件上就是什么样。
 /// v141 前的病根：首页渲染克隆活模型（带 stance 缩放/userScale/
 /// 实时骨架），预览是静态标准车，大小形状对不上；且取景距离写死，
 /// 正面姿态下车只占画布中间窄一条，两侧全是空白。
+/// v142：Lu 不接受 v141「为统一改静态标准车」的取舍——建场换
+/// prepareWidgetPivot（首页同款 rig 按最新车况落位）并叠与首页
+/// 相同的 stance 非均匀缩放，低趴 + 实时状态恢复；首页的
+/// userScale / lift / 入场动画不进组件渲染，取景仍走 fittedCamera。
 enum WidgetCarRender {
     /// 画布（宽高比 1.6；姿态预览的显示框按同一宽高比取，所见即所得）
     static let canvasSize = CGSize(width: 960, height: 600)
 
-    /// 建场：返回场景、相机节点与车身世界包围盒（取景适配用）
+    /// 建场：返回场景、相机节点与车身世界包围盒（取景适配用）。
+    /// state = 最新一份真实车况打包（CarModelState.real），建场时
+    /// 已按它落好门/窗/天窗/后备箱/后视镜/车灯的骨架状态
     static func buildScene(modelURL: URL, paint: UIColor, plate: String,
-                           appearance: ModelAppearance, lightCount: Int)
+                           appearance: ModelAppearance, lightCount: Int,
+                           state: CarModelState)
         -> (scene: SCNScene, cam: SCNNode, bounds: (min: SCNVector3, max: SCNVector3))? {
         guard let carScene = try? SCNScene(url: modelURL, options: nil) else { return nil }
         let scene = SCNScene()
@@ -2319,8 +2371,13 @@ enum WidgetCarRender {
         shadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
         shadow.position = SCNVector3(0, 0.01, 0)
         scene.rootNode.addChildNode(shadow)
-        let pivot = SceneCarView.Coordinator.prepareInteriorPivot(
-            from: carScene, paint: paint, appearance: appearance)
+        let pivot = SceneCarView.Coordinator.prepareWidgetPivot(
+            from: carScene, paint: paint, appearance: appearance, state: state)
+        // v142 低趴：与首页 applyModelScale 同口径的 stance 非均匀缩放
+        // （在 normalize 均匀系数之上叠 Y×0.93 / Z×1.04、X 不动）；
+        // userScale 与 lift 是首页专属，不进组件渲染——v 取均匀系数本身
+        let base = pivot.scale.x
+        pivot.scale = SCNVector3(base, base * 0.93, base * 1.04)
         _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
         scene.rootNode.addChildNode(pivot)
         let cam = SCNNode()
@@ -2331,14 +2388,15 @@ enum WidgetCarRender {
         return (scene, cam, worldBounds(of: pivot))
     }
 
-    /// 车身世界包围盒：normalize 把均匀 scale 与居中 position 写在
-    /// pivot 自身（无旋转），世界角点 = position + scale × 本地角点
+    /// 车身世界包围盒：normalize 把 scale 与居中 position 写在 pivot
+    /// 自身（无旋转），世界角点 = position + scale × 本地角点。
+    /// v142 起 scale 是 stance 非均匀值（Y×0.93 / Z×1.04），逐轴乘
     static func worldBounds(of pivot: SCNNode) -> (min: SCNVector3, max: SCNVector3) {
         let bb = pivot.boundingBox
-        let s = pivot.scale.x
+        let sc = pivot.scale
         let p = pivot.position
         func w(_ v: SCNVector3) -> SCNVector3 {
-            SCNVector3(p.x + v.x * s, p.y + v.y * s, p.z + v.z * s)
+            SCNVector3(p.x + v.x * sc.x, p.y + v.y * sc.y, p.z + v.z * sc.z)
         }
         return (w(bb.min), w(bb.max))
     }
@@ -2393,10 +2451,12 @@ enum WidgetCarRender {
     /// 正式截，v138 稳态口径：冷截首帧环境/纹理未就绪会更暗）
     static func renderImage(modelURL: URL, paint: UIColor, plate: String,
                             appearance: ModelAppearance, lightCount: Int,
-                            yawDeg: Double, pitchDeg: Double) -> UIImage? {
+                            yawDeg: Double, pitchDeg: Double,
+                            state: CarModelState) -> UIImage? {
         guard let built = buildScene(modelURL: modelURL, paint: paint,
                                      plate: plate, appearance: appearance,
-                                     lightCount: lightCount) else { return nil }
+                                     lightCount: lightCount,
+                                     state: state) else { return nil }
         let wc = fittedCamera(yawDeg: yawDeg, pitchDeg: pitchDeg, bounds: built.bounds)
         SceneCarView.Coordinator.setCamera(built.cam, position: wc.pos,
                                            target: wc.target, up: SCNVector3(0, 1, 0))
@@ -2414,11 +2474,13 @@ enum WidgetCarRender {
     @discardableResult
     static func renderAndSave(modelURL: URL, paint: UIColor, plate: String,
                               appearance: ModelAppearance, lightCount: Int,
-                              yawDeg: Double, pitchDeg: Double) -> UIImage? {
+                              yawDeg: Double, pitchDeg: Double,
+                              state: CarModelState) -> UIImage? {
         guard let img = renderImage(modelURL: modelURL, paint: paint,
                                     plate: plate, appearance: appearance,
                                     lightCount: lightCount,
-                                    yawDeg: yawDeg, pitchDeg: pitchDeg),
+                                    yawDeg: yawDeg, pitchDeg: pitchDeg,
+                                    state: state),
               let data = img.pngData(),
               let dir = FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: WidgetBridge.groupID)
@@ -2445,6 +2507,9 @@ struct WidgetCarPosePreview: UIViewRepresentable {
     let plate: String
     let appearance: ModelAppearance
     let lightCount: Int
+    /// 最新真实状态（v142）：与组件车图同一份状态落位进预览场景，
+    /// 低趴 + 开合/灯光在预览里就是组件上的样子
+    let state: CarModelState
     var yawDeg: Double
     var pitchDeg: Double
 
@@ -2465,7 +2530,7 @@ struct WidgetCarPosePreview: UIViewRepresentable {
         view.autoenablesDefaultLighting = false
         if let built = WidgetCarRender.buildScene(
             modelURL: modelURL, paint: paint, plate: plate,
-            appearance: appearance, lightCount: lightCount) {
+            appearance: appearance, lightCount: lightCount, state: state) {
             view.scene = built.scene
             context.coordinator.camNode = built.cam
             context.coordinator.bounds = built.bounds

@@ -510,6 +510,7 @@ struct SettingsView: View {
                             plate: posePlate,
                             appearance: poseAppearance,
                             lightCount: lightCount,
+                            state: CarModelState.real(from: store),
                             yawDeg: poseDraftYaw,
                             pitchDeg: poseDraftPitch)
                     }
@@ -614,11 +615,13 @@ struct SettingsView: View {
         let plate = posePlate
         let appearance = poseAppearance
         let lights = lightCount
+        // v142：直渲带上当前真实状态（主线程先打包，渲染在后台队列）
+        let state = CarModelState.real(from: store)
         DispatchQueue.global(qos: .userInitiated).async {
             let img = WidgetCarRender.renderAndSave(
                 modelURL: url, paint: paint, plate: plate,
                 appearance: appearance, lightCount: lights,
-                yawDeg: yaw, pitchDeg: pitch)
+                yawDeg: yaw, pitchDeg: pitch, state: state)
             if let img {
                 DispatchQueue.main.async { poseProduct = img }
             }

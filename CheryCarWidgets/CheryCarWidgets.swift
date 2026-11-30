@@ -304,8 +304,8 @@ struct WidgetView: View {
     // 2/3 整行空白」的孤行。现按项数均分行：4 项 2+2、5 项 3+2、
     // 6 项 3+3，短行补透明占位保持列宽、格子等宽撑满整行。
     // 渲染集合 = 设置页「组件数据」选定序，各尺寸截断：
-    // 小号前 4 项（每行至多 2）/ 中号前 6 项（每行至多 3）/
-    // 大号前 6 项（每行至多 3））
+    // 小号前 4 项（每行至多 2）/ 中号前 6 项（每行至多 2，v142
+    // 随中号版式回退 v140 的右侧 2 列网格）/ 大号前 6 项（每行至多 3））
 
     /// 数据格：label（上）→ 值 + 单位（下）→ 油量格再挂一条量条
     private func dataCell(_ id: String, _ s: Snapshot, valueSize: CGFloat) -> some View {
@@ -391,11 +391,13 @@ struct WidgetView: View {
     // 小号（v141 重排，Lu 截图定）：头部（车名小字 + 锁车徽章）→
     // 车图整行居中放大 → 数据网格（均衡排布，选定前 4 项、每行
     // 至多 2 项；车门状态选入网格时顶部锁车徽章让位）→ 图标行
-    // （可配置按钮）收底。v140 的车图固定高 40 且左对齐——压在
-    // 左边小小一辆、右边一大片死白；现整行居中，高度 40→48，
-    // 且渲染图已按姿态适配取景装满画布，车的有效显示宽度近翻倍
+    // （可配置按钮）收底。渲染图已按姿态适配取景装满画布，车的
+    // 有效显示宽度近翻倍。
+    // v142 按钮行上提（Lu 定：原来贴着组件下边缘、点按局促）：
+    // 整版底部加 8pt 内边距、图标格点按高 20→30；腾出的高度由
+    // 车图（48→40）与网格字号（14.5→14）、行距（4→3）让出
     private func smallView(_ s: Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
                 Text(carName)
                     .font(.system(size: 12.5, weight: .semibold))
@@ -407,15 +409,16 @@ struct WidgetView: View {
                 }
             }
             carPic
-                .frame(height: 48)
+                .frame(height: 40)
                 .frame(maxWidth: .infinity, alignment: .center)
             if !entry.dataIDs.isEmpty {
-                dataGrid(s, ids: Array(entry.dataIDs.prefix(4)), maxPerRow: 2, valueSize: 14.5)
+                dataGrid(s, ids: Array(entry.dataIDs.prefix(4)), maxPerRow: 2, valueSize: 14)
             }
             Divider().background(Color.black.opacity(0.06))
             iconRow(s)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(.bottom, 8)
         .widgetURL(URL(string: "cherycar://status"))
     }
 
@@ -445,7 +448,8 @@ struct WidgetView: View {
                 }
                 .foregroundStyle(ink)
                 .opacity(busy ? 0.65 : 1)
-                .frame(maxWidth: .infinity, minHeight: 20)
+                // v142：点按高 20→30，手指好落（小号按钮行上提的一半）
+                .frame(maxWidth: .infinity, minHeight: 30)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -544,32 +548,29 @@ struct WidgetView: View {
         }
     }
 
-    // 中号（v141 改与小/大号同语言，Lu 截图定）：顶部车名 + 锁车
-    // 徽章一行 → 车图整行居中放大（宽度驱动）→ 数据网格（均衡
-    // 排布，选定前 6 项、每行至多 3 项 = 3+3 两行）→ 按钮行收底。
-    // v140 的左列挤车（132 宽小列 + 车名压车下）+ 右侧 2 列网格
-    // 构图失衡，整版重排；纵向预算紧，按钮行走紧凑档、网格字号
-    // 略收，Spacer(minLength: 0) 有余量时把按钮行钉在底部
+    // 中号（v142 回退 v140 构图，Lu 定 v141 的同语言重排太丑）：
+    // 左列车图（高 64）+ 车名在车下（12 号）；右 = 数据网格（2 列、
+    // 选定前 6 项，均衡排布在 2 列内均分行）；下排可配置按钮行。
+    // 只是版式回退——渲染侧改进（fittedCamera 适配取景装满、
+    // 低趴 + 实时状态）与按钮开关合并都不随版式回去
     private func mediumView(_ s: Snapshot) -> some View {
-        VStack(spacing: 3) {
-            HStack(spacing: 6) {
-                Text(carName)
-                    .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(ink)
-                    .lineLimit(1)
-                Spacer()
-                if !entry.dataIDs.prefix(6).contains("door") {
-                    lockPill(s)
+        VStack(spacing: 10) {
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 5) {
+                    carPic
+                        .frame(height: 64)
+                    Text(carName)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(ink)
+                        .lineLimit(1)
                 }
+                .frame(width: 132, alignment: .leading)
+                if !entry.dataIDs.isEmpty {
+                    dataGrid(s, ids: Array(entry.dataIDs.prefix(6)), maxPerRow: 2, valueSize: 15)
+                }
+                Spacer()
             }
-            carPic
-                .frame(height: 38)
-                .frame(maxWidth: .infinity, alignment: .center)
-            if !entry.dataIDs.isEmpty {
-                dataGrid(s, ids: Array(entry.dataIDs.prefix(6)), maxPerRow: 3, valueSize: 13.5)
-            }
-            Spacer(minLength: 0)
-            controlRow(s, compact: true)
+            controlRow(s)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
@@ -582,16 +583,20 @@ struct WidgetView: View {
     // GeometryReader 钉满系统给的高度，区块间 Spacer 才能真正
     // 摊匀（v140 没包时 Spacer 只取下限、余量全沉在按钮区下方
     // 成一大块空白——Lu v141 截图实证）；8 个与 12 个按钮两种
-    // 构成同理。按钮 3 排（>8 个）时紧凑档：车图 92→72、Spacer
-    // 下限 10→8、按钮格纵向内边距 8→6、排距 8→7，保入框不裁切
+    // 构成同理。按钮 3 排（>8 个）时紧凑档：Spacer 下限 10→8、
+    // 按钮格纵向内边距 8→6、排距 8→7，保入框不裁切。
+    // v142 头部宽度再分配（Lu 定）：不再车图与信息列五五分——
+    // 车图占满左侧剩余宽度并放大（高 92→104、紧凑档 72→80），
+    // 车名/车牌/锁车徽标收成 100 宽窄列贴右侧竖排
     private func largeView(_ s: Snapshot) -> some View {
         let compact = entry.buttons.count > 8
         let gridIDs = Array(entry.dataIDs.prefix(6))
         return GeometryReader { _ in
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 14) {
+                HStack(spacing: 10) {
                     carPic
-                        .frame(height: compact ? 72 : 92)
+                        .frame(height: compact ? 80 : 104)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     VStack(alignment: .leading, spacing: 4) {
                         Text(carName)
                             .font(.system(size: 14, weight: .semibold))
@@ -605,7 +610,7 @@ struct WidgetView: View {
                             lockPill(s)
                         }
                     }
-                    Spacer()
+                    .frame(width: 100, alignment: .leading)
                 }
                 Spacer(minLength: compact ? 8 : 10)
                 if !gridIDs.isEmpty {
