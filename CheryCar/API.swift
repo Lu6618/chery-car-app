@@ -221,6 +221,9 @@ enum CheryAPI {
         })
         let src = Data(plaintext.utf8)
         var out = Data(count: src.count + kCCBlockSizeAES128)
+        // 容量先存局部量：闭包内正以可变方式借用 out，再读
+        // out.count 会触发独占访问冲突（v149 首建实锤）
+        let outCapacity = out.count
         var outLen = 0
         let status = key.withUnsafeBytes { keyPtr in
             iv.withUnsafeBytes { ivPtr in
@@ -230,7 +233,7 @@ enum CheryAPI {
                                 CCOptions(kCCOptionPKCS7Padding),
                                 keyPtr.baseAddress, key.count, ivPtr.baseAddress,
                                 srcPtr.baseAddress, src.count,
-                                outPtr.baseAddress, out.count, &outLen)
+                                outPtr.baseAddress, outCapacity, &outLen)
                     }
                 }
             }

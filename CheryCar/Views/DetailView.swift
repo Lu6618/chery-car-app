@@ -102,7 +102,12 @@ struct DetailView: View {
     private var metrics: [Metric] {
         var out: [Metric] = []
         let oil = store.condStr("oilSurplus")
-        if oil != "-" { out.append(Metric(label: "油量", value: oil, unit: "%")) }
+        if oil != "-" {
+            // v149：单位串带升数 → 渲染成「38 % · 20.9L」
+            var unit = "%"
+            if let pct = Double(oil) { unit += " · " + FuelTank.litersText(percent: pct) }
+            out.append(Metric(label: "油量", value: oil, unit: unit))
+        }
         let range = store.condStr("mileageSurplus")
         if range != "-" { out.append(Metric(label: "续航里程", value: range, unit: "km")) }
         let odo = store.condStr("odometer")

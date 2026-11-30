@@ -301,18 +301,33 @@ struct HomeView: View {
             }
             .lineLimit(1)
             .fixedSize(horizontal: true, vertical: false)
-            GeometryReader { g in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(Color.hairline).frame(height: 3.5)
-                    if let pct = Double(store.condStr("oilSurplus")) {
-                        Capsule()
-                            .fill(pct < 20 ? Color.amberSoft : Color.mint)
-                            .frame(width: g.size.width * CGFloat(min(max(pct, 0), 100)) / 100, height: 3.5)
+            // v149：量条行右侧加升数（油量% × 55L，一位小数）；
+            // 量条相应收窄到 50pt，整行仍居中、与其余三格同高
+            HStack(spacing: 5) {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.hairline).frame(height: 3.5)
+                        if let pct = Double(store.condStr("oilSurplus")) {
+                            Capsule()
+                                .fill(pct < 20 ? Color.amberSoft : Color.mint)
+                                .frame(width: g.size.width * CGFloat(min(max(pct, 0), 100)) / 100, height: 3.5)
+                        }
                     }
                 }
+                .frame(width: 50, height: 3.5)
+                Text(fuelLitersText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+                    .frame(width: 34, alignment: .leading)
             }
-            .frame(width: 76, height: 3.5)
+            .fixedSize(horizontal: true, vertical: false)
         }
+    }
+
+    /// 油量升数文本（无数据时为空串，占位宽度不变、版式不跳）
+    private var fuelLitersText: String {
+        guard let pct = Double(store.condStr("oilSurplus")) else { return "" }
+        return FuelTank.litersText(percent: pct)
     }
 
     private var rangeGroup: some View {

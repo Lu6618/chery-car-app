@@ -588,3 +588,15 @@ struct PhaseFeedbackLine: View {
         .transition(.opacity)
     }
 }
+
+/// 油箱容积与升数换算（v149，Lu 定）：Lu 的车（2024 款艾瑞泽 8
+/// 高能版 2.0T 御+）油箱 55L（多参数源一致）。升数 = 油量% × 55，
+/// 一位小数直接显示（如「38% · 20.9L」，Lu 12:59 定不带「约」）。
+/// 这是 App 侧的唯一常量来源；组件扩展 CheryCarWidgets.swift 内
+/// 有一份镜像常量，改值须两处同步。
+enum FuelTank {
+    static let capacityLiters: Double = 55
+    static func litersText(percent: Double) -> String {
+        String(format: "%.1fL", percent * capacityLiters / 100)
+    }
+}

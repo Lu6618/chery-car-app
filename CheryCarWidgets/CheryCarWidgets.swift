@@ -14,6 +14,16 @@ import SwiftUI
 
 // MARK: - 快照（与主 App WidgetBridge.write 的 JSON 字段一一对应）
 
+/// 油箱容积镜像常量（v149）：主 App Theme.swift 的 FuelTank 为
+/// 准（55L，Lu 的艾瑞泽 8 高能版 2.0T 御+ 参数），改值须两处同步。
+/// 组件侧凭快照里的油量百分比同常量换算升数，一位小数。
+private enum FuelTank {
+    static let capacityLiters: Double = 55
+    static func litersText(percent: Double) -> String {
+        String(format: "%.1fL", percent * capacityLiters / 100)
+    }
+}
+
 struct Snapshot: Codable {
     var carName: String
     var plate: String
@@ -87,7 +97,11 @@ struct Snapshot: Codable {
     /// 数据项显示值 + 单位（单位 nil = 纯文本值，如状态类）
     func dataValue(_ id: String) -> (value: String, unit: String?) {
         switch id {
-        case "oil": return (oilSurplus, "%")
+        case "oil":
+            // v149：单位串带升数 → 渲染成「38 % · 20.9L」
+            var unit = "%"
+            if let pct = Double(oilSurplus) { unit += " · " + FuelTank.litersText(percent: pct) }
+            return (oilSurplus, unit)
         case "range": return (mileageSurplus, "km")
         case "fuel":
             let v = averageFuel ?? ""
