@@ -122,11 +122,12 @@ struct Entry: TimelineEntry {
     let snap: Snapshot?
     /// 主 App 渲好写进 App Group 的本车模型图（无则回退包内 HeroCar 占位图）
     let car: UIImage?
-    /// v111 忙碌动作标识（扩展内 Intent 点下即写、Provider 读时校验
-    /// 新鲜度）；非 nil 时对应格子渲染转圈执行中。标识与动作一一对应：
-    /// lock/find/air/winVent/roofTilt/trunk（单向动作）+ engine/windows/
-    /// sunroof/seatHeat（v141 合并后的四个开关）
-    let busy: String?
+    /// v111 忙碌动作标识集（扩展内 Intent 点下即写、Provider 读时校验
+    /// 新鲜度）；集合内的动作对应格子渲染转圈执行中，其余格子不变。
+    /// v149 改集合：标记按动作分键存放，多动作互不覆盖。标识与动作
+    /// 一一对应：lock/find/air/winVent/roofTilt/trunk（单向动作）+
+    /// engine/windows/sunroof/seatHeat（v141 合并后的四个开关）
+    let busy: Set<String>
     /// v137 可配置按钮：设置页选定的动作 ID 序（App Group 读，缺省四件）
     let buttons: [String]
     /// v140 可配置数据：设置页「组件数据」选定的数据 ID 序
@@ -153,18 +154,24 @@ struct Provider: TimelineProvider {
         return UIImage(contentsOfFile: dir.appendingPathComponent("widget-car.png").path)
     }
 
-    /// 当前忙碌动作（扩展内 Intent 写入 widgetBusy.v1）：时间戳距今
-    /// 超过 60 秒视为陈旧忽略——Intent 异常死亡没清标记时不永久卡转圈。
-    /// v137：阈值 30→60 秒——最坏执行时长（ASD 链 + confirm 轮询上限
-    /// 20 秒 + 回读轮询约 4 秒）可超 30 秒，旧阈值会把执行中的标记
-    /// 当陈旧丢弃、转圈中途消失
-    static func busyAction() -> String? {
+    /// 当前忙碌动作集（扩展内 Intent 写入 widgetBusy.v2 的
+    /// [动作: 时间戳] 字典）：单条时间戳距今超过 60 秒视为陈旧剔除
+    /// ——Intent 异常死亡没清标记时不永久卡转圈。v137：阈值 30→60
+    /// 秒——最坏执行时长（ASD 链 + confirm 轮询上限 20 秒 + 回读
+    /// 轮询约 4 秒）可超 30 秒，旧阈值会把执行中的标记当陈旧丢弃、
+    /// 转圈中途消失
+    static func busyActions() -> Set<String> {
         guard let defaults = UserDefaults(suiteName: groupID),
-              let obj = defaults.dictionary(forKey: WidgetCarClient.busyKey),
-              let action = obj["action"] as? String,
-              let ts = (obj["ts"] as? NSNumber)?.doubleValue,
-              Date().timeIntervalSince1970 - ts <= 60 else { return nil }
-        return action
+              let map = defaults.dictionary(forKey: WidgetCarClient.busyKey)
+                as? [String: Double] else { return [] }
+        let now = Date().timeIntervalSince1970
+        return Set(map.filter { now - $0.value <= 60 }.keys)
+    }
+
+    /// 最近一次小组件动作完成时刻（clearBusy 写）：30 秒内视为
+    /// 「刚翻面」窗口，getTimeline 跳过自拉（见彼处根因注释）
+    static func lastActionAt() -> Double {
+        UserDefaults(suiteName: groupID)?.double(forKey: WidgetCarClient.lastActionKey) ?? 0
     }
 
     /// v137 可配置按钮（设置页「小组件按钮」写 App Group，主 App 侧
@@ -216,13 +223,13 @@ struct Provider: TimelineProvider {
     }
 
     func placeholder(in context: Context) -> Entry {
-        Entry(date: Date(), snap: nil, car: nil, busy: nil,
+        Entry(date: Date(), snap: nil, car: nil, busy: [],
               buttons: Self.defaultButtons, dataIDs: Self.defaultDataIDs)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
         completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
-                         busy: Self.busyAction(), buttons: Self.loadButtons(),
+                         busy: Self.busyActions(), buttons: Self.loadButtons(),
                          dataIDs: Self.loadDataIDs()))
     }
 
@@ -235,7 +242,24 @@ struct Provider: TimelineProvider {
         // entry。刷新节奏维持 .after 30 分钟（系统组件刷新预算内）；
         // getSnapshot 不拉取、维持读现有快照。自拉只更新数字快照，
         // 车图仍由主 App 渲染（图的新鲜度维持现状）。
-        if let creds = WidgetCarClient.loadCreds() {
+        // v149 跳过规则（小组件 busy 呈现不稳的根因修复）：v148 的
+        // 自拉给每次 timeline 构建都加了最长 9 秒的网络等待，而按钮
+        // 的转圈 / 翻面恰恰全靠 Intent 写标记后触发的两次重载出图
+        // ——markBusy 的重载被自拉堵在建 entry 之前：动作慢则转圈
+        // 迟到数秒，动作快则标记已被 clearBusy 清掉、两次重载又被
+        // 系统合并，忙碌帧直接被吞（Lu 实测「时有时无」）。现由
+        // 动作引发的重载一律跳过自拉、拿现成快照立刻建 entry：
+        // ① 有动作正在执行（busy 非空）；② 动作刚完成 30 秒内
+        // （clearBusy 记的完成时刻，翻面重载）；③ 快照本就新鲜
+        // （<20 秒，动作链自己刚回读写回）。常规 30 分钟节奏与其
+        // 它重载不受影响，自拉照常。
+        let busyNow = Self.busyActions()
+        let snapFresh = Self.load().map {
+            Date().timeIntervalSince1970 - $0.updatedAt < 20
+        } ?? false
+        let justActed = Date().timeIntervalSince1970 - Self.lastActionAt() < 30
+        if busyNow.isEmpty && !justActed && !snapFresh,
+           let creds = WidgetCarClient.loadCreds() {
             let sem = DispatchSemaphore(value: 0)
             Task {
                 await WidgetCarClient.refreshSnapshotForTimeline(creds)
@@ -244,7 +268,7 @@ struct Provider: TimelineProvider {
             _ = sem.wait(timeout: .now() + 9)
         }
         let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
-                          busy: Self.busyAction(), buttons: Self.loadButtons(),
+                          busy: Self.busyActions(), buttons: Self.loadButtons(),
                           dataIDs: Self.loadDataIDs())
         let next = Date().addingTimeInterval(1800) // 30 分钟兜底刷新
         completion(Timeline(entries: [entry], policy: .after(next)))
@@ -689,7 +713,7 @@ struct WidgetView: View {
     /// wide = 小号 v143 的横排宽格（高 40），中/大号仍走竖排格
     private func actionCell(_ id: String, _ s: Snapshot, compact: Bool = false,
                             wide: Bool = false) -> AnyView {
-        let busy = entry.busy == busyID(id)
+        let busy = entry.busy.contains(busyID(id))
         let icon = actionIcon(id, s)
         let label = actionLabel(id, s)
         func cell<I: AppIntent>(_ intent: I) -> AnyView {

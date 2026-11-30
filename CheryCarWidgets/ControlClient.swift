@@ -39,7 +39,10 @@ enum WidgetCarClient {
     /// Provider 渲染时据此把该格画成转圈「执行中」，>60 秒视为陈旧忽略
     /// （v137：30 秒短于最坏执行时长——ASD 链 + confirm 轮询上限 20 秒 +
     /// 回读轮询——执行中途会被当陈旧丢弃、转圈消失，故放宽到 60 秒）
-    static let busyKey = "widgetBusy.v1"
+    static let busyKey = "widgetBusy.v2"
+    /// 最近一次小组件动作完成时刻（clearBusy 写）：getTimeline 在
+    /// 30 秒内跳过自拉，让完成后的翻面重载不被网络拉取堵住
+    static let lastActionKey = "widgetLastAction.v1"
     /// 设置页「执行结果通知」开关（App Group，主 App 写、扩展读，缺省 = 开）
     static let notifyEnabledKey = "notify.enabled.v1"
     private static let appId = "356309228802482809"
@@ -473,18 +476,31 @@ enum WidgetCarClient {
     /// 写忙碌标记并立刻重载小组件时间线：被点格子随即重渲染成转圈
     /// 「执行中」。只由小组件按钮的 Intent 在任何网络请求之前调用；
     /// 控制中心控件用的 Intent 不调这里，行为不受影响。
+    /// v149 改按动作分键（widgetBusy.v2 存 [动作: 时间戳] 字典）：
+    /// v111 的单槽标记有两个实锤毛病——后点的动作覆盖先点的标记、
+    /// 先完成动作的 clearBusy 把还在执行的标记一并清掉。分键后各
+    /// 按钮的执行态互不干扰；60 秒陈旧阈值在 Provider 读侧保留。
     static func markBusy(_ action: String) {
         guard let defaults = UserDefaults(suiteName: groupID) else { return }
-        defaults.set(["action": action, "ts": Date().timeIntervalSince1970], forKey: busyKey)
+        var map = defaults.dictionary(forKey: busyKey) as? [String: Double] ?? [:]
+        map[action] = Date().timeIntervalSince1970
+        defaults.set(map, forKey: busyKey)
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
-    /// 清忙碌标记并重载。各小组件 Intent 用 defer 收口——成功（快照已由
-    /// run 内 refreshSnapshot 回写，这里再重载一次保证最终渲染读的是
-    /// 清完标记的状态）/ Failure 抛错 / 任务取消都必经此地，不残留。
-    static func clearBusy() {
+    /// 清自己这个动作的忙碌标记并重载（其余动作的标记不动）。各小
+    /// 组件 Intent 用 defer 收口——成功（快照已由 run 内
+    /// refreshSnapshot 回写，这里再重载一次让按钮随乐观写回翻成新
+    /// 状态面）/ 失败抛错 / 任务取消都必经此地，不残留。同时记一笔
+    /// 完成时刻 lastActionKey：Provider 的 getTimeline 据此在动作
+    /// 刚结束的窗口内跳过自拉，保证这次「翻面」重载立刻出图（见
+    /// CheryCarWidgets.swift getTimeline 的 v149 根因注释）。
+    static func clearBusy(_ action: String) {
         guard let defaults = UserDefaults(suiteName: groupID) else { return }
-        defaults.removeObject(forKey: busyKey)
+        var map = defaults.dictionary(forKey: busyKey) as? [String: Double] ?? [:]
+        map.removeValue(forKey: action)
+        defaults.set(map, forKey: busyKey)
+        defaults.set(Date().timeIntervalSince1970, forKey: lastActionKey)
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
@@ -870,7 +886,7 @@ struct LockCarWidgetIntent: LiveActivityIntent {
         // v111：进门先落忙碌标记（锁格与解锁共用同一格，标识同为 "lock"），
         // defer 保证成功 / 失败 / 取消都清
         WidgetCarClient.markBusy("lock")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("lock") }
         try await WidgetCarClient.performLock()
         return .result()
     }
@@ -882,7 +898,7 @@ struct UnlockCarWidgetIntent: LiveActivityIntent {
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("lock")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("lock") }
         try await WidgetCarClient.performUnlock()
         return .result()
     }
@@ -905,7 +921,7 @@ struct AirToggleWidgetIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         // 前置读车况阶段也在标记覆盖内（它失败同样要清，defer 一并收口）
         WidgetCarClient.markBusy("air")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("air") }
         try await WidgetCarClient.performAirToggle()
         return .result()
     }
@@ -995,7 +1011,7 @@ struct WidgetEngineToggleIntent: LiveActivityIntent {
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("engine")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("engine") }
         try await WidgetCarClient.performEngineToggle()
         return .result()
     }
@@ -1008,7 +1024,7 @@ struct WidgetWindowToggleIntent: LiveActivityIntent {
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("windows")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("windows") }
         try await WidgetCarClient.performWindowToggle()
         return .result()
     }
@@ -1021,7 +1037,7 @@ struct WidgetSunroofToggleIntent: LiveActivityIntent {
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("sunroof")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("sunroof") }
         try await WidgetCarClient.performSunroofToggle()
         return .result()
     }
@@ -1034,7 +1050,7 @@ struct WidgetSeatHeatToggleIntent: LiveActivityIntent {
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("seatHeat")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("seatHeat") }
         try await WidgetCarClient.performSeatHeatToggle()
         return .result()
     }
@@ -1047,7 +1063,7 @@ struct WidgetFindCarIntent: LiveActivityIntent {
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("find")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("find") }
         try await WidgetCarClient.performFindCar()
         return .result()
     }
@@ -1076,7 +1092,7 @@ struct WidgetWindowVentilateIntent: LiveActivityIntent {
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("winVent")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("winVent") }
         try await WidgetCarClient.performWindowVentilate()
         return .result()
     }
@@ -1104,7 +1120,7 @@ struct WidgetSunroofTiltIntent: LiveActivityIntent {
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("roofTilt")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("roofTilt") }
         try await WidgetCarClient.performSunroofTilt()
         return .result()
     }
@@ -1128,7 +1144,7 @@ struct WidgetTrunkUnlockIntent: LiveActivityIntent {
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
         WidgetCarClient.markBusy("trunk")
-        defer { WidgetCarClient.clearBusy() }
+        defer { WidgetCarClient.clearBusy("trunk") }
         try await WidgetCarClient.performTrunkUnlock()
         return .result()
     }
