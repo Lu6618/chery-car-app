@@ -36,7 +36,9 @@ enum WidgetCarClient {
     static let credsKey = "shared.creds.v1"
     static let snapshotKey = "snapshot.v1"
     /// v111 小组件忙碌标记（App Group）：被点格子的动作标识 + 时间戳，
-    /// Provider 渲染时据此把该格画成转圈「执行中」，>30 秒视为陈旧忽略
+    /// Provider 渲染时据此把该格画成转圈「执行中」，>60 秒视为陈旧忽略
+    /// （v137：30 秒短于最坏执行时长——ASD 链 + confirm 轮询上限 20 秒 +
+    /// 回读轮询——执行中途会被当陈旧丢弃、转圈消失，故放宽到 60 秒）
     static let busyKey = "widgetBusy.v1"
     /// 设置页「执行结果通知」开关（App Group，主 App 写、扩展读，缺省 = 开）
     static let notifyEnabledKey = "notify.enabled.v1"
@@ -316,18 +318,74 @@ enum WidgetCarClient {
         }
     }
 
-    /// 空调开关：开时带目标温度、关时温度位传 "0"（抓包实证，见主 App API.swift）
-    private static func airCommand(_ c: Creds, on: Bool, temperature: String) async throws -> String {
+    /// 空调 / 座椅命令族（统一端点 airState）：开空调时带目标温度、关时温度位
+    /// 传 "0"；座椅字段至多一个，插在 airType 与 userId 之间（data 顺序与
+    /// 主 App API.swift 逐字一致，抓包实证）
+    private static func airCommand(_ c: Creds, on: Bool, temperature: String,
+                                   seat: (key: String, value: String)? = nil) async throws -> String {
+        var pairs: [(String, Any)] = [("airState", on ? "1" : "0"),
+                                      ("airTemperature", temperature),
+                                      ("airTime", "15"),
+                                      ("airType", "1")]
+        if let seat { pairs.append((seat.key, seat.value)) }
+        pairs.append(("userId", c.dtspId))
+        pairs.append(("vin", c.vin))
         let d = try await cloudrive(c,
                                     path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/airState",
-                                    dataPairs: [("airState", on ? "1" : "0"),
-                                                ("airTemperature", temperature),
-                                                ("airTime", "15"),
-                                                ("airType", "1"),
+                                    dataPairs: pairs)
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
+        return seq
+    }
+
+    /// 车窗命令（与主 App API.swift 逐字一致）：data 顺序 {userId, vin, windowState}；
+    /// 命令枚举 "1"=通风、"0"=关闭、"3"=全开（与状态枚举不同，状态关闭是 "2"）
+    private static func windowCommand(_ c: Creds, state: String) async throws -> String {
+        let d = try await cloudrive(c,
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/windowState",
+                                    dataPairs: [("userId", c.dtspId), ("vin", c.vin),
+                                                ("windowState", state)])
+        let seq = stringify(d["seq"])
+        if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
+        return seq
+    }
+
+    /// 天窗命令（与主 App API.swift 逐字一致）：data 顺序 {sunroofOperateState,
+    /// sunroofState="11", sunroofType="0", userId, vin}；命令枚举 "1"=打开、
+    /// "2"=翘起、"0"=关闭（状态枚举是 2=关闭、1=翘起、7=已打开，别混）
+    private static func sunroofCommand(_ c: Creds, op: String) async throws -> String {
+        let d = try await cloudrive(c,
+                                    path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/sunroofOperateState",
+                                    dataPairs: [("sunroofOperateState", op),
+                                                ("sunroofState", "11"),
+                                                ("sunroofType", "0"),
                                                 ("userId", c.dtspId), ("vin", c.vin)])
         let seq = stringify(d["seq"])
         if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
         return seq
+    }
+
+    /// 后备箱解锁（与主 App API.swift 同口径）：data 只有 {userId, vin}；
+    /// 官方不轮询 remoteResult/find，resultCode 200 + seq 即下发成功；
+    /// 非 200 时 resultMessage 原样抛出（如 628 远控正在执行）
+    private static func trunkCommand(_ c: Creds) async throws {
+        let json = try await cloudriveEnvelope(c,
+                                               path: "/cheryAppControl/vehicleRemoteControl/vehicleCommand/trunkLock",
+                                               dataPairs: [("userId", c.dtspId), ("vin", c.vin)])
+        guard is200(json["resultCode"]) else {
+            let msg = stringify(json["resultMessage"])
+            throw Failure(message: msg.isEmpty
+                ? "后备箱解锁失败 resultCode=\(stringify(json["resultCode"]))" : msg)
+        }
+        var dataDict: [String: Any]?
+        if let s = json["data"] as? String {
+            dataDict = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [String: Any]
+        } else {
+            dataDict = json["data"] as? [String: Any]
+        }
+        if stringify(dataDict?["seq"]).isEmpty {
+            throw Failure(message: "指令没返回 seq")
+        }
     }
 
     private static func findResultDetail(_ c: Creds, seq: String) async throws -> (result: Int, codeMsg: String?) {
@@ -364,13 +422,18 @@ enum WidgetCarClient {
     /// 反应）——成功 / 失败都发一条本地通知送达（App 已获通知授权为前提，
     /// 未授权时系统静默丢弃、不报错）；同时刷新控制中心四个控件的开关态。
     /// 失败仍旧原样抛错（控件失败态行为不变），通知只是补上「看得见」这层。
+    /// optimistic = 本次动作在车况里的目标状态（字段 → 目标值）：动作已经
+    /// remoteResult 确认执行，但车况回读（T-BOX 上报）滞后、常还带着动作前
+    /// 的旧值——refreshSnapshot 据此轮询等上报跟上，跟不上就以动作结果为准
+    /// 覆盖，避免把旧状态写回快照让组件「执行成功却纹丝不动」（v137）。
     private static func run(_ successMessage: String,
+                            optimistic: [String: String] = [:],
                             _ body: (Creds) async throws -> Void) async throws {
         do {
             let creds = try requireCreds()
             try await authorize(creds)
             try await body(creds)
-            await refreshSnapshot(creds)
+            await refreshSnapshot(creds, optimistic: optimistic)
         } catch let f as Failure {
             notify(f.message)
             reloadControls()
@@ -401,13 +464,19 @@ enum WidgetCarClient {
 
     // MARK: - v111 小组件忙碌标记（点下立刻转圈，只走小组件按钮路径）
 
+    /// 桌面小组件的 kind（CheryCarWidgets.swift 里 CarWidget 的
+    /// StaticConfiguration kind）：忙碌标记只影响这一个 kind，v137 起
+    /// mark/clear 改走 reloadTimelines(ofKind:) 定向重载，不再用
+    /// reloadAllTimelines 把其它重载一起裹进来挤占重载预算。
+    static let widgetKind = "CheryCarWidget"
+
     /// 写忙碌标记并立刻重载小组件时间线：被点格子随即重渲染成转圈
     /// 「执行中」。只由小组件按钮的 Intent 在任何网络请求之前调用；
     /// 控制中心控件用的 Intent 不调这里，行为不受影响。
     static func markBusy(_ action: String) {
         guard let defaults = UserDefaults(suiteName: groupID) else { return }
         defaults.set(["action": action, "ts": Date().timeIntervalSince1970], forKey: busyKey)
-        WidgetCenter.shared.reloadAllTimelines()
+        WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
     /// 清忙碌标记并重载。各小组件 Intent 用 defer 收口——成功（快照已由
@@ -416,37 +485,57 @@ enum WidgetCarClient {
     static func clearBusy() {
         guard let defaults = UserDefaults(suiteName: groupID) else { return }
         defaults.removeObject(forKey: busyKey)
-        WidgetCenter.shared.reloadAllTimelines()
+        WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
     /// 控制中心控件刷新：开关态读快照，动作后逐 kind 通知系统重读
-    /// （reloadAllTimelines 只管小组件时间线，控件要走这个专用口）
+    /// （reloadAllTimelines 只管小组件时间线，控件要走这个专用口）；
+    /// v137 控件扩到 14 个，kind 列表同步补全（Button 控件无状态，
+    /// 重读一遍无副作用，与原 4 个同口径一并刷）
     private static func reloadControls() {
         for kind in ["com.lu6618.cherycar.controls.lock",
                      "com.lu6618.cherycar.controls.air",
                      "com.lu6618.cherycar.controls.start",
-                     "com.lu6618.cherycar.controls.find"] {
+                     "com.lu6618.cherycar.controls.find",
+                     "com.lu6618.cherycar.controls.engineStop",
+                     "com.lu6618.cherycar.controls.windowVentilate",
+                     "com.lu6618.cherycar.controls.windowOpen",
+                     "com.lu6618.cherycar.controls.windowClose",
+                     "com.lu6618.cherycar.controls.sunroofOpen",
+                     "com.lu6618.cherycar.controls.sunroofTilt",
+                     "com.lu6618.cherycar.controls.sunroofClose",
+                     "com.lu6618.cherycar.controls.trunk",
+                     "com.lu6618.cherycar.controls.seatHeatOn",
+                     "com.lu6618.cherycar.controls.seatHeatOff"] {
             ControlCenter.shared.reloadControls(ofKind: kind)
         }
     }
 
     static func performLock() async throws {
-        try await run("已锁车") { c in
+        try await run("已锁车", optimistic: ["doorLock": "0"]) { c in
             let seq = try await doorCommand(c, lock: true)
             try await confirm(c, seq: seq)
         }
     }
 
     static func performUnlock() async throws {
-        try await run("已解锁") { c in
+        try await run("已解锁", optimistic: ["doorLock": "1"]) { c in
             let seq = try await doorCommand(c, lock: false)
             try await confirm(c, seq: seq)
         }
     }
 
     static func performEngineStart() async throws {
-        try await run("已远程启动") { c in
+        try await run("已远程启动", optimistic: ["engineState": "1"]) { c in
             let seq = try await engineCommand(c, start: true)
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    /// 熄火（v137 新增控件）：engineCommand(start:false)，同启动走轮询确认
+    static func performEngineStop() async throws {
+        try await run("已熄火", optimistic: ["engineState": "0"]) { c in
+            let seq = try await engineCommand(c, start: false)
             try await confirm(c, seq: seq)
         }
     }
@@ -458,8 +547,93 @@ enum WidgetCarClient {
         }
     }
 
+    /// 车窗三态（v137 新增控件）：state 是命令值，statusValue 是执行后
+    /// 四窗状态的目标值（快照 windowsClosed 据四窗状态推导，乐观覆盖到
+    /// 状态层）：通风 命令"1"→状态"1"；全开 命令"3"→状态"3"；关闭 命令"0"→状态"2"
+    private static func performWindow(state: String, message: String, statusValue: String) async throws {
+        let optimistic = Dictionary(uniqueKeysWithValues:
+            ["frontLeftWindowState", "frontRightWindowState",
+             "backLeftWindowState", "backRightWindowState"].map { ($0, statusValue) })
+        try await run(message, optimistic: optimistic) { c in
+            let seq = try await windowCommand(c, state: state)
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    static func performWindowVentilate() async throws {
+        try await performWindow(state: "1", message: "车窗已通风", statusValue: "1")
+    }
+
+    static func performWindowOpen() async throws {
+        try await performWindow(state: "3", message: "车窗已打开", statusValue: "3")
+    }
+
+    static func performWindowClose() async throws {
+        try await performWindow(state: "0", message: "车窗已关闭", statusValue: "2")
+    }
+
+    /// 天窗打开（v137 新增控件）：带官方本地拦截——当前翘起（状态
+    /// sunroofOperateState == "1"）时不发命令，直接以「请先关闭天窗」
+    /// 失败反馈收口（与主 App notifySunroofTiltedBlock 同口径）。车况
+    /// 读不到时无从判定翘起，照常下发（扩展侧没有主 App 的缓存车况）
+    static func performSunroofOpen() async throws {
+        try await run("天窗已打开", optimistic: ["sunroofOperateState": "7"]) { c in
+            if let cond = try? await getCondition(c),
+               stringify(cond["sunroofOperateState"]) == "1" {
+                throw Failure(message: "请先关闭天窗")
+            }
+            let seq = try await sunroofCommand(c, op: "1")
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    static func performSunroofTilt() async throws {
+        try await run("天窗已翘起", optimistic: ["sunroofOperateState": "1"]) { c in
+            let seq = try await sunroofCommand(c, op: "2")
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    static func performSunroofClose() async throws {
+        try await run("天窗已关闭", optimistic: ["sunroofOperateState": "2"]) { c in
+            let seq = try await sunroofCommand(c, op: "0")
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    /// 后备箱解锁（v137 新增控件）：官方不轮询，命令被接受即完成；
+    /// 状态 trunkDoor 实测 0=关闭、1=已解锁/打开
+    static func performTrunkUnlock() async throws {
+        try await run("后备箱已解锁", optimistic: ["trunkDoor": "1"]) { c in
+            try await trunkCommand(c)
+        }
+    }
+
+    /// 主驾座椅加热开/关（v137 新增控件）：基础块照主 App seatOrder 口径
+    /// 按当下空调语境带全——空调开着 → airState "1" + 当前目标温度
+    /// （lAreaTemp 一位小数，读不到兜底 20.0）；关着 → "0" + 温度 "0"，
+    /// 避免只切座椅顺带把空调打开。加热发 "2" 后状态回 3（最高档），
+    /// 乐观目标值按状态口径写 "3"；关的目标值 "0"
+    static func performDriverSeatHeat(on: Bool) async throws {
+        try await run(on ? "主驾座椅加热已开" : "主驾座椅加热已关",
+                      optimistic: ["dSeatHeatingState": on ? "3" : "0"]) { c in
+            var baseOn = false
+            var temperature = "0"
+            if let cond = try? await getCondition(c),
+               stringify(cond["airState"]) == "0" {
+                baseOn = true
+                let t = Double(stringify(cond["lAreaTemp"])) ?? 20.0
+                temperature = String(format: "%.1f", t)
+            }
+            let seq = try await airCommand(c, on: baseOn, temperature: temperature,
+                                           seat: ("dSeatHeatingState", on ? "2" : "0"))
+            try await confirm(c, seq: seq)
+        }
+    }
+
     static func performAir(on: Bool) async throws {
-        try await run(on ? "空调已开" : "空调已关") { c in
+        try await run(on ? "空调已开" : "空调已关",
+                      optimistic: ["airState": on ? "0" : "1"]) { c in
             var temperature = "0"
             if on {
                 // 开空调带当前目标温度：读一次车况取 lAreaTemp，读不到兜底 20.0（同主 App 口径）
@@ -494,12 +668,31 @@ enum WidgetCarClient {
 
     // MARK: - 快照回写（与主 App WidgetBridge.write 同字段同口径）
 
-    /// 动作完成后回读一次车况并回写快照：控制中心开关与桌面小组件的
+    /// 动作完成后回读车况并回写快照：控制中心开关与桌面小组件的
     /// 状态都读这份快照，回写后系统重读，开关态/数值随之刷新。
     /// 车名/车牌不在车况里，沿用旧快照的值；回读失败静默跳过（动作本身已成）。
-    static func refreshSnapshot(_ c: Creds) async {
-        guard let cond = try? await getCondition(c),
-              let defaults = UserDefaults(suiteName: groupID) else { return }
+    ///
+    /// v137 修复「执行成功但组件状态纹丝不动」：车况是 T-BOX 上报通道，
+    /// 滞后于命令执行——动作刚经 remoteResult 确认，回读却常还是动作前
+    /// 的旧值，旧版读一次就原样回写，等于把旧状态又钉回快照。现在：
+    /// 带 optimistic 目标时最多回读 3 次（间隔 1.5 秒）等上报跟上；
+    /// 仍跟不上就以动作结果为准覆盖对应字段（动作已确认执行，上报
+    /// 滞后不是没执行）。无目标（寻车）维持单次回读。
+    static func refreshSnapshot(_ c: Creds, optimistic: [String: String] = [:]) async {
+        guard let defaults = UserDefaults(suiteName: groupID) else { return }
+        var fetched: [String: Any]?
+        for attempt in 0..<3 {
+            if let got = try? await getCondition(c) {
+                fetched = got
+                let caughtUp = optimistic.allSatisfy { stringify(got[$0.key]) == $0.value }
+                if caughtUp { break }
+            }
+            if attempt < 2 {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+            }
+        }
+        guard var cond = fetched else { return }
+        for (k, v) in optimistic { cond[k] = v }
         func s(_ key: String) -> String { stringify(cond[key]) }
         var carName = "", plate = ""
         if let oldData = defaults.data(forKey: snapshotKey),
@@ -647,6 +840,230 @@ struct WidgetFindCarIntent: LiveActivityIntent {
         WidgetCarClient.markBusy("find")
         defer { WidgetCarClient.clearBusy() }
         try await WidgetCarClient.performFindCar()
+        return .result()
+    }
+}
+
+// MARK: - v137 新增 10 个动作的 Intent（控制中心控件用无忙碌标记版 +
+// 小组件按钮用带忙碌标记版，成对出现，与启动/寻车的既有分工一致；
+// 全部 isDiscoverable = false，不进快捷指令目录——v136 规矩）
+
+struct EngineStopIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "熄火"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performEngineStop()
+        return .result()
+    }
+}
+
+struct WidgetEngineStopIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "熄火"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("stop")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performEngineStop()
+        return .result()
+    }
+}
+
+struct WindowVentilateIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "车窗通风"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performWindowVentilate()
+        return .result()
+    }
+}
+
+struct WidgetWindowVentilateIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "车窗通风"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("winVent")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performWindowVentilate()
+        return .result()
+    }
+}
+
+struct WindowOpenIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "打开车窗"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performWindowOpen()
+        return .result()
+    }
+}
+
+struct WidgetWindowOpenIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "打开车窗"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("winOpen")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performWindowOpen()
+        return .result()
+    }
+}
+
+struct WindowCloseIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "关闭车窗"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performWindowClose()
+        return .result()
+    }
+}
+
+struct WidgetWindowCloseIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "关闭车窗"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("winClose")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performWindowClose()
+        return .result()
+    }
+}
+
+struct SunroofOpenIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "打开天窗"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performSunroofOpen()
+        return .result()
+    }
+}
+
+struct WidgetSunroofOpenIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "打开天窗"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("roofOpen")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performSunroofOpen()
+        return .result()
+    }
+}
+
+struct SunroofTiltIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "天窗翘起"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performSunroofTilt()
+        return .result()
+    }
+}
+
+struct WidgetSunroofTiltIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "天窗翘起"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("roofTilt")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performSunroofTilt()
+        return .result()
+    }
+}
+
+struct SunroofCloseIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "关闭天窗"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performSunroofClose()
+        return .result()
+    }
+}
+
+struct WidgetSunroofCloseIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "关闭天窗"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("roofClose")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performSunroofClose()
+        return .result()
+    }
+}
+
+struct TrunkUnlockIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "解锁后备箱"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performTrunkUnlock()
+        return .result()
+    }
+}
+
+struct WidgetTrunkUnlockIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "解锁后备箱"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("trunk")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performTrunkUnlock()
+        return .result()
+    }
+}
+
+struct SeatHeatOnIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "打开主驾座椅加热"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performDriverSeatHeat(on: true)
+        return .result()
+    }
+}
+
+struct WidgetSeatHeatOnIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "打开主驾座椅加热"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("seatOn")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performDriverSeatHeat(on: true)
+        return .result()
+    }
+}
+
+struct SeatHeatOffIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "关闭主驾座椅加热"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performDriverSeatHeat(on: false)
+        return .result()
+    }
+}
+
+struct WidgetSeatHeatOffIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "关闭主驾座椅加热"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("seatOff")
+        defer { WidgetCarClient.clearBusy() }
+        try await WidgetCarClient.performDriverSeatHeat(on: false)
         return .result()
     }
 }

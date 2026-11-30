@@ -57,9 +57,13 @@ struct Entry: TimelineEntry {
     let snap: Snapshot?
     /// 主 App 渲好写进 App Group 的本车模型图（无则回退包内 HeroCar 占位图）
     let car: UIImage?
-    /// v111 忙碌动作标识（"lock"/"start"/"find"/"air"，扩展内 Intent 点下
-    /// 即写、Provider 读时校验新鲜度）；非 nil 时对应格子渲染转圈执行中
+    /// v111 忙碌动作标识（扩展内 Intent 点下即写、Provider 读时校验
+    /// 新鲜度）；非 nil 时对应格子渲染转圈执行中。标识与动作一一对应：
+    /// lock/start/find/air（v111 原四件）+ stop/winVent/winOpen/winClose/
+    /// roofOpen/roofTilt/roofClose/trunk/seatOn/seatOff（v137 新增）
     let busy: String?
+    /// v137 可配置按钮：设置页选定的动作 ID 序（App Group 读，缺省四件）
+    let buttons: [String]
 }
 
 struct Provider: TimelineProvider {
@@ -82,26 +86,48 @@ struct Provider: TimelineProvider {
     }
 
     /// 当前忙碌动作（扩展内 Intent 写入 widgetBusy.v1）：时间戳距今
-    /// 超过 30 秒视为陈旧忽略——Intent 异常死亡没清标记时不永久卡转圈
+    /// 超过 60 秒视为陈旧忽略——Intent 异常死亡没清标记时不永久卡转圈。
+    /// v137：阈值 30→60 秒——最坏执行时长（ASD 链 + confirm 轮询上限
+    /// 20 秒 + 回读轮询约 4 秒）可超 30 秒，旧阈值会把执行中的标记
+    /// 当陈旧丢弃、转圈中途消失
     static func busyAction() -> String? {
         guard let defaults = UserDefaults(suiteName: groupID),
               let obj = defaults.dictionary(forKey: WidgetCarClient.busyKey),
               let action = obj["action"] as? String,
               let ts = (obj["ts"] as? NSNumber)?.doubleValue,
-              Date().timeIntervalSince1970 - ts <= 30 else { return nil }
+              Date().timeIntervalSince1970 - ts <= 60 else { return nil }
         return action
     }
 
+    /// v137 可配置按钮（设置页「小组件按钮」写 App Group，主 App 侧
+    /// WidgetButtonsConfig 与此处同键同缺省）：缺省 = 现状四件；
+    /// 键存在但为空数组 = 用户明确一个都不要，照空渲染不回退缺省
+    static let buttonsKey = "widgetButtons.v1"
+    static let defaultButtons = ["lock", "start", "find", "air"]
+    static let knownButtons: Set<String> = ["lock", "air", "start", "engineStop", "find",
+                                            "windowVentilate", "windowOpen", "windowClose",
+                                            "sunroofOpen", "sunroofTilt", "sunroofClose",
+                                            "trunk", "seatHeatOn", "seatHeatOff"]
+    static func loadButtons() -> [String] {
+        guard let defaults = UserDefaults(suiteName: groupID),
+              let arr = defaults.array(forKey: buttonsKey) as? [String] else {
+            return defaultButtons
+        }
+        return arr.filter { knownButtons.contains($0) }
+    }
+
     func placeholder(in context: Context) -> Entry {
-        Entry(date: Date(), snap: nil, car: nil, busy: nil)
+        Entry(date: Date(), snap: nil, car: nil, busy: nil, buttons: Self.defaultButtons)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage(), busy: Self.busyAction()))
+        completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
+                         busy: Self.busyAction(), buttons: Self.loadButtons()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
-        let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage(), busy: Self.busyAction())
+        let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
+                          busy: Self.busyAction(), buttons: Self.loadButtons())
         let next = Date().addingTimeInterval(1800) // 30 分钟兜底刷新
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -201,9 +227,13 @@ struct WidgetView: View {
         .widgetURL(URL(string: "cherycar://status"))
     }
 
-    // 小号（v47 美化）：车名 + 锁车徽章 / 油量大字 + 油量条 + 续航 与车图并排 / 图标排
+    // 小号（v137 重排）：车名 + 锁车徽章一行 / 车图独占一行 / 油量% +
+    // 油量条 + 续航成组 / 图标行（可配置按钮）收底。
+    // 修「…% 油量」截断：旧版车图与油量组同行抢宽，百分比 Text 被压缩
+    // 出省略号；现在车图独占一行，百分比组 fixedSize + 高布局优先级，
+    // 整行宽度只由它和油量条/续航决定，「38% 油量」恒完整
     private func smallView(_ s: Snapshot) -> some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
                 Text(carName)
                     .font(.system(size: 13.5, weight: .semibold))
@@ -212,76 +242,211 @@ struct WidgetView: View {
                 Spacer()
                 lockPill(s)
             }
-            HStack(alignment: .center, spacing: 6) {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(s.oilSurplus)
-                            .font(.system(size: 26, weight: .light))
-                            .foregroundStyle(ink)
-                        Text("% 油量")
-                            .font(.system(size: 10))
-                            .foregroundStyle(sub)
-                    }
-                    fuelBar(s)
-                        .frame(width: 60, height: 4)
-                    Text("续航 \(s.mileageSurplus) km")
+            carPic
+                .frame(height: 38)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HStack(alignment: .center, spacing: 8) {
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(s.oilSurplus)
+                        .font(.system(size: 26, weight: .light))
+                        .foregroundStyle(ink)
+                    Text("% 油量")
                         .font(.system(size: 10))
                         .foregroundStyle(sub)
                 }
+                .fixedSize(horizontal: true, vertical: false)
+                .layoutPriority(2)
+                VStack(alignment: .leading, spacing: 3) {
+                    fuelBar(s)
+                        .frame(width: 50, height: 4)
+                    Text("续航 \(s.mileageSurplus) km")
+                        .font(.system(size: 10))
+                        .foregroundStyle(sub)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                }
                 Spacer()
-                carPic
-                    .frame(height: 42)
             }
-            Spacer()
             Divider().background(Color.black.opacity(0.06))
-            HStack(spacing: 0) {
-                miniIcon("lock.open.fill")
-                miniIcon("lock.fill")
-                miniIcon("car.fill")
-                miniIcon("location.fill")
-            }
+            iconRow(s)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .widgetURL(URL(string: "cherycar://status"))
     }
 
-    private func miniIcon(_ name: String) -> some View {
-        Image(systemName: name)
-            .font(.system(size: 15, weight: .light))
-            .foregroundStyle(ink)
-            .frame(maxWidth: .infinity)
+    /// 小号图标行（v137）：设置页选定的动作（最多 4 个）渲染成图标按钮，
+    /// 与中/大号同一套小组件 Intent（带忙碌标记）；忙碌时图标位换转圈
+    private func iconRow(_ s: Snapshot) -> some View {
+        HStack(spacing: 0) {
+            ForEach(Array(entry.buttons.prefix(4)), id: \.self) { id in
+                iconCell(id, s)
+            }
+        }
     }
 
-    // 中号（v47 美化）：左车图 + 车名，右四行（油量续航 / 油量条 / 油耗 / 总里程·状态），下排 4 个 Link 按钮
-    // 油耗与总里程拆行，治旧版「总里程 2201…」被截断
+    /// 图标格本体：忙碌时图标位换转圈，其余与常态同几何
+    private func iconButton<I: AppIntent>(icon: String, busy: Bool, intent: I) -> AnyView {
+        AnyView(
+            Button(intent: intent) {
+                Group {
+                    if busy {
+                        ProgressView()
+                            .controlSize(.small)
+                            .tint(ink)
+                    } else {
+                        Image(systemName: icon)
+                            .font(.system(size: 15, weight: .light))
+                    }
+                }
+                .foregroundStyle(ink)
+                .opacity(busy ? 0.65 : 1)
+                .frame(maxWidth: .infinity, minHeight: 20)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+        )
+    }
+
+    /// 小号图标格（按动作 ID 分发到对应的小组件 Intent）：锁/空调两格的
+    /// 图标与目标随快照状态翻转（已锁→解锁图标、空调开→关），与中/大号
+    /// 文字格同一口径（actionIcon / actionLabel 共用）
+    private func iconCell(_ id: String, _ s: Snapshot) -> AnyView {
+        let busy = entry.busy == busyID(id)
+        let icon = actionIcon(id, s)
+        switch id {
+        case "lock":
+            if s.doorLock == "0" {
+                return iconButton(icon: icon, busy: busy, intent: UnlockCarWidgetIntent())
+            }
+            return iconButton(icon: icon, busy: busy, intent: LockCarWidgetIntent())
+        case "air":
+            return iconButton(icon: icon, busy: busy, intent: AirToggleWidgetIntent())
+        case "start":
+            return iconButton(icon: icon, busy: busy, intent: WidgetStartEngineIntent())
+        case "engineStop":
+            return iconButton(icon: icon, busy: busy, intent: WidgetEngineStopIntent())
+        case "find":
+            return iconButton(icon: icon, busy: busy, intent: WidgetFindCarIntent())
+        case "windowVentilate":
+            return iconButton(icon: icon, busy: busy, intent: WidgetWindowVentilateIntent())
+        case "windowOpen":
+            return iconButton(icon: icon, busy: busy, intent: WidgetWindowOpenIntent())
+        case "windowClose":
+            return iconButton(icon: icon, busy: busy, intent: WidgetWindowCloseIntent())
+        case "sunroofOpen":
+            return iconButton(icon: icon, busy: busy, intent: WidgetSunroofOpenIntent())
+        case "sunroofTilt":
+            return iconButton(icon: icon, busy: busy, intent: WidgetSunroofTiltIntent())
+        case "sunroofClose":
+            return iconButton(icon: icon, busy: busy, intent: WidgetSunroofCloseIntent())
+        case "trunk":
+            return iconButton(icon: icon, busy: busy, intent: WidgetTrunkUnlockIntent())
+        case "seatHeatOn":
+            return iconButton(icon: icon, busy: busy, intent: WidgetSeatHeatOnIntent())
+        case "seatHeatOff":
+            return iconButton(icon: icon, busy: busy, intent: WidgetSeatHeatOffIntent())
+        default:
+            return AnyView(EmptyView())
+        }
+    }
+
+    // MARK: 动作元数据（设置页动作池的组件侧镜像：ID 序与主 App
+    // WidgetButtonsConfig.pool 一致；标签为格内短文案，锁/空调随状态翻转）
+
+    /// 动作 ID → 忙碌标记（与 ControlClient 各 Widget Intent 的 markBusy 一致）
+    private func busyID(_ id: String) -> String {
+        switch id {
+        case "lock": return "lock"
+        case "air": return "air"
+        case "start": return "start"
+        case "engineStop": return "stop"
+        case "find": return "find"
+        case "windowVentilate": return "winVent"
+        case "windowOpen": return "winOpen"
+        case "windowClose": return "winClose"
+        case "sunroofOpen": return "roofOpen"
+        case "sunroofTilt": return "roofTilt"
+        case "sunroofClose": return "roofClose"
+        case "trunk": return "trunk"
+        case "seatHeatOn": return "seatOn"
+        case "seatHeatOff": return "seatOff"
+        default: return id
+        }
+    }
+
+    /// 动作图标：锁格按快照翻转（已锁显示解锁图标、未锁显示上锁图标）
+    private func actionIcon(_ id: String, _ s: Snapshot) -> String {
+        switch id {
+        case "lock": return s.doorLock == "0" ? "lock.open.fill" : "lock.fill"
+        case "air": return "snowflake"
+        case "start": return "power"
+        case "engineStop": return "stop.circle"
+        case "find": return "megaphone.fill"
+        case "windowVentilate": return "wind"
+        case "windowOpen": return "arrow.down.to.line"
+        case "windowClose": return "arrow.up.to.line"
+        case "sunroofOpen": return "sun.max"
+        case "sunroofTilt": return "sun.haze"
+        case "sunroofClose": return "sun.min"
+        case "trunk": return "car.rear.fill"
+        case "seatHeatOn": return "flame.fill"
+        case "seatHeatOff": return "flame"
+        default: return "circle"
+        }
+    }
+
+    /// 动作格内短标签：锁/空调随状态翻转为目标动作，其余恒定
+    private func actionLabel(_ id: String, _ s: Snapshot) -> String {
+        switch id {
+        case "lock": return s.doorLock == "0" ? "解锁" : "上锁"
+        case "air": return s.airState == "0" ? "关空调" : "开空调"
+        case "start": return "启动"
+        case "engineStop": return "熄火"
+        case "find": return "寻车"
+        case "windowVentilate": return "通风"
+        case "windowOpen": return "开窗"
+        case "windowClose": return "关窗"
+        case "sunroofOpen": return "开天窗"
+        case "sunroofTilt": return "翘起"
+        case "sunroofClose": return "关天窗"
+        case "trunk": return "后备箱"
+        case "seatHeatOn": return "加热开"
+        case "seatHeatOff": return "加热关"
+        default: return ""
+        }
+    }
+
+    // 中号（v137 同语言对齐）：左车图 + 车名；右 = 油量主角行（大 % +
+    // 续航）→ 油量条 → 油耗/总里程/状态三项分栏；下排可配置按钮行
     private func mediumView(_ s: Snapshot) -> some View {
-        VStack(spacing: 9) {
+        VStack(spacing: 10) {
             HStack(spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
                     carPic
-                        .frame(height: 58)
+                        .frame(height: 54)
                     Text(carName)
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(ink)
                         .lineLimit(1)
                 }
-                .frame(width: 132, alignment: .leading)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(s.fuelRangeText)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(ink)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
+                .frame(width: 126, alignment: .leading)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(s.oilSurplus)
+                            .font(.system(size: 24, weight: .light))
+                            .foregroundStyle(ink)
+                        Text("% · 续航 \(s.mileageSurplus) km")
+                            .font(.system(size: 11))
+                            .foregroundStyle(sub)
+                            .lineLimit(1)
+                    }
                     fuelBar(s)
-                        .frame(width: 118, height: 4)
-                    Text("油耗 \(s.fuelText)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(sub)
-                        .lineLimit(1)
-                    Text("总里程 \(s.odometer) km · \(s.statusText)")
-                        .font(.system(size: 12))
-                        .foregroundStyle(sub)
-                        .lineLimit(1)
+                        .frame(height: 4)
+                    HStack(spacing: 0) {
+                        miniStat("油耗", s.fuelText)
+                        miniStat("总里程", "\(s.odometer) km")
+                        miniStat("状态", s.statusText)
+                    }
                 }
                 Spacer()
             }
@@ -290,95 +455,198 @@ struct WidgetView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
-    // 大号（v47 美化）：车图 + 车名/车牌/锁车徽章；油量块（量条）；状态行带分隔线；更新时间；5 按钮
+    /// 分栏小数据（值在上、标签在下，与大号 dataCol 同语言的紧凑版）
+    private func miniStat(_ label: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(value)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(ink)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+            Text(label)
+                .font(.system(size: 9.5))
+                .foregroundStyle(sub)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // 大号（v137 重排，治溢出）：旧版头部 84 + 四分隔行 + 更新时间 +
+    // 两排操作行（控制行 + 深链接行）总高超框、上下双向裁切。新版按
+    // 层级收：头部（车图 64 + 车名/车牌/锁车徽章）→ 数据区（油量大字
+    // + 量条做主角，续航/油耗/总里程三栏并排）→ 状态区（车门/车窗
+    // 圆点徽标并排 + 更新时间同行弱化）→ 可配置按钮区收底（最多
+    // 2 排 × 4）。深链接行并入按钮区（锁车动作由控制格覆盖、整组件
+    // 点按仍走 widgetURL 进车况页）；无 Spacer、间距全定值，最坏构成
+    // （2 排按钮）总高 ≈ 326pt，在大号固定框内完整显示
     private func largeView(_ s: Snapshot) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 14) {
                 carPic
-                    .frame(height: 84)
-                VStack(alignment: .leading, spacing: 5) {
+                    .frame(height: 64)
+                VStack(alignment: .leading, spacing: 4) {
                     Text(carName)
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(ink)
                         .lineLimit(1)
                     Text(s.plate)
-                        .font(.system(size: 12))
+                        .font(.system(size: 11.5))
                         .foregroundStyle(sub)
+                        .lineLimit(1)
                     lockPill(s)
                 }
                 Spacer()
             }
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline) {
-                    Text("油量")
-                        .font(.system(size: 12))
-                        .foregroundStyle(sub)
-                    Spacer()
-                    Text("\(s.oilSurplus)% · 续航 \(s.mileageSurplus) km")
-                        .font(.system(size: 12, weight: .medium))
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(s.oilSurplus)
+                        .font(.system(size: 30, weight: .light))
                         .foregroundStyle(ink)
+                    Text("% 油量")
+                        .font(.system(size: 11))
+                        .foregroundStyle(sub)
                 }
                 fuelBar(s)
                     .frame(height: 6)
+                HStack(spacing: 0) {
+                    dataCol("续航", s.mileageSurplus, "km")
+                    Divider().frame(height: 26)
+                    dataCol("油耗", fuelValue(s), "L/100km")
+                    Divider().frame(height: 26)
+                    dataCol("总里程", s.odometer, "km")
+                }
+                .padding(.top, 2)
             }
-            VStack(spacing: 0) {
-                row("油耗", s.fuelText)
-                Divider().opacity(0.55)
-                row("总里程", "\(s.odometer) km")
-                Divider().opacity(0.55)
-                row("车门", s.doorText)
-                Divider().opacity(0.55)
-                row("车窗", s.windowText)
-            }
-            HStack {
+            HStack(spacing: 8) {
+                statusBadge(text: "车门 \(s.doorText)",
+                            tint: s.doorLock == "0" ? mint : (s.doorLock == "1" ? amber : sub))
+                statusBadge(text: "车窗 \(s.windowText)",
+                            tint: s.windowsClosed ? mint : amber)
                 Spacer()
                 Text(updatedText(s))
                     .font(.system(size: 10))
                     .foregroundStyle(Color(white: 0.55))
             }
-            Spacer()
-            controlRow(s)
-            buttonRow([
-                ("lock.open.fill", "解锁", "cherycar://unlock"),
-                ("lock.fill", "上锁", "cherycar://lock"),
-                ("car.fill", "车况", "cherycar://status"),
-                ("location.fill", "位置", "cherycar://location"),
-                ("arrow.clockwise", "刷新", "cherycar://refresh"),
-            ])
+            buttonGrid(s)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .widgetURL(URL(string: "cherycar://status"))
     }
 
-    private func row(_ label: String, _ value: String) -> some View {
-        HStack {
+    /// 油耗纯数值（分栏用：averageFuel 原值，缺失/占位显「—」，单位由分栏带）
+    private func fuelValue(_ s: Snapshot) -> String {
+        let v = s.averageFuel ?? ""
+        return (v.isEmpty || v == "-") ? "—" : v
+    }
+
+    /// 数据分栏（值 + 单位在上、标签在下；三栏等宽、竖分隔线对齐成列）
+    private func dataCol(_ label: String, _ value: String, _ unit: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Text(value)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Text(unit)
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(sub)
+            }
             Text(label)
-                .font(.system(size: 12.5))
+                .font(.system(size: 10))
                 .foregroundStyle(sub)
-            Spacer()
-            Text(value)
-                .font(.system(size: 12.5, weight: .medium))
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+    }
+
+    /// 状态徽标（圆点 + 文案的胶囊，与锁车徽章同语言，替掉旧分隔线列表）
+    private func statusBadge(text: String, tint: Color) -> some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(tint)
+                .frame(width: 6, height: 6)
+            Text(text)
+                .font(.system(size: 10.5, weight: .medium))
                 .foregroundStyle(ink)
         }
-        .padding(.vertical, 7.5)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(Capsule().fill(Color.black.opacity(0.05)))
     }
 
-    /// v97 交互按钮行：点按在扩展进程后台执行车控命令、不打开 App
-    /// （Button(intent:) 挂 ControlClient.swift 里的扩展内 Intent，走凭据
-    /// 镜像自走 ASD 链 + cloudrive 签名；动作后回写快照刷新状态）。
-    /// 格子几何与原 Link 行完全一致（同内边距/圆角/底色），排版高度不变：
-    /// 中号原位替换原深链接行，大号在原行上方新增一行；小号空间不足不加。
-    /// 锁车格按快照 doorLock 显示当前可执行动作（已锁→解锁、未锁→上锁），
-    /// 空调格按快照 airState 显示目标（开着→关空调、关着→开空调）。
+    /// v97 交互按钮行（v137 改可配置）：点按在扩展进程后台执行车控
+    /// 命令、不打开 App（Button(intent:) 挂 ControlClient.swift 里的
+    /// 扩展内 Intent，走凭据镜像自走 ASD 链 + cloudrive 签名；动作后
+    /// 回写快照刷新状态）。渲染集合与顺序 = 设置页「小组件按钮」的
+    /// 选定序（entry.buttons，缺省四件 lock/start/find/air）；中号
+    /// 一排最多 4 格、大号最多 2 排 × 4 格、小号图标行最多 4 个，
+    /// 超出按序截断。锁车格按快照 doorLock 显示当前可执行动作
+    /// （已锁→解锁、未锁→上锁），空调格按 airState 显示目标。
     private func controlRow(_ s: Snapshot) -> some View {
         HStack(spacing: 8) {
-            if s.doorLock == "0" {
-                controlCell("lock.open.fill", "解锁", busy: entry.busy == "lock", intent: UnlockCarWidgetIntent())
-            } else {
-                controlCell("lock.fill", "上锁", busy: entry.busy == "lock", intent: LockCarWidgetIntent())
+            ForEach(Array(entry.buttons.prefix(4)), id: \.self) { id in
+                actionCell(id, s)
             }
-            controlCell("power", "启动", busy: entry.busy == "start", intent: WidgetStartEngineIntent())
-            controlCell("megaphone.fill", "寻车", busy: entry.busy == "find", intent: WidgetFindCarIntent())
-            controlCell("snowflake", s.airState == "0" ? "关空调" : "开空调", busy: entry.busy == "air", intent: AirToggleWidgetIntent())
+        }
+    }
+
+    /// 大号按钮区：最多 8 格、每排 4 格（选定不足 4 个时只有一排）
+    private func buttonGrid(_ s: Snapshot) -> some View {
+        let ids = Array(entry.buttons.prefix(8))
+        let rows = stride(from: 0, to: ids.count, by: 4).map {
+            Array(ids[$0..<min($0 + 4, ids.count)])
+        }
+        return VStack(spacing: 8) {
+            ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                HStack(spacing: 8) {
+                    ForEach(row, id: \.self) { id in
+                        actionCell(id, s)
+                    }
+                }
+            }
+        }
+    }
+
+    /// 文字格工厂（按动作 ID 分发到对应的小组件 Intent；图标/标签/
+    /// 忙碌标识走 actionIcon / actionLabel / busyID 三张共用表）
+    private func actionCell(_ id: String, _ s: Snapshot) -> AnyView {
+        let busy = entry.busy == busyID(id)
+        let icon = actionIcon(id, s)
+        let label = actionLabel(id, s)
+        switch id {
+        case "lock":
+            if s.doorLock == "0" {
+                return AnyView(controlCell(icon, label, busy: busy, intent: UnlockCarWidgetIntent()))
+            }
+            return AnyView(controlCell(icon, label, busy: busy, intent: LockCarWidgetIntent()))
+        case "air":
+            return AnyView(controlCell(icon, label, busy: busy, intent: AirToggleWidgetIntent()))
+        case "start":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetStartEngineIntent()))
+        case "engineStop":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetEngineStopIntent()))
+        case "find":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetFindCarIntent()))
+        case "windowVentilate":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetWindowVentilateIntent()))
+        case "windowOpen":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetWindowOpenIntent()))
+        case "windowClose":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetWindowCloseIntent()))
+        case "sunroofOpen":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSunroofOpenIntent()))
+        case "sunroofTilt":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSunroofTiltIntent()))
+        case "sunroofClose":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSunroofCloseIntent()))
+        case "trunk":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetTrunkUnlockIntent()))
+        case "seatHeatOn":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSeatHeatOnIntent()))
+        case "seatHeatOff":
+            return AnyView(controlCell(icon, label, busy: busy, intent: WidgetSeatHeatOffIntent()))
+        default:
+            return AnyView(EmptyView())
         }
     }
 
@@ -411,24 +679,6 @@ struct WidgetView: View {
         .buttonStyle(.plain)
     }
 
-    private func buttonRow(_ items: [(String, String, String)]) -> some View {
-        HStack(spacing: 8) {
-            ForEach(items, id: \.1) { item in
-                Link(destination: URL(string: item.2)!) {
-                    VStack(spacing: 3) {
-                        Image(systemName: item.0)
-                            .font(.system(size: 16, weight: .light))
-                        Text(item.1)
-                            .font(.system(size: 10))
-                    }
-                    .foregroundStyle(ink)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 8)
-                    .background(Color.black.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-                }
-            }
-        }
-    }
 }
 
 // MARK: - Widget 定义
@@ -444,9 +694,9 @@ struct CarWidget: Widget {
     }
 }
 
-// MARK: - 控制中心控件（v97）
+// MARK: - 控制中心控件（v97 建 4 个，v137 补到 14 个）
 //
-// 四个控件的动作全部由 ControlClient.swift 的扩展内 Intent 在扩展进程
+// 全部控件的动作都由 ControlClient.swift 的扩展内 Intent 在扩展进程
 // 后台执行（凭据镜像 + ASD 链 + cloudrive 签名），点完不打开 App；
 // 开关状态读桌面小组件同一份快照（Provider.load），动作完成后 Intent
 // 会回读车况回写快照，系统随之重读、开关态刷新。
@@ -517,6 +767,130 @@ struct FindCarControl: ControlWidget {
     }
 }
 
+// MARK: - v137 新增 10 个控制中心 Button 控件（有真命令的动作补齐；
+// Intent 全部在 ControlClient.swift、isDiscoverable = false 不进
+// 快捷指令目录；占位 6 个（尾门/方向盘加热/一键升温）不做控件）
+
+struct EngineStopControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.engineStop") {
+            ControlWidgetButton(action: EngineStopIntent()) {
+                Label("熄火", systemImage: "stop.circle")
+            }
+        }
+        .displayName("熄火")
+        .description("远程熄火，不打开 App")
+    }
+}
+
+struct WindowVentilateControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.windowVentilate") {
+            ControlWidgetButton(action: WindowVentilateIntent()) {
+                Label("车窗通风", systemImage: "wind")
+            }
+        }
+        .displayName("车窗通风")
+        .description("车窗通风，不打开 App")
+    }
+}
+
+struct WindowOpenControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.windowOpen") {
+            ControlWidgetButton(action: WindowOpenIntent()) {
+                Label("打开车窗", systemImage: "arrow.down.to.line")
+            }
+        }
+        .displayName("打开车窗")
+        .description("四窗全开，不打开 App")
+    }
+}
+
+struct WindowCloseControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.windowClose") {
+            ControlWidgetButton(action: WindowCloseIntent()) {
+                Label("关闭车窗", systemImage: "arrow.up.to.line")
+            }
+        }
+        .displayName("关闭车窗")
+        .description("关闭车窗，不打开 App")
+    }
+}
+
+struct SunroofOpenControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sunroofOpen") {
+            ControlWidgetButton(action: SunroofOpenIntent()) {
+                Label("打开天窗", systemImage: "sun.max")
+            }
+        }
+        .displayName("打开天窗")
+        .description("打开天窗，不打开 App")
+    }
+}
+
+struct SunroofTiltControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sunroofTilt") {
+            ControlWidgetButton(action: SunroofTiltIntent()) {
+                Label("天窗翘起", systemImage: "sun.haze")
+            }
+        }
+        .displayName("天窗翘起")
+        .description("天窗翘起，不打开 App")
+    }
+}
+
+struct SunroofCloseControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sunroofClose") {
+            ControlWidgetButton(action: SunroofCloseIntent()) {
+                Label("关闭天窗", systemImage: "sun.min")
+            }
+        }
+        .displayName("关闭天窗")
+        .description("关闭天窗，不打开 App")
+    }
+}
+
+struct TrunkControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.trunk") {
+            ControlWidgetButton(action: TrunkUnlockIntent()) {
+                Label("解锁后备箱", systemImage: "car.rear.fill")
+            }
+        }
+        .displayName("解锁后备箱")
+        .description("解锁后备箱，不打开 App")
+    }
+}
+
+struct SeatHeatOnControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.seatHeatOn") {
+            ControlWidgetButton(action: SeatHeatOnIntent()) {
+                Label("打开主驾座椅加热", systemImage: "flame.fill")
+            }
+        }
+        .displayName("打开主驾座椅加热")
+        .description("打开主驾座椅加热，不打开 App")
+    }
+}
+
+struct SeatHeatOffControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.seatHeatOff") {
+            ControlWidgetButton(action: SeatHeatOffIntent()) {
+                Label("关闭主驾座椅加热", systemImage: "flame")
+            }
+        }
+        .displayName("关闭主驾座椅加热")
+        .description("关闭主驾座椅加热，不打开 App")
+    }
+}
+
 @main
 struct CheryCarWidgets: WidgetBundle {
     var body: some Widget {
@@ -525,5 +899,15 @@ struct CheryCarWidgets: WidgetBundle {
         StartEngineControl()
         FindCarControl()
         AirControl()
+        EngineStopControl()
+        WindowVentilateControl()
+        WindowOpenControl()
+        WindowCloseControl()
+        SunroofOpenControl()
+        SunroofTiltControl()
+        SunroofCloseControl()
+        TrunkControl()
+        SeatHeatOnControl()
+        SeatHeatOffControl()
     }
 }

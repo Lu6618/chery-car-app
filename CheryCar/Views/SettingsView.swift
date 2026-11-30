@@ -36,6 +36,9 @@ struct SettingsView: View {
     /// v111 通知设置：「执行结果通知」开关（存 App Group，扩展侧发通知前读；
     /// 缺省 = 开）与系统授权状态（进页 / 开 sheet 时刷新）
     @State private var notifyEnabled = true
+    /// v137 小组件按钮：选定动作 ID 序（存 App Group，进页时读回；
+    /// 每次增删/排序立刻落盘 + 重载组件时间线）
+    @State private var widgetButtonIDs: [String] = WidgetButtonsConfig.defaultIDs
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
 
     /// 结果通知开关的 App Group 落点（与扩展 ControlClient 同组同键）
@@ -45,7 +48,7 @@ struct SettingsView: View {
     /// 弹出设置的项（蓝牙钥匙 / 账号是跳转页，不在此列）
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim, caliper
-        case plate, pin, background, amap, notify, carName, shortcuts
+        case plate, pin, background, amap, notify, carName, shortcuts, widgetButtons
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -62,6 +65,7 @@ struct SettingsView: View {
             case .notify: return "通知"
             case .carName: return "自定义车名"
             case .shortcuts: return "快捷指令"
+            case .widgetButtons: return "小组件按钮"
             }
         }
     }
@@ -95,6 +99,9 @@ struct SettingsView: View {
                     menuRow("快捷指令", value: "22 个动作") {
                         activeSheet = .shortcuts
                     }
+                    menuRow("小组件按钮", value: "\(widgetButtonIDs.count) 个") {
+                        activeSheet = .widgetButtons
+                    }
                     navRow(title: "账号", value: "账号 / 退出登录") { go(.profile) }
                 }
                 .entrance(1)
@@ -109,6 +116,7 @@ struct SettingsView: View {
                 .object(forKey: Self.notifyEnabledKey) as? Bool {
                 notifyEnabled = v
             }
+            widgetButtonIDs = WidgetButtonsConfig.load()
             Task { await refreshAuthStatus() }
         }
         .sheet(item: $activeSheet) { kind in
@@ -269,6 +277,7 @@ struct SettingsView: View {
             case .notify: notifyCard
             case .carName: carNameCard
             case .shortcuts: shortcutsCard
+            case .widgetButtons: widgetButtonsCard
             }
             Spacer(minLength: 0)
         }
@@ -278,6 +287,102 @@ struct SettingsView: View {
         .background(AppBackground())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    // MARK: 小组件按钮（v137：多选 + 拖动排序，存 App Group 立刻生效）
+
+    /// 已选区（按渲染序，行可拖动换位——与九宫格 draggable/dropDestination
+    /// 同口径）+ 全部动作池（点按切换选/不选）；每次增删/排序立刻落盘
+    /// App Group 并重载组件时间线，不用等。截断口径在卡尾注明
+    private var widgetButtonsCard: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("已选按钮 · 拖动排序")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.dimText)
+                    .tracking(1.2)
+                VStack(spacing: 8) {
+                    if widgetButtonIDs.isEmpty {
+                        Text("未选择任何按钮，组件上不显示按钮行")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color.dimText)
+                            .padding(.vertical, 6)
+                    }
+                    ForEach(widgetButtonIDs, id: \.self) { id in
+                        if let item = WidgetButtonsConfig.item(id) {
+                            widgetButtonRow(item, selected: true)
+                                .draggable(id)
+                                .dropDestination(for: String.self) { dropped, _ in
+                                    guard let dragged = dropped.first else { return false }
+                                    swapWidgetButtons(dragged, with: id)
+                                    return true
+                                } isTargeted: { _ in }
+                        }
+                    }
+                }
+                Text("全部动作")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.dimText)
+                    .tracking(1.2)
+                VStack(spacing: 8) {
+                    ForEach(WidgetButtonsConfig.pool) { item in
+                        widgetButtonRow(item, selected: widgetButtonIDs.contains(item.id))
+                    }
+                }
+                Text("中号组件显示前 4 个、大号前 8 个（每排 4 个）、小号前 4 个图标，超出的按顺序截断。")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(Color.dimText)
+            }
+        }
+    }
+
+    private func widgetButtonRow(_ item: WidgetButtonsConfig.Item, selected: Bool) -> some View {
+        Button {
+            toggleWidgetButton(item.id)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: item.icon)
+                    .font(.system(size: 15, weight: .light))
+                    .frame(width: 24)
+                Text(item.name)
+                    .font(.system(size: 14.5))
+                Spacer()
+                Image(systemName: selected ? "checkmark.circle.fill" : "plus.circle")
+                    .font(.system(size: 17))
+                    .foregroundStyle(selected ? Color.mint : Color.dimText)
+            }
+            .foregroundStyle(Color.softWhite)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(Color.softWhite.opacity(selected ? 0.10 : 0.05))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(Color.hairline, lineWidth: 1)
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    private func toggleWidgetButton(_ id: String) {
+        if let idx = widgetButtonIDs.firstIndex(of: id) {
+            widgetButtonIDs.remove(at: idx)
+        } else {
+            widgetButtonIDs.append(id)
+        }
+        WidgetButtonsConfig.save(widgetButtonIDs)
+    }
+
+    /// 拖放落位：与九宫格 swapTiles 同口径，交换两项并立刻落盘
+    private func swapWidgetButtons(_ dragged: String, with target: String) {
+        guard dragged != target,
+              let from = widgetButtonIDs.firstIndex(of: dragged),
+              let to = widgetButtonIDs.firstIndex(of: target) else { return }
+        widgetButtonIDs.swapAt(from, to)
+        WidgetButtonsConfig.save(widgetButtonIDs)
     }
 
     // MARK: 色圈（车漆与背景色共用）

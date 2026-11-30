@@ -62,3 +62,56 @@ enum WidgetBridge {
         WidgetCenter.shared.reloadAllTimelines()
     }
 }
+
+/// 小组件按钮配置（v137，设置页「小组件按钮」）：用户选哪些动作、
+/// 什么顺序，存 App Group 供小组件 Provider 读（组件侧 Provider
+/// .loadButtons 同键同缺省）；每次变更立刻 reloadAllTimelines 生效。
+/// 动作池 = 扩展内已实现的真命令动作（与组件侧 knownButtons 一致），
+/// 占位动作（尾门/方向盘加热/一键升温）不进池。缺省 = 现状四件。
+enum WidgetButtonsConfig {
+    static let key = "widgetButtons.v1"
+    static let defaultIDs = ["lock", "start", "find", "air"]
+
+    struct Item: Identifiable {
+        let id: String
+        let name: String
+        let icon: String
+    }
+
+    /// 动作池（顺序 = 设置页「全部动作」的陈列序）
+    static let pool: [Item] = [
+        Item(id: "lock", name: "锁车开关", icon: "lock.fill"),
+        Item(id: "air", name: "空调开关", icon: "snowflake"),
+        Item(id: "start", name: "远程启动", icon: "power"),
+        Item(id: "engineStop", name: "熄火", icon: "stop.circle"),
+        Item(id: "find", name: "寻车", icon: "megaphone.fill"),
+        Item(id: "windowVentilate", name: "车窗通风", icon: "wind"),
+        Item(id: "windowOpen", name: "打开车窗", icon: "arrow.down.to.line"),
+        Item(id: "windowClose", name: "关闭车窗", icon: "arrow.up.to.line"),
+        Item(id: "sunroofOpen", name: "打开天窗", icon: "sun.max"),
+        Item(id: "sunroofTilt", name: "天窗翘起", icon: "sun.haze"),
+        Item(id: "sunroofClose", name: "关闭天窗", icon: "sun.min"),
+        Item(id: "trunk", name: "解锁后备箱", icon: "car.rear.fill"),
+        Item(id: "seatHeatOn", name: "打开主驾座椅加热", icon: "flame.fill"),
+        Item(id: "seatHeatOff", name: "关闭主驾座椅加热", icon: "flame"),
+    ]
+
+    static func item(_ id: String) -> Item? { pool.first { $0.id == id } }
+
+    /// 当前选定序：键不存在 → 缺省四件；存在（含空数组）→ 照存的读
+    /// （空 = 用户明确一个都不要），顺手滤掉已下线的 ID
+    static func load() -> [String] {
+        guard let defaults = UserDefaults(suiteName: WidgetBridge.groupID),
+              let arr = defaults.array(forKey: key) as? [String] else {
+            return defaultIDs
+        }
+        let valid = Set(pool.map(\.id))
+        return arr.filter { valid.contains($0) }
+    }
+
+    static func save(_ ids: [String]) {
+        guard let defaults = UserDefaults(suiteName: WidgetBridge.groupID) else { return }
+        defaults.set(ids, forKey: key)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+}
