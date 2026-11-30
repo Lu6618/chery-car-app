@@ -774,6 +774,15 @@ enum WidgetCarClient {
         }
         guard var cond = fetched else { return }
         for (k, v) in optimistic { cond[k] = v }
+        storeSnapshot(cond: cond, defaults: defaults)
+        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// 快照落盘（refreshSnapshot 与 v148 组件自拉共用）：字段口径与
+    /// 主 App WidgetBridge.write 一致（含 v141 的 engineState /
+    /// sunroofOperateState / dSeatHeatingState）；车名 / 车牌不在车况
+    /// 里，沿用旧快照的值（无旧快照时留空）。
+    private static func storeSnapshot(cond: [String: Any], defaults: UserDefaults) {
         func s(_ key: String) -> String { stringify(cond[key]) }
         var carName = "", plate = ""
         if let oldData = defaults.data(forKey: snapshotKey),
@@ -803,7 +812,17 @@ enum WidgetCarClient {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: snap) else { return }
         defaults.set(data, forKey: snapshotKey)
-        WidgetCenter.shared.reloadAllTimelines()
+    }
+
+    /// v148 组件自拉（Provider.getTimeline 专用）：单次只读拉取最新
+    /// 车况合并写回快照。失败（无网 / 会话过期 / 解析失败）静默返回，
+    /// 调用方回退现有快照出 entry。不做 optimistic 轮询（无动作上下
+    /// 文）、不调 reloadAllTimelines（调用方正在构建 timeline，自触
+    /// 发重载会成环）。只更新数字快照；车图仍由主 App 渲染。
+    static func refreshSnapshotForTimeline(_ c: Creds) async {
+        guard let defaults = UserDefaults(suiteName: groupID),
+              let cond = try? await getCondition(c) else { return }
+        storeSnapshot(cond: cond, defaults: defaults)
     }
 }
 

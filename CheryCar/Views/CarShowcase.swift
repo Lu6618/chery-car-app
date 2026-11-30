@@ -2026,20 +2026,29 @@ private struct SceneCarView: UIViewRepresentable {
             // 在机盖下表面最低点 0.82 之下、不打架）
             let sink = bb.max.y - 0.60
 
-            // 兜底平板（y 0.40）：按机盖 bbox 尺寸放大到整幅开口，纯深灰
-            // 哑光、无字无件；低于克隆最低点（前唇 ≈0.42）、高于舱底
-            // 底盘面（≈0.20），只挡斜角下边缘万一露出的黑洞
+            // 兜底平板（y 0.40）：纯深灰哑光、无字无件；低于克隆最低点
+            //（前唇 ≈0.42）、高于舱底底盘面（≈0.20），只挡斜角下边缘
+            // 万一露出的黑洞。
+            // v148 修正（Lu 12:20 截图：前保险杠两角各探出一块深色板）：
+            // 旧版按机盖 bbox 全尺寸矩形做（×1.0），但平板高度（0.40）
+            // 处车体截面比机盖高度处窄、短——usd-core 同帧实测：该高度
+            // 车角带内车体最前只到 z≈1.98、z>1.95 时 |x|≤0.66，而矩形
+            // 前角在 (±0.705, 2.047)，两角各探出约 0.1（克隆盖板本体
+            // 前带仅 ±0.528、不探出，元凶就是这块兜底平板）。改足迹
+            // 内缩：宽 ×0.84、长 ×0.86、中心再向后移 0.02 倍长——前角
+            // 落到 (±0.59, ≈1.96)，回到该高度车体轮廓内；平板只作
+            // 底部封口，边缘内缩出的窄缝被翼子板内衬与克隆盖板遮挡。
             let backMat = SCNMaterial()
             backMat.lightingModel = .physicallyBased
             backMat.diffuse.contents = charcoal
             backMat.roughness.contents = 0.7
             backMat.metalness.contents = 0.05
             backMat.isDoubleSided = true
-            let back = SCNNode(geometry: SCNPlane(width: CGFloat(bb.max.x - bb.min.x),
-                                                  height: CGFloat(bb.max.z - bb.min.z)))
+            let back = SCNNode(geometry: SCNPlane(width: CGFloat((bb.max.x - bb.min.x) * 0.84),
+                                                  height: CGFloat((bb.max.z - bb.min.z) * 0.86)))
             back.geometry?.materials = [backMat]
             back.name = "enginebayBackPlate"
-            back.position = SCNVector3(cx, 0.40, cz)
+            back.position = SCNVector3(cx, 0.40, cz - (bb.max.z - bb.min.z) * 0.02)
             back.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
             carRoot.addChildNode(back)
 

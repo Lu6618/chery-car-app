@@ -213,6 +213,22 @@ struct Provider: TimelineProvider {
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+        // v148 组件自拉（Lu 定）：构建 entry 前先用 SharedCreds 镜像会话
+        // 在扩展内只读拉一次最新车况、按 WidgetBridge 同口径合并写回
+        // 快照，再用新快照建 entry；不再只被动等主 App 写快照。
+        // 失败一律静默回退现有快照（无凭据 / 网络失败 / 会话过期都不让
+        // 组件空白或报错）；信号量等约 9 秒封顶，超时即用旧快照出
+        // entry。刷新节奏维持 .after 30 分钟（系统组件刷新预算内）；
+        // getSnapshot 不拉取、维持读现有快照。自拉只更新数字快照，
+        // 车图仍由主 App 渲染（图的新鲜度维持现状）。
+        if let creds = WidgetCarClient.loadCreds() {
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                await WidgetCarClient.refreshSnapshotForTimeline(creds)
+                sem.signal()
+            }
+            _ = sem.wait(timeout: .now() + 9)
+        }
         let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
                           busy: Self.busyAction(), buttons: Self.loadButtons(),
                           dataIDs: Self.loadDataIDs())
