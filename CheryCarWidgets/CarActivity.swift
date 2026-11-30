@@ -41,6 +41,29 @@ struct CarControlActivityAttributes: ActivityAttributes {
     var actionTitle: String
     /// 动作图标 SF Symbol（与组件按钮图标同名）
     var actionIcon: String
+    /// v151 车辆语境行（岛展开面 / 锁屏面的第三级字阶）：
+    /// 「车名 · 车牌」，begin() 时从 App Group 快照拼装；快照
+    /// 缺失时为空串，呈现层整行隐藏。v150 存量活动没有这个
+    /// 字段，下方自定义解码用 decodeIfPresent 兜底，不让旧
+    /// 活动在升级后解码失败变白板。
+    var vehicleContext: String = ""
+
+    private enum CodingKeys: String, CodingKey {
+        case actionTitle, actionIcon, vehicleContext
+    }
+
+    init(actionTitle: String, actionIcon: String, vehicleContext: String = "") {
+        self.actionTitle = actionTitle
+        self.actionIcon = actionIcon
+        self.vehicleContext = vehicleContext
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        actionTitle = try c.decode(String.self, forKey: .actionTitle)
+        actionIcon = try c.decode(String.self, forKey: .actionIcon)
+        vehicleContext = try c.decodeIfPresent(String.self, forKey: .vehicleContext) ?? ""
+    }
 }
 
 enum CarActivityManager {
@@ -55,8 +78,9 @@ enum CarActivityManager {
         for old in Activity<CarControlActivityAttributes>.activities {
             await old.end(old.content, dismissalPolicy: .immediate)
         }
-        let attributes = CarControlActivityAttributes(actionTitle: actionTitle,
-                                                      actionIcon: actionIcon)
+        let attributes = CarControlActivityAttributes(
+            actionTitle: actionTitle, actionIcon: actionIcon,
+            vehicleContext: currentVehicleContext())
         let content = ActivityContent(
             state: CarControlActivityAttributes.ContentState(phase: .executing, message: "执行中…"),
             staleDate: Date().addingTimeInterval(120))
@@ -74,6 +98,19 @@ enum CarActivityManager {
                 phase: success ? .succeeded : .failed, message: message),
             staleDate: nil)
         await activity.end(content, dismissalPolicy: .after(Date().addingTimeInterval(4)))
+    }
+
+    /// v151 车辆语境：从 App Group 快照（与 WidgetBridge.write
+    /// 同一份 snapshot.v1）读车名 / 车牌拼「车名 · 车牌」；任一
+    /// 缺失就只用另一个，都缺失返回空串（呈现层整行隐藏）。
+    private static func currentVehicleContext() -> String {
+        guard let defaults = UserDefaults(suiteName: WidgetCarClient.groupID),
+              let data = defaults.data(forKey: WidgetCarClient.snapshotKey),
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        else { return "" }
+        let name = (obj["carName"] as? String) ?? ""
+        let plate = (obj["plate"] as? String) ?? ""
+        return [name, plate].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     /// 失败原因摘要（岛面/锁屏空间有限）：取首行、超长截断；
