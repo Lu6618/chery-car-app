@@ -8,8 +8,9 @@ import UserNotifications
 /// v89 收纳式改版（Lu 定）：每项平时只显示一个按钮（项名 + 当前值摘要），
 /// 点按才弹 sheet 进行设置；「车模设置」六项（模型大小 / 车身颜色 /
 /// 内饰颜色 / 氛围灯颜色 / 轮毂颜色 / 卡钳颜色）做成一行三个的按钮网格；
-/// 玻璃膜深浅整项删除（玻璃不透明度固定 0.92）；蓝牙钥匙 / 账号本来就是
-/// 跳转页，保持整行按钮跳转。与「我的」页共用同一套 AppStorage，实时同步。
+/// 玻璃膜深浅整项删除（玻璃不透明度固定 0.92）；蓝牙钥匙 / 个人中心
+/// （v149 前叫「账号」）本来就是跳转页，保持整行按钮跳转。与「我的」
+/// 页共用同一套 AppStorage，实时同步。
 /// v138：「卡钳颜色」入口删除（app.caliperColor 已存值与上色代码保留、
 /// 继续生效，只删入口），原位换「灯光设置」——不是 sheet，点按直接循环
 /// 首页外观光照的灯数量（1/2/3 盏，存 app.lightCount，默认 2）。
@@ -70,7 +71,7 @@ struct SettingsView: View {
     private static let notifyGroupID = "group.8c6ed0795f944b89.5"
     private static let notifyEnabledKey = "notify.enabled.v1"
 
-    /// 弹出设置的项（蓝牙钥匙 / 账号是跳转页，不在此列）
+    /// 弹出设置的项（蓝牙钥匙 / 个人中心是跳转页，不在此列）
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim
         case plate, pin, background, amap, notify, carName, shortcuts, widgetButtons
@@ -100,8 +101,12 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                modelSection
+                // v149：个人中心入口置顶为设置页第一项（原在列表
+                // 末尾的「账号」行，Lu 改名「个人中心」并要求置顶）
+                navRow(title: "个人中心", value: "车辆 · 账号 · 关于") { go(.profile) }
                     .entrance(0)
+                modelSection
+                    .entrance(1)
                 VStack(spacing: 10) {
                     menuRow("车牌号码", value: plateNumber.isEmpty ? "账号车牌" : plateNumber) {
                         activeSheet = .plate
@@ -135,9 +140,8 @@ struct SettingsView: View {
                     menuRow("车模姿态", value: poseSummary) {
                         activeSheet = .carPose
                     }
-                    navRow(title: "账号", value: "账号 / 退出登录") { go(.profile) }
                 }
-                .entrance(1)
+                .entrance(2)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
@@ -241,7 +245,7 @@ struct SettingsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    /// 整行跳转按钮（蓝牙钥匙 / 账号：目标是页面而非弹窗，保持跳转）。
+    /// 整行跳转按钮（蓝牙钥匙 / 个人中心：目标是页面而非弹窗，保持跳转）。
     /// v118：去掉这两项原有的图标——其他设置项都没有图标，整页统一无图标
     private func navRow(title: String, value: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {

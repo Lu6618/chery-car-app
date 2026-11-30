@@ -1,4 +1,5 @@
 import Foundation
+import CommonCrypto
 
 /// 奇瑞车控（雄狮智云 Lion Cloud）协议层 —— 与 Scripting 原型 api.ts 逐行对照移植。
 /// 链路：短信登录 → getTspSdkToken 换 sdk_token → cloudrive 状态/控制（SHA-256 签名）
@@ -175,6 +176,190 @@ enum CheryAPI {
         if sess.dtspId.isEmpty { throw APIError(message: "getTspSdkToken 没返回 dtspUserId") }
         saveSession(sess)
         return sess
+    }
+
+    // MARK: - 每日签到（消费端任务中心，v149）
+
+    /// 签到状态查询结果（只读三件套，任一失败只缺对应字段；
+    /// reachable = 至少一件成功——全失败多半是 token 失效/无网）
+    struct CheckinStatus {
+        var points: Int?
+        var streak: Int?
+        var signedToday: Bool?
+        var reachable = false
+    }
+
+    /// 消费端加密通道的 AES-256 密钥：官方消费端 App 内置的同
+    /// 一枚（与 Lu 的积分自动化仓库 Lu6618/chery-auto-task 的
+    /// src/daily.py 里 AES_KEY 逐字一致）——encryptParam 通道
+    /// 靠它构造，没有第二把
+    private static let consumerAESKey = Data(base64Encoded: "vVfnp9ozfDQyonMKuqgZUWjtdV+7PtBqtMCwJqz2HKQ=")!
+
+    /// 消费端 App 请求头（与 daily.py APP_HEADERS 同口径；host
+    /// 由 URLSession 按 URL 自动带，不手写）
+    private static let consumerAppHeaders: [String: String] = [
+        "user-agent": "Dart/2.19 (dart:io)",
+        "appversioncode": "26030901",
+        "accept": "application/json, text/plain, */*",
+        "appversion": "3.6.9",
+        "accept-language": "zh-CN,zh;q=0.9",
+        "content-type": "application/json; charset=UTF-8",
+        "agent": "android",
+        "encryptflag": "true",
+        "request-channel": "app",
+    ]
+
+    /// AES-256-CBC + PKCS7 加密 → base64(IV ‖ 密文)，再把 "+"
+    /// 换成 "-"（与 daily.py aes_encrypt 逐项一致：随机 16B IV
+    /// 前置、PKCS7 填充）
+    private static func consumerAESEncrypt(_ plaintext: String) -> String? {
+        let key = consumerAESKey
+        // 随机 IV（系统加密级随机源，与 daily.py 的 secrets 同级）
+        var rng = SystemRandomNumberGenerator()
+        let iv = Data((0..<kCCBlockSizeAES128).map { _ in
+            UInt8.random(in: UInt8.min...UInt8.max, using: &rng)
+        })
+        let src = Data(plaintext.utf8)
+        var out = Data(count: src.count + kCCBlockSizeAES128)
+        var outLen = 0
+        let status = key.withUnsafeBytes { keyPtr in
+            iv.withUnsafeBytes { ivPtr in
+                src.withUnsafeBytes { srcPtr in
+                    out.withUnsafeMutableBytes { outPtr in
+                        CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES),
+                                CCOptions(kCCOptionPKCS7Padding),
+                                keyPtr.baseAddress, key.count, ivPtr.baseAddress,
+                                srcPtr.baseAddress, src.count,
+                                outPtr.baseAddress, out.count, &outLen)
+                    }
+                }
+            }
+        }
+        guard status == kCCSuccess else { return nil }
+        out.count = outLen
+        return (iv + out).base64EncodedString().replacingOccurrences(of: "+", with: "-")
+    }
+
+    /// 与 Python urllib.parse.quote(s, safe="") 同口径的百分号
+    /// 编码：只放行字母数字与 -._~，其余全编码
+    private static func consumerQuote(_ s: String) -> String {
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: "-._~")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    /// encryptParam 参数（daily.py enc_token）：把
+    /// "access_token=<token>" 整串加密后 quote
+    private static func consumerEncParam(token: String) -> String? {
+        consumerAESEncrypt("access_token=" + token).map(consumerQuote)
+    }
+
+    /// 加密 POST（daily.py enc_post 同构）：URL 带 encryptParam，
+    /// 体是加密后的紧凑 JSON；响应为明文 JSON
+    private static func consumerEncPost(_ path: String, token: String,
+                                        payload: [(String, Any)]) async throws -> [String: Any] {
+        guard let param = consumerEncParam(token: token),
+              let body = consumerAESEncrypt(orderedJSON(payload)) else {
+            throw APIError(message: "签到请求加密失败")
+        }
+        let r = try await http("\(consumer)\(path)?encryptParam=\(param)",
+                               method: "POST", headers: consumerAppHeaders, body: body)
+        guard let json = r.json else {
+            throw APIError(message: "签到接口无有效响应 HTTP \(r.status)")
+        }
+        return json
+    }
+
+    /// 加密 GET（daily.py enc_get 同构）
+    private static func consumerEncGet(_ path: String, token: String) async throws -> [String: Any] {
+        guard let param = consumerEncParam(token: token) else {
+            throw APIError(message: "签到请求加密失败")
+        }
+        let r = try await http("\(consumer)\(path)?encryptParam=\(param)",
+                               method: "GET", headers: consumerAppHeaders, body: nil)
+        guard let json = r.json else {
+            throw APIError(message: "签到状态接口无有效响应 HTTP \(r.status)")
+        }
+        return json
+    }
+
+    /// 加密 GET（整串查询加密版，daily.py sign_box_status 的
+    /// enc_get_full 同构）：把 "access_token=…&k=v…" 整串加密
+    /// 后作 encryptParam
+    private static func consumerEncGetFullQuery(_ path: String, token: String,
+                                                extra: [(String, String)]) async throws -> [String: Any] {
+        var q = "access_token=" + token
+        for (k, v) in extra { q += "&\(k)=\(v)" }
+        guard let param = consumerAESEncrypt(q).map(consumerQuote) else {
+            throw APIError(message: "签到请求加密失败")
+        }
+        let r = try await http("\(consumer)\(path)?encryptParam=\(param)",
+                               method: "GET", headers: consumerAppHeaders, body: nil)
+        guard let json = r.json else {
+            throw APIError(message: "签到状态接口无有效响应 HTTP \(r.status)")
+        }
+        return json
+    }
+
+    /// taskDoneFlag 的真值判定（类型未定：Bool / NSNumber /
+    /// 字符串都收）
+    private static func doneFlag(_ v: Any?) -> Bool {
+        if let b = v as? Bool { return b }
+        if let n = v as? NSNumber { return n.intValue != 0 }
+        if let s = v as? String { return s == "true" || s == "1" }
+        return false
+    }
+
+    /// 查签到状态（只读，与 daily.py 同接口）：
+    /// 积分 = GET /web/user/current/details（明文 access_token，
+    /// data.pointAccount.payableBalance）；连续天数 = 加密 GET
+    /// /web/task/record/sign-in/lottery?taskCode=SignUpLottery03
+    /// （data.continualDays）；今日已签 = 加密 GET
+    /// /web/task/list/equity-point 里「日常任务」组中名字含
+    /// 「签到」的任务的 taskDoneFlag
+    static func fetchCheckinStatus(token: String) async -> CheckinStatus {
+        var out = CheckinStatus()
+        if let r = try? await http("\(consumer)/web/user/current/details?access_token=\(token)&terminal=3",
+                                   method: "GET",
+                                   headers: ["User-Agent": "Dart/2.19 (dart:io)",
+                                             "Accept": "application/json, text/plain, */*"],
+                                   body: nil),
+           let data = r.json?["data"] as? [String: Any] {
+            out.reachable = true
+            if let pa = data["pointAccount"] as? [String: Any],
+               let bal = pa["payableBalance"] as? NSNumber {
+                out.points = bal.intValue
+            }
+        }
+        if let j = try? await consumerEncGetFullQuery("/web/task/record/sign-in/lottery",
+                                                      token: token,
+                                                      extra: [("taskCode", "SignUpLottery03")]),
+           let data = j["data"] as? [String: Any],
+           let d = data["continualDays"] as? NSNumber {
+            out.reachable = true
+            out.streak = d.intValue
+        }
+        if let j = try? await consumerEncGet("/web/task/list/equity-point", token: token),
+           let groups = j["data"] as? [[String: Any]] {
+            out.reachable = true
+            for g in groups where stringify(g["taskTypeName"]) == "日常任务" {
+                for t in (g["taskList"] as? [[String: Any]] ?? [])
+                where stringify(t["taskName"]).contains("签到") {
+                    out.signedToday = doneFlag(t["taskDoneFlag"])
+                }
+            }
+        }
+        return out
+    }
+
+    /// 执行签到（daily.py trigger("SJ10002")）：POST
+    /// /web/event/trigger，体 {"eventCode":"SJ10002"}；成功 =
+    /// 响应 status 200，message 为服务端原文（失败原样上抛，
+    /// 不伪装成功）
+    static func performCheckin(token: String) async throws -> (ok: Bool, message: String) {
+        let j = try await consumerEncPost("/web/event/trigger", token: token,
+                                          payload: [("eventCode", "SJ10002")])
+        return (is200(j["status"]), stringify(j["message"]))
     }
 
     // MARK: - cloudrive（状态 / 控制）

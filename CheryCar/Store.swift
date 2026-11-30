@@ -1,6 +1,18 @@
 import Foundation
 import CoreLocation
 
+/// 每日签到展示状态（v149）：个人中心页头签到入口读它——
+/// phase 是今日签到状态，points/streak 为最近一次查到的积分
+/// 与连续签到天数，message 放失败原因/服务端原文（只在个人
+/// 中心呈现，不弹窗）
+struct CheckinInfo: Equatable {
+    enum Phase: Equatable { case unknown, checking, unsigned, signed, failed }
+    var phase: Phase = .unknown
+    var points: Int?
+    var streak: Int?
+    var message: String?
+}
+
 /// 全局状态：调用时机与 Scripting 原型 index.tsx 保持一致
 /// （进 App 自动拉状态、控制成功后自动刷新、PIN 验证后 10 分钟免输）。
 /// 临时输入的 PIN 只在内存中短暂存在、验证完成立即丢弃；jtwToken 同样只存内存。
@@ -21,6 +33,9 @@ final class AppStore: ObservableObject {
         case failed(String)
     }
     @Published var doorPhase: DoorPhase = .idle
+    /// 每日签到状态（v149，逻辑见文件后部签到段）
+    @Published var checkin = CheckinInfo()
+    private var checkinRunning = false
     @Published var pinSheetPresented = false
     @Published var pinError: String?
     @Published var pinVerifying = false
@@ -40,6 +55,14 @@ final class AppStore: ObservableObject {
 
     init() {
         session = CheryAPI.loadSession()
+        // v149：签到展示先用本地缓存顶上（积分/连续天数/今日已签），
+        // 前台自动流随后用服务端值刷新
+        let ud = UserDefaults.standard
+        if let p = ud.object(forKey: "checkin.points") as? Int { checkin.points = p }
+        if let s = ud.object(forKey: "checkin.streak") as? Int { checkin.streak = s }
+        if ud.string(forKey: "checkin.successDay") == Self.checkinDayString(Date()) {
+            checkin.phase = .signed
+        }
         if let session {
             // v97 回填：本版之前登录的用户镜像还是空的，启动时把存量
             // 会话 + 预存 PIN 同步一次，控制中心 / 小组件按钮立刻可用
@@ -67,6 +90,7 @@ final class AppStore: ObservableObject {
             let sess = try await CheryAPI.loginAndBootstrap(phone: phone, code: code)
             session = sess
             await refresh()
+            autoCheckinIfNeeded()
         } catch {
             loginError = (error as? APIError)?.message ?? error.localizedDescription
         }
@@ -81,6 +105,135 @@ final class AppStore: ObservableObject {
         jtwUntil = nil
         pinVerified = false
         doorPhase = .idle
+        // v149：签到状态与缓存随账号清除，换账号不串
+        checkin = CheckinInfo()
+        let ud = UserDefaults.standard
+        for k in ["checkin.successDay", "checkin.lastAttempt", "checkin.points", "checkin.streak"] {
+            ud.removeObject(forKey: k)
+        }
+    }
+
+    // MARK: - 每日签到（v149）
+
+    /// 本地日期串（设备时区）：签到按自然日判断，跨天自动重置
+    private static func checkinDayString(_ d: Date) -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone.current
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: d)
+    }
+
+    /// 自动签到入口：每次进前台（CheryCarApp 的 scenePhase）与
+    /// 登录成功后调用。今天已成功（本地记录）→ 直接呈已签、不
+    /// 打接口；上次失败距今 <30 分钟 → 节流跳过（不刷接口，也
+    /// 不锁死一整天：满 30 分钟后下次进前台再试）。执行全程
+    /// 异步，绝不阻塞启动与首页；失败不弹窗，只把状态留在
+    /// checkin 里供个人中心入口呈现与手动重试
+    func autoCheckinIfNeeded() {
+        guard session != nil else { return }
+        let ud = UserDefaults.standard
+        if ud.string(forKey: "checkin.successDay") == Self.checkinDayString(Date()) {
+            if checkin.phase != .signed { checkin.phase = .signed }
+            return
+        }
+        if let last = ud.object(forKey: "checkin.lastAttempt") as? Double,
+           Date().timeIntervalSince1970 - last < 1800 { return }
+        runCheckinFlow()
+    }
+
+    /// 手动签到/重试（个人中心签到入口点击）：不受 30 分钟节流
+    /// 限制；流程内部仍先查服务端状态，已签只记录不重复调
+    func manualCheckin() {
+        guard session != nil, !checkinRunning else { return }
+        runCheckinFlow()
+    }
+
+    /// 个人中心打开时刷新展示（只读）：查服务端三件套更新积分/
+    /// 连续天数/今日状态，不触发签到（签到归自动流与手动按钮）。
+    /// 服务端说已签 → 顺手落本地成功记录，自动流今天不再跑
+    func refreshCheckinDisplay() {
+        guard let sess = session, !checkinRunning else { return }
+        let token = sess.accessToken
+        Task { [weak self] in
+            guard let self else { return }
+            let st = await CheryAPI.fetchCheckinStatus(token: token)
+            mergeCheckinStatus(st)
+            if st.signedToday == true {
+                markCheckinSuccess()
+                checkin.phase = .signed
+            } else if st.reachable {
+                if checkin.phase != .signed { checkin.phase = .unsigned }
+            } else if checkin.phase == .unknown {
+                checkin.phase = .failed
+                checkin.message = "签到状态查询失败，请检查网络或重新登录"
+            }
+        }
+    }
+
+    /// 签到主流程（自动/手动共用）：先查服务端状态——已签（如
+    /// 已在官方 App 签过）只落记录、不重复调签到；未签才调
+    /// SJ10002；签后再刷一次积分数。失败一律记尝试时间（自动
+    /// 流据此节流）+ 状态置 failed，原因原样保留
+    private func runCheckinFlow() {
+        guard let sess = session, !checkinRunning else { return }
+        checkinRunning = true
+        checkin.phase = .checking
+        let token = sess.accessToken
+        Task { [weak self] in
+            guard let self else { return }
+            defer { checkinRunning = false }
+            let st = await CheryAPI.fetchCheckinStatus(token: token)
+            mergeCheckinStatus(st)
+            if st.signedToday == true {
+                markCheckinSuccess()
+                checkin.phase = .signed
+                checkin.message = nil
+                return
+            }
+            guard st.reachable else {
+                noteCheckinFailure("签到状态查询失败，请检查网络或重新登录")
+                return
+            }
+            do {
+                let r = try await CheryAPI.performCheckin(token: token)
+                if r.ok {
+                    markCheckinSuccess()
+                    checkin.phase = .signed
+                    checkin.message = nil
+                    let st2 = await CheryAPI.fetchCheckinStatus(token: token)
+                    mergeCheckinStatus(st2)
+                } else {
+                    noteCheckinFailure(r.message.isEmpty ? "签到失败" : r.message)
+                }
+            } catch {
+                noteCheckinFailure((error as? APIError)?.message ?? "签到失败，请稍后重试")
+            }
+        }
+    }
+
+    private func mergeCheckinStatus(_ st: CheryAPI.CheckinStatus) {
+        let ud = UserDefaults.standard
+        if let p = st.points {
+            checkin.points = p
+            ud.set(p, forKey: "checkin.points")
+        }
+        if let s = st.streak {
+            checkin.streak = s
+            ud.set(s, forKey: "checkin.streak")
+        }
+    }
+
+    private func markCheckinSuccess() {
+        UserDefaults.standard.set(Self.checkinDayString(Date()),
+                                  forKey: "checkin.successDay")
+    }
+
+    private func noteCheckinFailure(_ message: String) {
+        UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                  forKey: "checkin.lastAttempt")
+        checkin.phase = .failed
+        checkin.message = message
     }
 
     // MARK: - 状态

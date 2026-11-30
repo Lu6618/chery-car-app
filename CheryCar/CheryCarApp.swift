@@ -25,6 +25,10 @@ struct CheryCarApp: App {
                     // 每次进后台排下一次后台刷新（v83；任务被唤醒时也会
                     // 在处理开头先排下一次，链条双保险）
                     if phase == .background { BackgroundRefresh.schedule() }
+                    // 每日签到（v149）：每次进前台检查一次——今天没
+                    // 签过才异步执行（先查服务端状态，已签不重复
+                    // 调），失败自动节流，绝不阻塞启动/首页显示
+                    if phase == .active { store.autoCheckinIfNeeded() }
                 }
         }
     }
