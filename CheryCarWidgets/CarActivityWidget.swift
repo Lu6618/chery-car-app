@@ -80,12 +80,18 @@ struct CarControlLiveActivity: Widget {
             .activitySystemActionForegroundColor(.white)
         } dynamicIsland: { context in
             DynamicIsland {
+                // 垂直居中（v152）：展开区高度由系统给定（顶部已
+                // 让位摄像头），三区内容各自 frame 撑满区域高度，
+                // 内容在撑满的框内居中——图标 / 字阶 / 徽章落在同
+                // 一水平中线、整行位于可用区正中，不再顶对齐在
+                // 上方留一截黑。不用 padding 硬顶。
                 DynamicIslandExpandedRegion(.leading) {
                     Image("AppIconMark")
                         .resizable()
                         .scaledToFill()
                         .frame(width: 58, height: 58)
                         .clipShape(RoundedRectangle(cornerRadius: 13))
+                        .frame(maxHeight: .infinity)
                 }
                 DynamicIslandExpandedRegion(.center) {
                     VStack(alignment: .leading, spacing: 4) {
@@ -105,10 +111,12 @@ struct CarControlLiveActivity: Widget {
                                 .minimumScaleFactor(0.85)
                         }
                     }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
                     statusMedallion(context.state.phase,
                                     icon: context.attributes.actionIcon, diameter: 46)
+                        .frame(maxHeight: .infinity)
                 }
             } compactLeading: {
                 Image(systemName: context.attributes.actionIcon)
