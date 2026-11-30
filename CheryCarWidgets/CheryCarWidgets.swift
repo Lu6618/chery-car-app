@@ -601,16 +601,20 @@ struct WidgetView: View {
         let gridIDs = Array(entry.dataIDs.prefix(6))
         return GeometryReader { _ in
             VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
+                // v149（Lu 13:04/13:05 两度定）：头部高度以车图高为准
+                // 在 HStack 与信息列两级同时钉死；信息列先右移落位
+                // ——列内三项改右对齐、右边缘贴容器右边线（与下方
+                // 数据网格末列的右边缘同线），然后三项（车名两行整
+                // 体 / 车牌 / 锁车徽标）在这个靠右位置上用 Spacer
+                // 沿全高向下等距散开。v143 的左对齐 + 只在列框上
+                // 钉高：短项右边缘离右边距还差一截、整列看着悬在
+                // 中间，且紧凑档下 Spacer 被压到下限、分布看不见
+                HStack(alignment: .top, spacing: 10) {
                     carPic
                         .frame(height: compact ? 80 : 104)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    // v143（Lu 定）：信息列加宽（100→124）容两行车名；
-                    // 车名（两行）/ 车牌 / 锁车徽标三项在列高（= 车图
-                    // 高）内用等距 Spacer 纵向均匀分布，不再挤在顶部
-                    // 一团；徽标让位时以同高透明占位保持分布不变
-                    VStack(alignment: .leading, spacing: 0) {
-                        VStack(alignment: .leading, spacing: 1) {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        VStack(alignment: .trailing, spacing: 1) {
                             ForEach(carNameLines, id: \.self) { line in
                                 Text(line)
                                     .font(.system(size: 14, weight: .semibold))
@@ -627,11 +631,12 @@ struct WidgetView: View {
                         if !gridIDs.contains("door") {
                             lockPill(s)
                         } else {
-                            Color.clear.frame(height: 20)
+                            Color.clear.frame(width: 1, height: 20)
                         }
                     }
-                    .frame(width: 124, height: compact ? 80 : 104, alignment: .leading)
+                    .frame(width: 124, height: compact ? 80 : 104, alignment: .trailing)
                 }
+                .frame(height: compact ? 80 : 104)
                 Spacer(minLength: compact ? 8 : 10)
                 if !gridIDs.isEmpty {
                     dataGrid(s, ids: gridIDs, maxPerRow: 3, valueSize: 16.5)
