@@ -922,6 +922,19 @@ private struct SceneCarView: UIViewRepresentable {
         /// 组件车图状态去重（v142）：上次重渲用的真实状态快照——状态
         /// 本身就是签名，车况有新数据且状态变了才重渲（Equatable 全等比对）
         private var lastRenderState: CarModelState?
+        /// 入场收尾标记（v147）：playIntro 播完或被 cancelIntro 取消才置真。
+        /// 未置真期间 renderWidgetCarIfNeeded 只把最新参数存进
+        /// pendingWidgetRender 挂起、不真渲——组件车图离屏重渲是同步
+        /// 主线程重活（重载 USDZ 建场 + 新 SCNRenderer 两次 960×600
+        /// MSAA 快照 + PNG 编码），冷启动首份车况恰在入场窗内到达时
+        /// 它会在滑行中段把主线程堵死数百毫秒、画面冻住一拍（Lu
+        /// v146 实测「开出来中间会停顿一下」的根因）。收尾时由
+        /// flushPendingWidgetRender 用最新参数补渲一次。
+        private var introCompleted = false
+        private var pendingWidgetRender: (modelURL: URL, paint: UIColor, plate: String,
+                                          appearance: ModelAppearance, lightCount: Int,
+                                          yawDeg: Double, pitchDeg: Double,
+                                          state: CarModelState)?
 
         /// 手动设定相机位置与朝向：由 position/target/up 唯一确定旋转矩阵。
         /// 不用 look(at:)——它对相机节点的 localFront 约定在 v9 把相机转得背对场景（看不到车），
@@ -1420,7 +1433,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 屏幕右侧滑入，Lu 03:49 定）：车保持首页静止朝向（yaw 0 不
         /// 变），从落位相机屏幕右方向（基向量算得 (0.7071, 0, −0.7071)）
         /// 距落位 7.5 处——刚好整车出画——沿直线滑入落位，easeOut 收停，
-        /// 落位位置/朝向/相机取景与静止构图严丝合缝。总时长 1.3s。
+        /// 落位位置/朝向/相机取景与静止构图严丝合缝。总时长 0.9s
+        /// （v147 提速：Lu 11:52「车模出来太慢了」，原 1.3s）。
         /// 四轮同步滚动（v115 起，轮件已离线拆成单轮 prim 并建轮 pivot，
         /// 见 setupModelState 3c）：转角由车体 presentation 位置实时反推，
         /// 总转角按滑入方向的前进分量（7.5·cos45° ≈ 5.3033）÷ 轮胎世界
@@ -1440,6 +1454,9 @@ private struct SceneCarView: UIViewRepresentable {
                 pivot.position = SCNVector3(0, 0, 0)
                 pivot.eulerAngles = SCNVector3(0, 0, 0)
                 startAutoRotate(pivot)
+                // v147：本径没有入场过程，组件车图挂起直接放行
+                introCompleted = true
+                flushPendingWidgetRender()
                 return
             }
             SplashState.introPlayedThisLaunch = true
@@ -1455,14 +1472,14 @@ private struct SceneCarView: UIViewRepresentable {
             // （tan27.5° × 相机距 ≈ 3.65）+ 车身投影半宽（≈2.4）≈ 6.05，
             // 7.5 刚好整车出画又不远。保持落位朝向（yaw 0）沿直线滑入
             // 落位 (0,0,0)，落位变换与静止构图零改动；时长随路程缩
-            // 到 1.3s、easeOut。
+            // 到 0.9s、easeOut（v147，原 1.3s）。
             // v126 钉固：起步前按最终公式重申一次 scale（baseScale ×
             // userScale × 姿态，applyModelScale），入场第一帧到落位
             // 全程即设置值，落位后无任何路径再改 scale。
             applyModelScale()
             pivot.position = SCNVector3(5.3033, 0, -5.3033)
             pivot.eulerAngles = SCNVector3(0, 0, 0)
-            let move = SCNAction.move(to: SCNVector3(0, 0, 0), duration: 1.3)
+            let move = SCNAction.move(to: SCNVector3(0, 0, 0), duration: 0.9)
             move.timingMode = .easeOut
             // 轮转同步（v115 机制）：滑入方向与车头朝向（+Z）夹角 45°，
             // 滚动只吃前进分量 = 7.5 × cos45° ≈ 5.3033；总转角 = 前进
@@ -1473,7 +1490,7 @@ private struct SceneCarView: UIViewRepresentable {
             // cancelIntro 摘掉 intro action 时轮转一并停。
             let totalDist = 7.5
             let totalAngle = Float(5.3033 / (0.343 * Double(pivot.scale.x)))
-            let spin = SCNAction.customAction(duration: 1.3) { [weak self] _, _ in
+            let spin = SCNAction.customAction(duration: 0.9) { [weak self] _, _ in
                 guard let self else { return }
                 let pres = pivot.presentation.position
                 let remain = hypot(Double(pres.x), Double(pres.z))
@@ -1487,6 +1504,9 @@ private struct SceneCarView: UIViewRepresentable {
                 // 收尾把轮角钉在终值（最后一帧 customAction 未及跑时兜底）
                 for w in self.wheelPivots { w.eulerAngles.x = totalAngle }
                 self.startAutoRotate(pivot)
+                // v147：入场收尾——放行入场期间挂起的组件车图重渲
+                self.introCompleted = true
+                self.flushPendingWidgetRender()
             }
         }
 
@@ -1502,12 +1522,19 @@ private struct SceneCarView: UIViewRepresentable {
                 pivot.removeAction(forKey: "intro")
                 pivot.position = SCNVector3(0, 0, 0)
             }
+            // v147：入场被取消同样算收尾——放行挂起的组件车图重渲
+            introCompleted = true
+            flushPendingWidgetRender()
         }
 
         /// 小组件车图去重：车漆、车牌、灯数量、姿态角度或真实状态变了
         /// 才重渲（updateUIView 高频调用，靠这里挡住；都没变绝不反复渲）。
         /// v142 起状态纳入去重键：车况 3 秒轮询有新数据且状态变化时
-        /// 跟着重渲，组件上的车与数字快照同新鲜度地反映开合/灯光
+        /// 跟着重渲，组件上的车与数字快照同新鲜度地反映开合/灯光。
+        /// v147 起多一道入场闸：入场未收尾（introCompleted == false）
+        /// 时只把最新参数挂起、绝不真渲（根因见 introCompleted 注释），
+        /// 收尾由 flushPendingWidgetRender 补渲；挂起期间不更新去重
+        /// 键，后续 updateUIView 会以最新值覆盖挂起参数，不丢不旧。
         func renderWidgetCarIfNeeded(modelURL: URL, paint: UIColor, plate: String,
                                      appearance: ModelAppearance, lightCount: Int,
                                      yawDeg: Double, pitchDeg: Double,
@@ -1516,6 +1543,12 @@ private struct SceneCarView: UIViewRepresentable {
                lastRenderLightCount == lightCount,
                lastRenderYaw == yawDeg, lastRenderPitch == pitchDeg,
                lastRenderState == state { return }
+            if !introCompleted {
+                pendingWidgetRender = (modelURL: modelURL, paint: paint, plate: plate,
+                                       appearance: appearance, lightCount: lightCount,
+                                       yawDeg: yawDeg, pitchDeg: pitchDeg, state: state)
+                return
+            }
             lastRenderPaint = paint
             lastRenderPlate = plate
             lastRenderLightCount = lightCount
@@ -1525,6 +1558,22 @@ private struct SceneCarView: UIViewRepresentable {
             renderWidgetCar(modelURL: modelURL, paint: paint, plate: plate,
                             appearance: appearance, lightCount: lightCount,
                             yawDeg: yawDeg, pitchDeg: pitchDeg, state: state)
+        }
+
+        /// v147：入场收尾时把挂起的组件车图重渲补上（只补最新一份；
+        /// 去重键在此时才落账，与真渲严格同拍）
+        private func flushPendingWidgetRender() {
+            guard introCompleted, let p = pendingWidgetRender else { return }
+            pendingWidgetRender = nil
+            lastRenderPaint = p.paint
+            lastRenderPlate = p.plate
+            lastRenderLightCount = p.lightCount
+            lastRenderYaw = p.yawDeg
+            lastRenderPitch = p.pitchDeg
+            lastRenderState = p.state
+            renderWidgetCar(modelURL: p.modelURL, paint: p.paint, plate: p.plate,
+                            appearance: p.appearance, lightCount: p.lightCount,
+                            yawDeg: p.yawDeg, pitchDeg: p.pitchDeg, state: p.state)
         }
 
         /// 小组件车图渲染（v141 起委托 WidgetCarRender 共用渲染器）：
