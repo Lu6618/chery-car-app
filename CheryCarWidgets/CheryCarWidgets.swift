@@ -609,6 +609,14 @@ struct WidgetView: View {
                 // 沿全高向下等距散开。v143 的左对齐 + 只在列框上
                 // 钉高：短项右边缘离右边距还差一截、整列看着悬在
                 // 中间，且紧凑档下 Spacer 被压到下限、分布看不见
+                // v150（Lu 13:24 真机截图实测）：v149 的两级钉死
+                // 在真机没对上——车图实际渲染约 100pt 高，徽标
+                // 底边却比车图底边高出约 45pt，三项只散在头部
+                // 上半截、徽标下方留了一大块空白。本版列高不再
+                // 写死数字：列只定宽、maxHeight 撑满所在行，行
+                // 高由车图（唯一带固定高的子视图）决定——车名
+                // 贴行顶、徽标落到与车图底边齐平、车牌居中，
+                // 由构造保证，不再靠钉死值与真机高度巧合
                 HStack(alignment: .top, spacing: 10) {
                     carPic
                         .frame(height: compact ? 80 : 104)
@@ -634,9 +642,9 @@ struct WidgetView: View {
                             Color.clear.frame(width: 1, height: 20)
                         }
                     }
-                    .frame(width: 124, height: compact ? 80 : 104, alignment: .trailing)
+                    .frame(width: 124)
+                    .frame(maxHeight: .infinity)
                 }
-                .frame(height: compact ? 80 : 104)
                 Spacer(minLength: compact ? 8 : 10)
                 if !gridIDs.isEmpty {
                     dataGrid(s, ids: gridIDs, maxPerRow: 3, valueSize: 16.5)
@@ -1031,6 +1039,7 @@ struct SeatHeatControl: ControlWidget {
 struct CheryCarWidgets: WidgetBundle {
     var body: some Widget {
         CarWidget()
+        CarControlLiveActivity()
         LockControl()
         AirControl()
         EngineControl()
