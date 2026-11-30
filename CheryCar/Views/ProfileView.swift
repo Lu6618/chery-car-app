@@ -50,7 +50,7 @@ struct ProfileView: View {
                 groupCard("关于") {
                     StatusRow(label: "应用", value: "瑞云智行")
                     rowDivider
-                    StatusRow(label: "版本", value: "1.0")
+                    StatusRow(label: "版本", value: Self.appVersionDisplay)
                     rowDivider
                     updateCheckRow
                     rowDivider
@@ -105,10 +105,17 @@ struct ProfileView: View {
 
     // MARK: - 检测更新（v157：「关于」组，手动检查 + 静默状态回显）
 
+    /// 用户可见的版本号：一律读 CFBundleShortVersionString
+    /// （MARKETING_VERSION，现行 1.0）；内部构建号只用于更新
+    /// 比对，不展示给用户
+    static var appVersionDisplay: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0"
+    }
+
     /// 检测更新行：与 StatusRow 同版式。右侧默认显示当前版本
-    /// （构建号）；静默/手动查到新版时改显薄荷色「有新版本
-    /// vX」+ 小圆点；检查中转小圈。点按走手动检查：有新版弹
-    /// sheet、已最新/失败走 toast
+    /// （CFBundleShortVersionString）；静默/手动查到新版时改显
+    /// 薄荷色「有新版本」+ 小圆点；检查中转小圈。点按走手动
+    /// 检查：有新版弹 sheet、已最新/失败走 toast
     private var updateCheckRow: some View {
         Button {
             Task {
@@ -135,12 +142,12 @@ struct ProfileView: View {
                         Circle()
                             .fill(Color.mint)
                             .frame(width: 7, height: 7)
-                        Text("有新版本 v\(a.latest)")
+                        Text("有新版本")
                             .font(.system(size: 15, weight: .medium))
                             .foregroundStyle(Color.mint)
                     }
                 } else {
-                    Text("v\(UpdateChecker.currentBuild)")
+                    Text(Self.appVersionDisplay)
                         .font(.system(size: 15, weight: .medium))
                         .foregroundStyle(Color.titanium)
                 }
@@ -152,11 +159,11 @@ struct ProfileView: View {
         .disabled(updater.checking)
     }
 
-    /// 更新说明 sheet：新版本号 + 服务端 notes 原文 + 去更新
-    /// （url 为空时不显示该按钮）/ 暂不更新
+    /// 更新说明 sheet：「发现新版本」+ 服务端 notes 原文 +
+    /// 去更新（url 为空时不显示该按钮）/ 暂不更新
     private func updateSheet(_ info: UpdateChecker.Info) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            Text("新版本 v\(info.latest)")
+            Text("发现新版本")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
             if !info.notes.isEmpty {
