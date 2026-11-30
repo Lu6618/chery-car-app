@@ -47,9 +47,10 @@ struct RootView: View {
     @EnvironmentObject private var store: AppStore
     /// 内容层已挂载（v145）：启动图还盖着时就提前挂到它下面
     @State private var contentReady = false
-    /// 启动图淡出中（v145）：opacity 1→0 单向淡出
-    @State private var splashFading = false
-    /// 启动图已卸下（v145）：淡出走完后从视图树移除
+    /// 内容层已就绪（v146）：挂载后留出首帧渲染沉降，就绪前不许硬切
+    /// （见 scheduleDismiss）；硬切下限 = max(0.9s 计时, 就绪时刻)
+    @State private var contentSettled = false
+    /// 启动图已卸下（v146 起硬切：同帧从视图树移除，无淡出）
     @State private var splashGone = false
 
     var body: some View {
@@ -74,7 +75,6 @@ struct RootView: View {
             }
             if !splashGone {
                 SplashView()
-                    .opacity(splashFading ? 0 : 1)
                     .zIndex(1)
                     .onTapGesture { dismissSplash() }
             }
@@ -84,39 +84,57 @@ struct RootView: View {
             // 内容提前挂载（v145）：首帧先给启动图（v114），紧接着
             // 一拍把内容挂到启动图下面——启动图全不透明盖着，内容
             // 在下面从容完成 13MB USDZ 加载与首帧渲染（车在此期间
-            // 已被 armIntro 钉在入场起点），等 1.4s 淡出开始时，
-            // 下面已是完整实像的首页
+            // 已被 armIntro 钉在入场起点），等硬切那一刻，下面已
+            // 是完整实像的首页
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
                 contentReady = true
             }
-            // 启动计时不变（v112 起 1.4s，扫光 1.3s 在此之前扫完）：
-            // 到点走 dismissSplash 的单向淡出交接
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            // 内容就绪标记（v146）：挂载后再留 0.35s 渲染沉降（首帧
+            // + SceneKit 首帧渲染在此内完成；v145 录屏实证内容在
+            // 盖着期间早已完整渲染并在动），就绪前 scheduleDismiss
+            // 不许切——硬切没有淡出兜底，切出一帧黑/空就是事故
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.40) {
+                contentSettled = true
+            }
+            // 启动计时（v146：1.4s → 0.9s，Lu 11:37 拍板再减短；
+            // 扫光已同步压缩到 0.75s 内扫完，见 SplashView 头注）：
+            // 到点且内容就绪才走 dismissSplash 硬切
+            scheduleDismiss(after: 0.9)
+        }
+    }
+
+    /// 硬切调度（v146）：到点先查内容就绪——未就绪就每 0.05s 顺延
+    /// 到就绪那一帧（宁可微延，不要切出黑/空帧）；累计等待到 1.8s
+    /// 绝对上限兜底，防就绪信号万一失效时启动图卡死不退。点按跳
+    /// 过不走这里、直接 dismissSplash（用户主动跳过，语义不变）。
+    private func scheduleDismiss(after delay: TimeInterval, waited: TimeInterval = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard !splashGone else { return }
+            if contentSettled || waited + delay >= 1.8 {
                 dismissSplash()
+            } else {
+                scheduleDismiss(after: 0.05, waited: waited + delay)
             }
         }
     }
 
-    /// 启动 → 首页交接（v145 时序重排；Lu 11:22 录屏逐帧实证旧版
-    /// 两处病：① 交接是双向交叉淡化——splash=false 同一事务里内容
-    /// 层才挂载并自带 .opacity 淡入、启动图同时淡出，两层半透明
-    /// 叠加，R 标与「瑞云智行」字样成暗色鬼影压在首页中部约 0.3s；
-    /// ② 内容在淡出开始那刻才挂载，模型加载迟到，入场滑行第一帧
-    /// 没赶上，车在滑行中途才第一次出现、且首页中部先空着）。
-    /// 新时序：① 内容已提前在启动图下面完全不透明地渲染完首帧
-    /// （见 onAppear），自身零淡入；② 此处先置 done 并广播——首页
-    /// 车模早已钉在入场起点（armIntro），playIntro 的滑行与淡出
-    /// 在同一拍开始，车从右缘平滑滑入、不中途弹出；③ 只让启动图
-    /// 这一层单向淡出 0.3s（easeOut），淡完卸下。交接全程只有一
-    /// 层在变透明、下方恒为完整实像，逐帧无双重曝光。
-    /// 点按跳过同样走这里：内容未及提前挂载时先补挂载，时序一致。
+    /// 启动 → 首页交接（v146 硬切；时序沿 v145 重排，淡出按 Lu
+    /// 11:36 拍板去掉）：v145 的单向淡出虽消除了双重曝光，但淡出
+    /// 的约 0.2s 里启动图的标与字样仍以暗影扫过首页一次（字样压
+    /// 在快捷入口行上，Lu 录屏逐帧可指）——Lu 定：直接切换、不要
+    /// 淡出。此处触发即同帧卸载启动图层：无 opacity 动画、无过
+    /// 渡，下方已完整渲染的首页当帧全显。广播仍先于卸载发出——
+    /// 车模早已钉在入场起点（armIntro），playIntro 与硬切同拍起
+    /// 步，车从右缘平滑滑入。计时与就绪门见 scheduleDismiss：
+    /// 0.9s 到点且内容就绪才切；点按跳过同样走这里（内容未及提
+    /// 前挂载时先补挂载，时序一致）。
     private func dismissSplash() {
-        guard !splashFading else { return }
+        guard !splashGone else { return }
         contentReady = true
+        contentSettled = true
         SplashState.done = true
         NotificationCenter.default.post(name: .cherySplashDone, object: nil)
-        withAnimation(.easeOut(duration: 0.3)) { splashFading = true }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) { splashGone = true }
+        splashGone = true
     }
 }
 
@@ -125,10 +143,10 @@ struct RootView: View {
 /// 金属字，SplashArt imageset）全屏铺底、第一帧即显；
 /// LaunchScreen.storyboard 同图同式（aspectFill 满屏），点开首帧
 /// 就是它，与本页无缝衔接、不先黑不先石墨。一道斜光从 R 标上
-/// 扫过（见下 v144 重做说明），RootView 在 1.4s 触发整页淡出
-/// （v145 起淡出压到 0.3s 单向、内容提前在下面挂载，交接时序
-/// 见 RootView.dismissSplash 头注）。点按跳过保留（RootView
-/// 处理）；淡出后 playIntro 驶入不变。首帧防黑 = RootView
+/// 扫过（见下 v144 重做说明与 v146 修复说明），RootView 在
+/// 0.9s（v146 起，含内容就绪门）触发硬切整页卸下（交接时序见
+/// RootView.dismissSplash 头注）。点按跳过保留（RootView
+/// 处理）；硬切后 playIntro 驶入不变。首帧防黑 = RootView
 /// 延迟挂载 + 垫 #292732（新图底边实测采样色）兜底间隙帧。
 /// v129 新图 1290×2796、233KB（源图本身已紧凑，未再压缩）。
 ///
@@ -152,55 +170,90 @@ struct RootView: View {
 /// 【离线验收】已用与本实现逐项同值的参数在 PIL 做合成验算：
 /// 三个进度点逐像素断言「轮廓外新增亮度恒为 0」全过，效果帧
 /// 存 ~/workspace/chery-car/splash-sheen-preview/v144-frame-*.png。
+///
+/// v146 扫光修复（Lu 11:37 指出、主会话逐帧实测确认：v144 的
+/// 新扫光在真机上根本没播放）：
+/// 【实测】v145 真机录屏 30fps 逐帧量：启动图完整可见的约
+/// 1.17s（35 帧）里，logo 区平均亮度恒定 75.51–75.56、帧间最
+/// 大像素差 ≤7（纯编码噪声）——光带按旧参数应在 0.44–0.82s
+/// 穿过 logo，实际一帧都没渲出来。对照组：首页流光环同为
+/// TimelineView（未遮罩、未混合），同机录屏里持续转动（帧差
+/// 8–18/帧）——TimelineView 机制本身没坏。
+/// 【根因】坏在 v144 这层的独有组合：TimelineView 被 .mask
+/// 包裹（遮罩走离屏渲染，其周期重绘没有穿过离屏缓冲更新出
+/// 来，首帧——带心还在画外——被定格）+ 内容 .blendMode
+/// (.screen) 在遮罩隔离合成组内与离线验算的加色模型本就不
+/// 等价。离线 PIL 只验了遮罩数学与加色合成，没验 SwiftUI 侧
+/// 这条渲染路径到底出不出帧——漏检在此。
+/// 【新做法】整层换掉：① 驱动改 @State 线性进度 + withAnimation
+/// （与 App 内其他正常动画同机制），body 内 smoothstep 成形；
+/// ② 去掉 TimelineView 与 .screen，混合改 .plusLighter 加色
+/// ——与离线验算逐项同值的合成模型；③ 遮罩保留（RGBA 轮廓，
+/// v144 已验），只裁这层普通视图；④ 时序压缩：扫过 0.75s
+/// （RootView 硬切在 0.9s，扫完后留 0.15s 干净标再切，不被
+/// 切半截），带心行程收窄为 -0.02→1.02（渐变轴 s 单位），
+/// 使光带全程基本都在穿越 logo、不再长距离空跑。计时起点 =
+/// 本视图 onAppear（SwiftUI 启动图真正可见那一刻；系统
+/// LaunchScreen 静态图先行阶段与图同像素，不计入扫过窗）。
+/// 【时序验算】按新参数（0.75s、smoothstep、c=-0.02+1.04p、
+/// stops 同前）在 PIL 重算 t=0.2/0.4/0.6/0.8s 四点：带心 s =
+/// 0.162/0.552/0.912/1.02，轨迹穿过 logo 区间（s 0.147–0.837，
+/// 由轴 (0,0.32)→(1,0.62) 与 logo bbox 换算）；四点轮廓外增
+/// 量恒 0、轮廓内增量见验算报告（t=0.8 为扫完收尾态），效果
+/// 帧存 ~/workspace/chery-car/splash-sheen-preview/v146-frame-*.png。
 struct SplashView: View {
-    @State private var start = Date()
+    /// 扫光进度（线性 0→1，onAppear 以 withAnimation(.linear)
+    /// 驱动；成形在 body 内做 smoothstep，与验算逐项同值）
+    @State private var sweepT: Double = 0
 
-    /// 扫过时长（s）；扫过 1.3 在 1.4 淡出触发前完成，淡出
-    /// v145 起 0.3（RootView 单向淡出）
-    private static let sweepDuration: TimeInterval = 1.3
+    /// 扫过时长（s，v146）：0.75 内完整扫完，RootView 0.9s 硬切
+    /// 在其后，扫光不被切半截
+    private static let sweepDuration: TimeInterval = 0.75
 
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
+            let p = sweepT * sweepT * (3 - 2 * sweepT)   // smoothstep
+            // 带心 c 沿渐变轴 s 从 -0.02 滑到 1.02：logo 区间
+            // s 0.147–0.837，起步贴左缘、收尾刚出右缘，全程穿越
+            let c = -0.02 + 1.04 * p
             ZStack {
                 Image("SplashArt")
                     .resizable()
                     .scaledToFill()
                     .frame(width: w, height: h)
                     .clipped()
-                TimelineView(.animation) { context in
-                    let t = max(0, context.date.timeIntervalSince(start))
-                    let raw = min(t / Self.sweepDuration, 1)
-                    let p = raw * raw * (3 - 2 * raw)   // easeInOut，与全 App 过渡同族
-                    // 全屏对角渐变光带：带心 c 沿渐变轴 s 从 -0.30
-                    // 滑到 1.30（整程单次扫过、首尾都在画外）；stops
-                    // 相对带心的偏移/峰值与离线验算逐项同值
-                    let c = -0.30 + 1.60 * p
-                    LinearGradient(stops: [
-                        .init(color: .clear, location: c - 0.17),
-                        .init(color: .white.opacity(0.16), location: c - 0.06),
-                        .init(color: .white.opacity(0.30), location: c),
-                        .init(color: .white.opacity(0.16), location: c + 0.06),
-                        .init(color: .clear, location: c + 0.17),
-                    ], startPoint: UnitPoint(x: 0, y: 0.32),
-                       endPoint: UnitPoint(x: 1, y: 0.62))
-                        .blendMode(.screen)
-                }
-                .frame(width: w, height: h)
-                .mask(
-                    // 遮罩 = R 标轮廓（RGBA、透明底、与底图同尺寸
-                    // 1290×2796），与底图完全相同的布局链——同图
-                    // 同帧同缩放，对位由构造保证（v144，见头注根因）
-                    Image("SplashLogoMask")
-                        .resizable()
-                        .scaledToFill()
-                        .frame(width: w, height: h)
-                        .clipped()
-                )
+                LinearGradient(stops: [
+                    .init(color: .clear, location: c - 0.17),
+                    .init(color: .white.opacity(0.16), location: c - 0.06),
+                    .init(color: .white.opacity(0.30), location: c),
+                    .init(color: .white.opacity(0.16), location: c + 0.06),
+                    .init(color: .clear, location: c + 0.17),
+                ], startPoint: UnitPoint(x: 0, y: 0.32),
+                   endPoint: UnitPoint(x: 1, y: 0.62))
+                    // 加色合成（与离线验算同模型）；不用 .screen——
+                    // 它在遮罩隔离组内不等价（v146 根因之一）
+                    .blendMode(.plusLighter)
+                    .frame(width: w, height: h)
+                    .mask(
+                        // 遮罩 = R 标轮廓（RGBA、透明底、与底图同尺寸
+                        // 1290×2796），与底图完全相同的布局链——同图
+                        // 同帧同缩放，对位由构造保证（v144，见头注根因）
+                        Image("SplashLogoMask")
+                            .resizable()
+                            .scaledToFill()
+                            .frame(width: w, height: h)
+                            .clipped()
+                    )
             }
             .frame(width: w, height: h)
         }
         .ignoresSafeArea()
-        .onAppear { start = Date() }
+        .onAppear {
+            // 计时从本视图真正可见起算（系统静态图阶段不计入）
+            withAnimation(.linear(duration: Self.sweepDuration)) {
+                sweepT = 1
+            }
+        }
     }
 }
