@@ -1420,7 +1420,7 @@ private struct SceneCarView: UIViewRepresentable {
                 // 的一半来源）。广播到达后 playIntro 照常起步，
                 // 起点同值、重复钉固无副作用
                 applyModelScale()
-                pivot.position = SCNVector3(5.3033, 0, -5.3033)
+                pivot.position = SCNVector3(4.1012, 0, -4.1012)
                 pivot.eulerAngles = SCNVector3(0, 0, 0)
                 introObserver = NotificationCenter.default.addObserver(
                     forName: .cherySplashDone, object: nil, queue: .main) { [weak self] _ in
@@ -1432,12 +1432,13 @@ private struct SceneCarView: UIViewRepresentable {
         /// 开场驶入（Lu v40 首创；v117 曾改左后远处斜线驶入；v126 改回
         /// 屏幕右侧滑入，Lu 03:49 定）：车保持首页静止朝向（yaw 0 不
         /// 变），从落位相机屏幕右方向（基向量算得 (0.7071, 0, −0.7071)）
-        /// 距落位 7.5 处——刚好整车出画——沿直线滑入落位，easeOut 收停，
+        /// 距落位 5.8 处——刚好整车（含地面倒影）出画（v148 收近，
+        /// 量算见 playIntro 内注）——沿直线滑入落位，easeOut 收停，
         /// 落位位置/朝向/相机取景与静止构图严丝合缝。总时长 0.9s
         /// （v147 提速：Lu 11:52「车模出来太慢了」，原 1.3s）。
         /// 四轮同步滚动（v115 起，轮件已离线拆成单轮 prim 并建轮 pivot，
         /// 见 setupModelState 3c）：转角由车体 presentation 位置实时反推，
-        /// 总转角按滑入方向的前进分量（7.5·cos45° ≈ 5.3033）÷ 轮胎世界
+        /// 总转角按滑入方向的前进分量（5.8·cos45° ≈ 4.1012）÷ 轮胎世界
         /// 半径，与 move 的 easeOut 天然同速——起步快、收停稳，车停轮
         /// 停；只在此处转，停稳后角度留在终值不复位。地面是 SCNFloor
         /// （无限延展），起点仍在地板之上。
@@ -1468,28 +1469,35 @@ private struct SceneCarView: UIViewRepresentable {
             // 斜线）：落位相机的屏幕右方向由其基向量算得——pos
             // (4.29, 2.70, 4.29) → target (0, −0.8, 0) 的 viewZ 下，
             // right = normalize(cross(up, viewZ)) = (0.7071, 0, −0.7071)。
-            // 沿该方向距落位 7.5 处起步：出画下限 = 半视场宽
-            // （tan27.5° × 相机距 ≈ 3.65）+ 车身投影半宽（≈2.4）≈ 6.05，
-            // 7.5 刚好整车出画又不远。保持落位朝向（yaw 0）沿直线滑入
+            // 沿该方向距落位 5.8 处起步（v148 收近，Lu 12:07：7.5 时
+            // 硬切后有一段无车模的空白页、看上去像卡顿）。新值按透视
+            // 逐点量算：水平 FOV 锁 55°（tan27.5° = 0.5206），对落位
+            // presentation 包围盒（含姿态 Z×1.04、userScale 1）逐角求
+            // 「屏右坐标越过该点深度处的半视场宽」所需位移（该量是
+            // 位置的线性函数、盒角取极值）：车身本体最大 5.27（近相
+            // 机侧左前下角），地面倒影的镜像点更深、同屏移更慢、最后
+            // 出画，最大 5.59（车顶左前角镜像）；全出下限取 5.59 加
+            // 0.2 安全余量 → 5.8，起点 = 5.8 × (0.7071, 0, −0.7071)
+            // = (4.1012, 0, −4.1012)，隐形行程只剩约 0.2。保持落位朝向（yaw 0）沿直线滑入
             // 落位 (0,0,0)，落位变换与静止构图零改动；时长随路程缩
             // 到 0.9s、easeOut（v147，原 1.3s）。
             // v126 钉固：起步前按最终公式重申一次 scale（baseScale ×
             // userScale × 姿态，applyModelScale），入场第一帧到落位
             // 全程即设置值，落位后无任何路径再改 scale。
             applyModelScale()
-            pivot.position = SCNVector3(5.3033, 0, -5.3033)
+            pivot.position = SCNVector3(4.1012, 0, -4.1012)
             pivot.eulerAngles = SCNVector3(0, 0, 0)
             let move = SCNAction.move(to: SCNVector3(0, 0, 0), duration: 0.9)
             move.timingMode = .easeOut
             // 轮转同步（v115 机制）：滑入方向与车头朝向（+Z）夹角 45°，
-            // 滚动只吃前进分量 = 7.5 × cos45° ≈ 5.3033；总转角 = 前进
+            // 滚动只吃前进分量 = 5.8 × cos45° ≈ 4.1012；总转角 = 前进
             // 分量 ÷ 轮胎世界半径（半径 0.343 为模型局部实测值，× pivot
             // 当前 x 缩放换到世界）；每帧按车体 presentation 到原点的
             // 剩余距离反推进度（新路径是直指原点的直线，剩余距离即
             // 剩余路程），绕 +X 正向 = 前进滚向。与 group 同生共死：
             // cancelIntro 摘掉 intro action 时轮转一并停。
-            let totalDist = 7.5
-            let totalAngle = Float(5.3033 / (0.343 * Double(pivot.scale.x)))
+            let totalDist = 5.8
+            let totalAngle = Float(4.1012 / (0.343 * Double(pivot.scale.x)))
             let spin = SCNAction.customAction(duration: 0.9) { [weak self] _, _ in
                 guard let self else { return }
                 let pres = pivot.presentation.position

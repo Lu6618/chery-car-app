@@ -52,6 +52,9 @@ struct RootView: View {
     @State private var contentSettled = false
     /// 启动图已卸下（v146 起硬切：同帧从视图树移除，无淡出）
     @State private var splashGone = false
+    /// 入场广播已发出（v148）：定时路径在硬切前约 0.35s 由
+    /// scheduleIntroStart 提前发出，dismissSplash 只做兜底补发
+    @State private var introStarted = false
 
     var body: some View {
         ZStack {
@@ -100,6 +103,12 @@ struct RootView: View {
             // 扫光已同步压缩到 0.75s 内扫完，见 SplashView 头注）：
             // 到点且内容就绪才走 dismissSplash 硬切
             scheduleDismiss(after: 0.9)
+            // 入场预起跑（v148）：广播比硬切提前约 0.35s 发出——
+            // v147 录屏实测硬切后整整 0.5s 车才露头，其中隐形行程
+            // 只占约 0.1–0.2s，其余约 0.3s 是广播 → 状态 → 起跑链
+            // 的延迟（或被盖期间场景时钟未走表）；提前量把这段延
+            // 迟吃掉，硬切后首帧车已抵达画缘正在进入
+            scheduleIntroStart(after: 0.55)
         }
     }
 
@@ -118,6 +127,35 @@ struct RootView: View {
         }
     }
 
+    /// 入场预起跑调度（v148）：与硬切同一时钟源（本调度链），在
+    /// 硬切前约 0.35s 先把入场广播发出去，让车在不透明启动图下
+    /// 面先起跑，图下段与广播链延迟、隐形行程对齐（见 onAppear
+    /// 注）。内容还没挂载（armIntro 尚未钉车/注册观察者）时每
+    /// 0.05s 顺延重试；硬切与点按跳过都经 dismissSplash 兜底补
+    /// 发，不会漏发。
+    private func scheduleIntroStart(after delay: TimeInterval, waited: TimeInterval = 0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard !splashGone, !introStarted else { return }
+            if contentReady {
+                broadcastIntroStart()
+            } else if waited + delay < 1.8 {
+                scheduleIntroStart(after: 0.05, waited: waited + delay)
+            }
+        }
+    }
+
+    /// 发出入场广播（v148 从 dismissSplash 拆出）：SplashState
+    /// .done 置真 + 发 .cherySplashDone，只发一次。定时路径由
+    /// scheduleIntroStart 在硬切前约 0.35s 调用；点按跳过与就绪
+    /// 兜底由 dismissSplash 在切的同帧补发（无提前量，靠 v148
+    /// 收近的起点把空白压到最小）。
+    private func broadcastIntroStart() {
+        guard !introStarted else { return }
+        introStarted = true
+        SplashState.done = true
+        NotificationCenter.default.post(name: .cherySplashDone, object: nil)
+    }
+
     /// 启动 → 首页交接（v146 硬切；时序沿 v145 重排，淡出按 Lu
     /// 11:36 拍板去掉）：v145 的单向淡出虽消除了双重曝光，但淡出
     /// 的约 0.2s 里启动图的标与字样仍以暗影扫过首页一次（字样压
@@ -132,8 +170,10 @@ struct RootView: View {
         guard !splashGone else { return }
         contentReady = true
         contentSettled = true
-        SplashState.done = true
-        NotificationCenter.default.post(name: .cherySplashDone, object: nil)
+        // v148：定时路径下广播已由 scheduleIntroStart 提前约
+        // 0.35s 发出（车已在图下起跑）；此处只在未提前发出时
+        // （点按跳过、就绪兜底）同帧补发，语义与 v146/v147 一致
+        broadcastIntroStart()
         splashGone = true
     }
 }
@@ -201,10 +241,48 @@ struct RootView: View {
 /// 由轴 (0,0.32)→(1,0.62) 与 logo bbox 换算）；四点轮廓外增
 /// 量恒 0、轮廓内增量见验算报告（t=0.8 为扫完收尾态），效果
 /// 帧存 ~/workspace/chery-car/splash-sheen-preview/v146-frame-*.png。
+///
+/// v148 扫光三修（Lu 12:09：v147 上扫光还是没有；主会话把
+/// v147 录屏按 30fps 全量逐帧量完：启动图可见的 25 帧里 logo
+/// 区平均亮度恒定 61.8–62.0、全帧任何区域都没有任何一帧亮度
+/// 上升——不是太淡，是完全没渲出来）：
+/// 【排查】资产本体复核无罪：遮罩 PNG 为 RGBA 1290×2796、
+/// alpha 二值（0/255）、轮廓 bbox x 0.133–0.885 / y 0.365–
+/// 0.452 与底图逐项吻合，仓库与本地字节一致；ZStack 层序无
+/// 罪（渐变在底图之上）。两个死版本（v144 TimelineView +
+/// .mask + .screen、v146 渐变 + .mask + .plusLighter）的唯
+/// 一共同件是 .mask(Image) 图像遮罩——而唯一播出过的
+/// v126/v129 用的遮罩 alpha 恒为 1、对遮罩在真实布局中的落
+/// 点完全不敏感；全帧零增量与「遮罩在真实布局里把有效 alpha
+/// 落到画面之外、整层被裁没」最吻合。第二嫌疑是时钟：
+/// onAppear 在进程拉起阶段即触发，系统 LaunchScreen 静态图
+/// 还盖着时动画时钟已在走，0.75s 扫过可能在 SwiftUI 启动图
+/// 真正可见之前就跑完。
+/// 【新做法】整条路径换掉：① 遮罩图改 .template 渲染、用渐
+/// 变作 foregroundStyle 填充——轮廓就是与底图完全相同布局链
+/// 渲出来的图像自身 alpha，不再经 .mask 的独立布局/合成路
+/// 径；② 去掉 blendMode，普通 source-over 合成；③ 起扫锚点
+/// 从 onAppear 改到 UIApplication.didBecomeActive（已激活
+/// 则下一拍起扫）——动画时钟从启动图真正能被看见的那一刻
+/// 起算。
+/// 【验算为何这次覆盖根因】前两轮 PIL 验算只验像素数学
+/// （遮罩形状 × 光带 × 合成公式），病却在合成路径与时钟这
+/// 两层——PIL 里根本没有 .mask 布局、没有 blendMode 合成
+/// 组、没有启动阶段时钟，验了也照不到。本轮：像素数学按
+/// source-over 同参数复验（轮廓外增量恒 0、轮廓内峰值
+/// +33~+76，帧存 splash-sheen-preview/v148-frame-*.png）；
+/// 合成路径降为「与底图同一条布局链的普通 Image」——底图
+/// 在真机每段录屏里都确实渲出来了，同链的模板图不存在单
+/// 独落空的路径；时钟锚点换成进程级激活事件，不依赖视图
+/// 出现的具体帧。
 struct SplashView: View {
-    /// 扫光进度（线性 0→1，onAppear 以 withAnimation(.linear)
+    /// 扫光进度（线性 0→1，起扫后以 withAnimation(.linear)
     /// 驱动；成形在 body 内做 smoothstep，与验算逐项同值）
     @State private var sweepT: Double = 0
+
+    /// 激活通知观察者（v148）：冷启动时 onAppear 先于 App 真正
+    /// 激活，起扫改等 didBecomeActive（见头注）；onDisappear 注销
+    @State private var activeObserver: NSObjectProtocol?
 
     /// 扫过时长（s，v146）：0.75 内完整扫完，RootView 0.9s 硬切
     /// 在其后，扫光不被切半截
@@ -223,37 +301,64 @@ struct SplashView: View {
                     .scaledToFill()
                     .frame(width: w, height: h)
                     .clipped()
-                LinearGradient(stops: [
-                    .init(color: .clear, location: c - 0.17),
-                    .init(color: .white.opacity(0.16), location: c - 0.06),
-                    .init(color: .white.opacity(0.30), location: c),
-                    .init(color: .white.opacity(0.16), location: c + 0.06),
-                    .init(color: .clear, location: c + 0.17),
-                ], startPoint: UnitPoint(x: 0, y: 0.32),
-                   endPoint: UnitPoint(x: 1, y: 0.62))
-                    // 加色合成（与离线验算同模型）；不用 .screen——
-                    // 它在遮罩隔离组内不等价（v146 根因之一）
-                    .blendMode(.plusLighter)
+                // v148：扫光改模板染色——遮罩图以 .template 渲染，
+                // 用渐变作 foregroundStyle 填充其 alpha 轮廓。与底
+                // 图完全相同的布局链（同尺寸、同帧、同缩放），轮廓
+                // 对位就是底图自己的对位；不用 .mask（v144/v146
+                // 两版都死在图像遮罩的合成路径上，见头注）、不用
+                // blendMode，普通 source-over 合成（与离线验算的
+                // 下限模型同值，轮廓内增量 +33~+76、肉眼可见）
+                Image("SplashLogoMask")
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFill()
                     .frame(width: w, height: h)
-                    .mask(
-                        // 遮罩 = R 标轮廓（RGBA、透明底、与底图同尺寸
-                        // 1290×2796），与底图完全相同的布局链——同图
-                        // 同帧同缩放，对位由构造保证（v144，见头注根因）
-                        Image("SplashLogoMask")
-                            .resizable()
-                            .scaledToFill()
-                            .frame(width: w, height: h)
-                            .clipped()
+                    .clipped()
+                    .foregroundStyle(
+                        LinearGradient(stops: [
+                            .init(color: .clear, location: c - 0.17),
+                            .init(color: .white.opacity(0.16), location: c - 0.06),
+                            .init(color: .white.opacity(0.30), location: c),
+                            .init(color: .white.opacity(0.16), location: c + 0.06),
+                            .init(color: .clear, location: c + 0.17),
+                        ], startPoint: UnitPoint(x: 0, y: 0.32),
+                           endPoint: UnitPoint(x: 1, y: 0.62))
                     )
             }
             .frame(width: w, height: h)
         }
         .ignoresSafeArea()
         .onAppear {
-            // 计时从本视图真正可见起算（系统静态图阶段不计入）
-            withAnimation(.linear(duration: Self.sweepDuration)) {
-                sweepT = 1
+            // v148：起扫锚点改到「App 真正激活」——冷启动时本视图
+            // 的 onAppear 在进程拉起阶段就触发，此刻系统静态图还
+            // 盖在上面、动画时钟却已在走，0.75s 的扫过可能在
+            // SwiftUI 启动图真正可见之前就跑完（v147 录屏实测
+            // 与此吻合，见头注）。已激活则下一拍起扫；未激活则
+            // 等 didBecomeActive 再起扫，两种时序都覆盖
+            if UIApplication.shared.applicationState == .active {
+                DispatchQueue.main.async { startSweep() }
+            } else if activeObserver == nil {
+                activeObserver = NotificationCenter.default.addObserver(
+                    forName: UIApplication.didBecomeActiveNotification,
+                    object: nil, queue: .main) { _ in
+                    startSweep()
+                }
             }
+        }
+        .onDisappear {
+            if let o = activeObserver {
+                NotificationCenter.default.removeObserver(o)
+                activeObserver = nil
+            }
+        }
+    }
+
+    /// 起扫（只起一次）：线性进度 0→1 走满 0.75s，成形在 body
+    /// 内做 smoothstep；硬切在 0.9s，扫完留 0.15s 干净标再切
+    private func startSweep() {
+        guard sweepT == 0 else { return }
+        withAnimation(.linear(duration: Self.sweepDuration)) {
+            sweepT = 1
         }
     }
 }
