@@ -63,6 +63,10 @@ struct SettingsView: View {
     /// 存储值——CarShowcase 收到变化才重渲组件车图，不逐帧重渲
     @AppStorage("app.widgetPoseYaw") private var poseYaw = 0.0
     @AppStorage("app.widgetPosePitch") private var posePitch = 0.0
+    /// v175 展示车型手动覆盖："" = 自动识别 / "arrizo8" /
+    /// "arrizo8pro"（UserDefaults 键 app.displayModelOverride，
+    /// CarModelKind.displayKind 读取；只换展示模型，不影响车控）
+    @AppStorage("app.displayModelOverride") private var displayModelOverride = ""
     @State private var poseDraftYaw = 0.0
     @State private var poseDraftPitch = 0.0
     @State private var poseDragStart: (yaw: Double, pitch: Double)?
@@ -216,14 +220,34 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 模型缓存（v157：原车型 sheet 收敛——只剩艾瑞泽8 单模型）
+    // MARK: 模型缓存（v175：双车型——艾瑞泽8 + 艾瑞泽8 PRO）
 
-    /// 模型缓存管理（艾瑞泽8 一行：状态 / 下载 / 清除）+ 素材授权
-    /// 入口。模型文件不占安装包，首次展示时联网下载到本机缓存，
-    /// 之后离线可用
+    /// 展示车型切换 + 模型缓存管理（双车型各一行：状态 / 下载 /
+    /// 清除）+ 素材授权入口。模型文件不占安装包，首次展示时
+    /// 联网下载到本机缓存，之后离线可用
     private var modelCacheCard: some View {
         VStack(alignment: .leading, spacing: 6) {
+            // v175：展示车型手动切换——自动 = 按登录车辆识别；
+            // 手动指定只换首页 / 组件的展示模型，车控仍是账号
+            // 绑定的车（展示与控制分离，Lu 用它在自己车上切
+            // PRO 模型测试）
+            VStack(alignment: .leading, spacing: 6) {
+                Text("展示车型")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.softWhite)
+                Picker("展示车型", selection: $displayModelOverride) {
+                    Text("自动").tag("")
+                    Text("艾瑞泽8").tag("arrizo8")
+                    Text("艾瑞泽8 PRO").tag("arrizo8pro")
+                }
+                .pickerStyle(.segmented)
+                Text("自动按车辆识别，也可手动指定；只换展示模型，不影响车控。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+            }
+            .padding(.vertical, 6)
             modelCacheRow(.arrizo8)
+            modelCacheRow(.arrizo8pro)
             Text("模型文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
@@ -317,14 +341,17 @@ struct SettingsView: View {
 
     // MARK: 素材授权（v154：CC BY 4.0 署名页）
 
-    /// 署名页：艾瑞泽8 模型列全——作品名、作者、Sketchfab 原页、
-    /// 许可证与改动说明，链接可点。文案保持设置页的平实口吻
+    /// 署名页：双车型各一节——艾瑞泽8 列全作品名、作者、
+    /// Sketchfab 原页、许可证与改动说明，链接可点；艾瑞泽8
+    /// PRO 是奇瑞官方车模，列来源与改动说明。文案保持设置页
+    /// 的平实口吻
     private var licenseCard: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("App 里的 3D 车模来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用。出处和改动说明都列在这里。")
+            Text("App 里的 3D 车模：艾瑞泽8 来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用；艾瑞泽8 PRO 为奇瑞官方车模。出处和改动说明都列在这里。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
             modelLicenseSection(.arrizo8)
+            modelLicenseSection(.arrizo8pro)
         }
     }
 
@@ -333,25 +360,29 @@ struct SettingsView: View {
             Text(kind.workName)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-            licenseLine(label: "作者", value: "GARAGISTA")
-            HStack(spacing: 6) {
-                Text("来源")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                    .frame(width: 52, alignment: .leading)
-                Link("Sketchfab 原作品页", destination: kind.sourcePageURL)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.mint)
-            }
-            HStack(spacing: 6) {
-                Text("许可证")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                    .frame(width: 52, alignment: .leading)
-                Link("Creative Commons Attribution 4.0",
-                     destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.mint)
+            if kind == .arrizo8 {
+                licenseLine(label: "作者", value: "GARAGISTA")
+                HStack(spacing: 6) {
+                    Text("来源")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .frame(width: 52, alignment: .leading)
+                    Link("Sketchfab 原作品页", destination: kind.sourcePageURL)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.mint)
+                }
+                HStack(spacing: 6) {
+                    Text("许可证")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .frame(width: 52, alignment: .leading)
+                    Link("Creative Commons Attribution 4.0",
+                         destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.mint)
+                }
+            } else {
+                licenseLine(label: "来源", value: kind.attributionLine)
             }
             licenseLine(label: "改动", value: kind.modificationNote)
         }
@@ -670,9 +701,12 @@ struct SettingsView: View {
     /// 拖动中只改草稿值驱动实时预览，松手写 @AppStorage 并立刻直渲
     /// 一次组件车图（renderPoseProduct，不依赖首页更新周期），
     /// 成品图回填卡内展示；首页 SceneCarView 的去重重渲链保留为兜底
-    /// v154：姿态预览针对艾瑞泽8 模型（与首页同口径，未下载先走下载）
-    /// v157：姿态预览针对的车型恒为艾瑞泽8（车型测试已移除）
-    private var poseKind: CarModelKind { .arrizo8 }
+    /// v154：姿态预览针对当前展示车型（与首页同口径，未下载先走下载）
+    /// v175：车型改按会话识别 + 手动覆盖（displayKind），不再写死
+    private var poseKind: CarModelKind {
+        CarModelKind.displayKind(carName: store.session?.carName ?? "",
+                                 modelLine: store.session?.modelLine ?? "")
+    }
 
     private var carPoseCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -819,7 +853,7 @@ struct SettingsView: View {
     /// 成品图回填卡内展示。渲染是重活（载模 + 两帧离屏），放
     /// 全局队列，不卡设置页的手势收尾
     private func renderPoseProduct(yaw: Double, pitch: Double) {
-        // v154：只认艾瑞泽8 自身缓存；未就绪直接跳过（组件保持旧图）
+        // v154：只认当前展示车型（poseKind）自身缓存；未就绪直接跳过（组件保持旧图）
         guard let url = poseKind.modelURL() else { return }
         let paint = (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor
         let plate = posePlate
@@ -1172,9 +1206,10 @@ struct SettingsView: View {
         (poseYaw == 0 && posePitch == 0) ? "默认角度" : "已自定义"
     }
 
-    /// 模型缓存条目摘要（v157）：艾瑞泽8 单模型缓存的当前状态
+    /// 模型缓存条目摘要（v175）：当前展示车型（poseKind =
+    /// displayKind）模型缓存的当前状态
     private var modelCacheSummary: String {
-        switch modelStore.phase(for: .arrizo8) {
+        switch modelStore.phase(for: poseKind) {
         case .ready: return "已下载"
         case .downloading(let p): return "下载中 \(Int((p * 100).rounded()))%"
         case .missing: return "未下载"

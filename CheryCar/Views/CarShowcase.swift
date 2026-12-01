@@ -91,9 +91,19 @@ struct CarShowcase: View {
     /// 打包逻辑 v142 抽到 CarModelState.real(from:)，与组件车图渲染共用同一份。
     private var modelState: CarModelState { CarModelState.real(from: store) }
 
-    /// v157：展示车型恒为艾瑞泽8（车型测试整条线已移除，只留
-    /// 一辆车）；只决定下面加载哪个模型文件，不影响车控
-    private var modelKind: CarModelKind { .arrizo8 }
+    /// 手动展示覆盖（设置页「展示车型」）：本视图声明同键
+    /// @AppStorage 作 SwiftUI 依赖锚——设置页改值时首页随之
+    /// 重算 modelKind（displayKind 内部读 UserDefaults 同一键）
+    @AppStorage("app.displayModelOverride") private var displayModelOverride = ""
+
+    /// v175：展示车型按登录会话自动识别（艾瑞泽8 PRO 车主自动
+    /// 下 PRO 模型）+ 设置页手动覆盖；只决定下面加载哪个模型
+    /// 文件，不影响车控
+    private var modelKind: CarModelKind {
+        _ = displayModelOverride
+        return CarModelKind.displayKind(carName: store.session?.carName ?? "",
+                                        modelLine: store.session?.modelLine ?? "")
+    }
 
     var body: some View {
         // v154：按生效车型的缓存阶段分流——就绪才建 3D 场景；
@@ -603,6 +613,106 @@ private struct SceneCarView: UIViewRepresentable {
                                         appearance: ModelAppearance) -> Bool {
         mat.lightingModel = .physicallyBased
         let key = nodeName + "|" + (mat.name ?? "").lowercased()
+        // —— v175 艾瑞泽8 PRO 官方模型材质段（材质名小写全等
+        // 精确匹配，排在通用子串链之前）：PRO 材质名（M_Ext_* /
+        // Car_*）与艾瑞泽8 的材质名毫无交集，艾瑞泽8 材质一律
+        // 落到下方通用链、行为不变。各分支体与通用链同口径
+        // 复刻（paint 复用 paintSpec），保证双车型外观一致 ——
+        let matName = (mat.name ?? "").lowercased()
+        switch matName {
+        case "m_ext_plate":
+            // 牌照保持模型原样（PRO 不走艾瑞泽8 的图集牌照逻辑）
+            return false
+        case "m_ext_paint":
+            if hasTexture(mat) {
+                mat.multiply.contents = paint
+            } else {
+                mat.diffuse.contents = paint
+            }
+            let spec = paintSpec(for: paint)
+            mat.metalness.contents = spec.metalness
+            mat.roughness.contents = spec.roughness
+            mat.clearCoat.contents = spec.clearCoat
+            mat.clearCoatRoughness.contents = spec.clearCoatRoughness
+            mat.transparency = 1.0
+            return true
+        case "m_ext_glass":
+            mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
+            mat.metalness.contents = 0.2
+            mat.roughness.contents = 0.06
+            mat.transparency = CGFloat(min(max(appearance.glassTint, 0.55), 0.98))
+            mat.transparent.contents = nil
+            mat.transparencyMode = .aOne
+            mat.isDoubleSided = true
+            return false
+        case "m_ext_wheel":
+            // 轮胎网格与轮毂共用此材质：先按节点名分流轮胎
+            if nodeName.contains("tire") {
+                if !hasTexture(mat) {
+                    mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
+                }
+                mat.metalness.contents = 0.0
+                mat.roughness.contents = 0.95
+            } else {
+                mat.diffuse.contents = appearance.rim.uiColor
+                mat.metalness.contents = 1.0
+                mat.roughness.contents = 0.30
+            }
+            mat.transparency = 1.0
+            return false
+        case "car_leather", "car_cloth", "car_int":
+            if hasTexture(mat) {
+                mat.multiply.contents = appearance.interior.uiColor
+            } else {
+                mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+            }
+            mat.metalness.contents = 0.0
+            mat.roughness.contents = 0.9
+            mat.transparency = 1.0
+            return false
+        case "m_ext_chromeplastic", "car_chromeplastic_internal":
+            if !hasTexture(mat) {
+                mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
+            }
+            mat.metalness.contents = 0.1
+            mat.roughness.contents = 0.55
+            mat.transparency = 1.0
+            return false
+        case "m_ext_image":
+            // 灯组发光件贴图：原样保留（发光由灯材质机制管）
+            mat.metalness.contents = 0.1
+            mat.roughness.contents = 0.4
+            mat.transparency = 1.0
+            return false
+        default:
+            break
+        }
+        // —— v175 节点名护栏（通用链之前、PRO 材质段之后）：
+        // 方向盘按内饰处理；刹车卡钳按卡钳（break）处理。艾瑞
+        // 泽8 节点名经全模型核过、无 steering / caliper 子串
+        //（其卡钳件名是 hub_Brake_Disc），不影响现有行为 ——
+        if nodeName.contains("steering") {
+            if hasTexture(mat) {
+                mat.multiply.contents = appearance.interior.uiColor
+            } else {
+                mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+            }
+            mat.metalness.contents = 0.0
+            mat.roughness.contents = 0.9
+            mat.transparency = 1.0
+            return false
+        }
+        if nodeName.contains("caliper") {
+            if hasTexture(mat) {
+                mat.multiply.contents = appearance.caliper.uiColor
+            } else if appearance.caliper != .original {
+                mat.diffuse.contents = appearance.caliper.uiColor
+            }
+            mat.metalness.contents = 0.35
+            mat.roughness.contents = 0.45
+            mat.transparency = 1.0
+            return false
+        }
         if key.contains("glass") || key.contains("window") {
             // 太阳膜质感（Lu v68 定）：近黑、低金属——像贴了深色膜，
             // 不再是 0.25 的淡透光（实机看像没玻璃）。不透明度固定 0.92
@@ -1242,10 +1352,16 @@ private struct SceneCarView: UIViewRepresentable {
         /// diffuse 互换通道在关灯时原样换回。
         private var lampMats: [(mat: SCNMaterial, isHead: Bool, offDiffuse: Any?)] = []
 
-        /// 灯组节点名 token（usd-core 逐 prim 核过）：大灯两件 / 尾灯四件
-        private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"]
+        /// 灯组节点名 token（usd-core 逐 prim 核过）：大灯两件 / 尾灯四件；
+        /// v175 追加艾瑞泽8 PRO 官方模型的灯组名（HeadLamp_* /
+        /// TailLamp_* / Trunk_Lamp_*，小写后命中；与艾瑞泽8 的
+        /// qiandadeng/weideng 名无交集，双车型互不影响）
+        private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c",
+                                              "headlamp_glass", "headlamp_image", "headlamp_picture"]
         private static let taillightTokens = ["weideng_glass", "weideng_red_plastic",
-                                              "weideng_map_c", "weideng_map_fanguangban"]
+                                              "weideng_map_c", "weideng_map_fanguangban",
+                                              "taillamp_glass", "taillamp_image", "taillamp_picture",
+                                              "trunk_lamp_glass", "trunk_lamp_image", "trunk_lamp_picture"]
 
         /// 捕获原始材质：遍历 root 全部 geometry 节点，每个 geometry 的 materials 各 copy 一份。
         /// 必须在任何材质处理之前调用（makeUIView 里紧跟 normalize 之后）。
@@ -2064,8 +2180,13 @@ private struct SceneCarView: UIViewRepresentable {
         func setupModelState(_ carRoot: SCNNode) {
             // rig 按艾瑞泽8 的分件前缀收集（灯组 token、门/窗/天窗/
             // 后备箱/机盖）；状态应用层（applyEffectiveState）对空
-            // rig 全部 no-op，不会崩
-            guard modelKind == .arrizo8 else { return }
+            // rig 全部 no-op，不会崩。v175：艾瑞泽8 PRO 走官方
+            // 模型的语义分组建 rig（setupModelStatePro），产出
+            // 同一套 rig 变量，状态应用层零改动
+            guard modelKind == .arrizo8 else {
+                if modelKind == .arrizo8pro { setupModelStatePro(carRoot) }
+                return
+            }
             // —— 2b. 车灯自建材质（v78：装在 rig 之前；材质挂在 geometry 上，
             // 与 pivot 化互不影响）——
             setupLampMaterials(carRoot)
@@ -2178,6 +2299,147 @@ private struct SceneCarView: UIViewRepresentable {
             // —— 6. 氛围灯光带（v73：环绕式光带，替代 v72 的整面内饰发光）——
             setupAmbientStrips(carRoot)
             updateAmbientStrips()
+        }
+
+        /// 按确切名在子树里找节点（v175，PRO 官方模型用：其节点
+        /// 名是语义名、与 USD prim 名一致；含 root 本身，全树
+        /// 深度优先，找不到返回 nil）
+        private func findNode(_ root: SCNNode, named name: String) -> SCNNode? {
+            if root.name == name { return root }
+            var found: SCNNode?
+            root.enumerateChildNodes { node, stop in
+                if node.name == name {
+                    found = node
+                    stop.pointee = true
+                }
+            }
+            return found
+        }
+
+        /// 子树内第一个名字（小写）含 token 的节点（含 root 本身）
+        private func firstNode(_ root: SCNNode, nameContains token: String) -> SCNNode? {
+            if (root.name ?? "").lowercased().contains(token) { return root }
+            var found: SCNNode?
+            root.enumerateChildNodes { node, stop in
+                if (node.name ?? "").lowercased().contains(token) {
+                    found = node
+                    stop.pointee = true
+                }
+            }
+            return found
+        }
+
+        /// 艾瑞泽8 PRO 官方模型的 rig 建置（v175）：结构与艾瑞泽8
+        /// 完全不同——官方模型是语义分组（Door_LF 组原点即铰链
+        /// 点、Wheel 组下 Roll 组独立滚动），rig 按组名直接建，
+        /// 不走艾瑞泽8 的前缀收集。产出同一套 rig 变量（doorRigs /
+        /// mirrorRigs / wheelPivots / sunroof* / trunkPivot），状态
+        /// 应用层零改动。引擎盖 / 发动机舱 / 氛围光带是艾瑞泽8
+        /// 专属，PRO 不建（保持 nil / 空，应用层 no-op）。
+        private func setupModelStatePro(_ carRoot: SCNNode) {
+            // 车灯自建材质（与艾瑞泽8 同一步：装在 rig 之前；
+            // token 表已含 PRO 灯组名）
+            setupLampMaterials(carRoot)
+
+            // —— 四门 pivot（组原点 = 铰链点，见 makeDoorRigPro）——
+            doorRigs = ["Door_LF", "Door_RF", "Door_LB", "Door_RB"].map { name in
+                makeDoorRigPro(carRoot, doorName: name)
+            }
+
+            // —— 后视镜 pivot（前门 pivot 内找 RearviewMirror）——
+            mirrorRigs = []
+            for (index, left) in [(0, true), (1, false)] {
+                guard doorRigs.indices.contains(index),
+                      let doorRig = doorRigs[index],
+                      let mirrorRig = makeMirrorRigPro(doorPivot: doorRig.pivot, left: left)
+                else { continue }
+                mirrorRigs.append(mirrorRig)
+            }
+
+            // —— 四轮 pivot（Roll 组独立滚动；同级 Caliper 不转，
+            // 留在 Wheel 组内）——顺序与 wheelCenters / doorRigs
+            // 同口径：左前 / 右前 / 左后 / 右后（0、1 是 playIntro
+            // 的前轮转向位）
+            wheelPivots = []
+            for wheelName in ["Wheel_LF", "Wheel_RF", "Wheel_LB", "Wheel_RB"] {
+                guard let wheel = findNode(carRoot, named: wheelName),
+                      let roll = firstNode(wheel, nameContains: "roll") else { continue }
+                let hinge = wheel.convertPosition(SCNVector3(0, 0, 0), to: carRoot)
+                wheelPivots.append(makePivot(parent: carRoot, at: hinge, nodes: [roll]))
+            }
+
+            // —— 天窗 pivot（Roof_Sunroof 组；铰链 / 滑程算法同
+            // 艾瑞泽8 5a：bbox 中点 x/y、maxZ−0.02，滑程 = 板长
+            // ×0.82）。注意：Roof_SkyGlass 是该组内唯一子网格，
+            // 必然随 pivot 一起动；固定的 Roof_Glass 后玻璃在
+            // 组外、不动 ——
+            if let roof = findNode(carRoot, named: "Roof_Sunroof") {
+                let geos = geometryNodes(roof)
+                if !geos.isEmpty {
+                    let bb = unionBBox(geos, in: carRoot)
+                    let hinge = SCNVector3((bb.min.x + bb.max.x) / 2,
+                                           (bb.min.y + bb.max.y) / 2,
+                                           bb.max.z - 0.02)
+                    let pivot = makePivot(parent: carRoot, at: hinge, nodes: [roof])
+                    sunroofPivot = pivot
+                    sunroofHome = pivot.position
+                    sunroofSlide = (bb.max.z - bb.min.z) * 0.82
+                }
+            }
+
+            // —— 后备箱 pivot（Trunk_Body 组；铰链按其 bbox 前
+            // 上缘 (0, maxY−0.03, maxZ−0.02)，算法同艾瑞泽8 5b）——
+            if let trunk = findNode(carRoot, named: "Trunk_Body") {
+                let geos = geometryNodes(trunk)
+                if !geos.isEmpty {
+                    let bb = unionBBox(geos, in: carRoot)
+                    let hinge = SCNVector3(0, bb.max.y - 0.03, bb.max.z - 0.02)
+                    trunkPivot = makePivot(parent: carRoot, at: hinge, nodes: [trunk])
+                }
+            }
+        }
+
+        /// PRO 单门 rig：Door_XX 组原点就是铰链点（前门原点在前
+        /// 缘），整组保世界变换挂到以组原点（carRoot 空间）为
+        /// position 的 pivot 下即可，不需要艾瑞泽8 的 bbox 推
+        /// 铰链。开角同口径（左 −55° / 右 +55°，绕 Y）。玻璃 =
+        /// 组内 WindowGlass 节点，glassHeight 按其在 pivot 空间
+        /// 的 bbox 高度算（照 makeDoorRig 算法）；找不到玻璃就
+        /// glass = nil，不崩。
+        private func makeDoorRigPro(_ carRoot: SCNNode, doorName: String) -> DoorRig? {
+            guard let door = findNode(carRoot, named: doorName) else { return nil }
+            let left = doorName.contains("_L")   // Door_LF / Door_LB 为左
+            let hinge = door.convertPosition(SCNVector3(0, 0, 0), to: carRoot)
+            let pivot = makePivot(parent: carRoot, at: hinge, nodes: [door])
+            let glass = firstNode(door, nameContains: "windowglass")
+            var glassHeight: Float = 0
+            if let g = glass {
+                let gb = unionBBox(geometryNodes(g), in: pivot)
+                glassHeight = gb.max.y - gb.min.y
+            }
+            return DoorRig(pivot: pivot,
+                           openAngle: (left ? Float(-55) : Float(55)) * .pi / 180,
+                           glass: glass,
+                           glassHomeY: glass?.position.y ?? 0,
+                           glassHeight: glassHeight)
+        }
+
+        /// PRO 后视镜 rig：前门 pivot 内的 RearviewMirror 节点，
+        /// 照 makeMirrorRig 的铰链算法（其几何并集 bbox 的内侧
+        /// 下缘前点）在其父节点下建子 pivot，随门联动；折叠角
+        /// 左 +65° / 右 −65°（同口径）。
+        private func makeMirrorRigPro(doorPivot: SCNNode, left: Bool) -> MirrorRig? {
+            guard let mirror = firstNode(doorPivot, nameContains: "rearviewmirror"),
+                  let parent = mirror.parent else { return nil }
+            let geos = geometryNodes(mirror)
+            guard !geos.isEmpty else { return nil }
+            let bb = unionBBox(geos, in: parent)
+            let hinge = SCNVector3(left ? bb.min.x : bb.max.x,
+                                   bb.min.y,
+                                   bb.max.z - 0.05)
+            let pivot = makePivot(parent: parent, at: hinge, nodes: [mirror])
+            return MirrorRig(pivot: pivot,
+                             foldedAngle: (left ? Float(65) : Float(-65)) * .pi / 180)
         }
 
         /// 氛围灯光带几何（v73）：真实艾瑞泽8 的氛围灯是一条细光带从仪表台贯穿到
@@ -2818,7 +3080,13 @@ enum WidgetCarRender {
         if kind == .arrizo8 {
             pivot.scale = SCNVector3(base, base * 0.93, base * 1.04)
         }
-        _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
+        // v175：牌照贴图是艾瑞泽8 图集专用逻辑，PRO 跳过（rig
+        // 落位已在 prepareWidgetPivot → setupModelState 内按
+        // kind 分流完成，PRO 走 setupModelStatePro 等价路径；
+        // stance 低趴同为艾瑞泽8 实测修正，PRO 不套用）
+        if kind == .arrizo8 {
+            _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
+        }
         scene.rootNode.addChildNode(pivot)
         let cam = SCNNode()
         cam.camera = SCNCamera()

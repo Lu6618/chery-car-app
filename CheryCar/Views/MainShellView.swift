@@ -18,6 +18,8 @@ struct MainShellView: View {
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @State private var page: ShellPage = .home
+    /// v175 签名 ID 不一致提示（每启动一次；空 = 不弹）
+    @State private var bundleIDExpected: String?
 
     var body: some View {
         ZStack {
@@ -74,6 +76,24 @@ struct MainShellView: View {
         // 改自绘卡片（见 body 内 confirmCard）：系统 .alert 在 iOS 27
         // 上标题左对齐、小字折成两行且排版不可控（Lu 截图指认）；
         // 状态仍走 store.pendingConfirm / confirmGate，逻辑零改动。
+        // v175 签名 ID 不一致提示：Bundle ID 与签名证书（描述
+        // 文件 App ID）不一致时，控制中心控件会被系统按证书
+        // 身份校验挡下（无图标、点不动，小组件不受影响）——
+        // 进主界面时弹一次说明原因与改法，不阻断任何流程；
+        // 一致 / 无描述文件 / 解析失败一律静默（BundleIDCheck）
+        .alert("签名 ID 不一致", isPresented: Binding(
+            get: { bundleIDExpected != nil },
+            set: { if !$0 { bundleIDExpected = nil } }
+        )) {
+            Button("知道了", role: .cancel) { bundleIDExpected = nil }
+        } message: {
+            Text("当前安装包的 Bundle ID 与签名证书不一致，控制中心控件将不可用（小组件不受影响）。重新签名时请把 Bundle ID 改成 \(bundleIDExpected ?? "") 后再安装。")
+        }
+        .task {
+            if let expected = BundleIDCheck.consumeMismatchForAlert() {
+                bundleIDExpected = expected
+            }
+        }
         .onOpenURL { handleDeepLink($0) }
         .onReceive(store.$condition) { _ in
             WidgetBridge.write(app: store)

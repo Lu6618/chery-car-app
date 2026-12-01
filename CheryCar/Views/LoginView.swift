@@ -121,6 +121,15 @@ struct LoginView: View {
 
     private var loginButton: some View {
         Button {
+            // v175：登录路径补与发码路径同款的本地手机号校验——
+            // 此前漏检，号码在发码后被改动时请求直达服务端、
+            // 报「手机号格式错误」混在登录失败里（2026-12-01
+            // 实证）；不过校验只弹本地提示、不发请求
+            guard phone.range(of: #"^1\d{10}$"#, options: .regularExpression) != nil else {
+                smsError = "先填正确的手机号"
+                smsHint = nil
+                return
+            }
             Task { await store.login(phone: phone, code: code) }
         } label: {
             HStack(spacing: 8) {
