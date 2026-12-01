@@ -112,10 +112,18 @@ enum CarActivityManager {
     /// 同一份 snapshot.v1）读车名 / 车牌拼「车名 · 车牌」；任一
     /// 缺失就只用另一个，都缺失返回空串（呈现层整行隐藏）。
     private static func currentVehicleContext() -> String {
-        guard let defaults = UserDefaults(suiteName: WidgetCarClient.groupID),
-              let data = defaults.data(forKey: WidgetCarClient.snapshotKey),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return "" }
+        var obj: [String: Any]?
+        if let defaults = UserDefaults(suiteName: WidgetCarClient.groupID),
+           let data = defaults.data(forKey: WidgetCarClient.snapshotKey) {
+            obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+        // v160 兜底：组读不到 → 钥匙串快照副本（与 Provider.load 同口径）
+        if obj == nil,
+           let json = SharedKeychain.load(account: SharedKeychain.snapshotAccount),
+           let data = json.data(using: .utf8) {
+            obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+        guard let obj else { return "" }
         let name = (obj["carName"] as? String) ?? ""
         let plate = (obj["plate"] as? String) ?? ""
         return [name, plate].filter { !$0.isEmpty }.joined(separator: " · ")

@@ -7,6 +7,19 @@ import UIKit
 ///       → ASD 领公钥 → RSA PKCS#1 v1.5 加密 PIN → 车控密码校验路径 换 车控令牌（约 10 分钟）
 /// 接口、参数、字段顺序与原型保持一致，不做任何改动。
 
+/// 车控通道（v161 双通道）：奇瑞把车辆分置在两套 TSP 上——
+/// cloudrive（A 线，信封 + 授权服务签名）与 lioncloud ASD/ASC
+/// （B 线，头签名，见 LionAPI）。判定看车辆列表项的 platform
+/// 字段：0 = ASC 线，其余（含缺失）= A 线。2026-11-30 8 PRO
+/// 车主抓包实证：platform=0 的车在 A 线查无绑定（620），官方
+/// App 对它全程走 lioncloud。老会话 JSON 没有这批新字段，
+/// Codable 按默认值解码（channel 默认 A 线、platform 默认 1），
+/// 存量用户无感。
+enum ControlChannel: String, Codable {
+    case cloudrive
+    case asc
+}
+
 struct Session: Codable, Equatable {
     var phone: String
     var accessToken: String
@@ -18,6 +31,15 @@ struct Session: Codable, Equatable {
     var vin: String
     var carName: String
     var plate: String
+    /// 本车走的通道（登录时按车辆列表判定，见上）
+    var channel: ControlChannel = .cloudrive
+    /// 车辆列表项的 platform 原值：PIN 链（车控密码校验）要
+    /// 按车回传（官方 App 抓包实证，旧实现写死 1 对 platform=0
+    /// 的车是错的）
+    var platform: Int = 1
+    /// wakeup 载荷要用（车辆列表项同名字段）
+    var iccid: String = ""
+    var sn: String = ""
 }
 
 struct APIError: LocalizedError {
@@ -143,6 +165,16 @@ enum CheryAPI {
         return false
     }
 
+    /// 车辆列表项的 customerData：服务端下发的是 JSON 字符串
+    /// （个别版本可能直接是对象），两种都收；解析不出返回 nil
+    private static func parseCustomerData(_ v: Any?) -> [String: Any]? {
+        if let d = v as? [String: Any] { return d }
+        if let s = v as? String, let data = s.data(using: .utf8) {
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+        return nil
+    }
+
     // MARK: - 登录链
 
     static func sendSms(phone: String) async throws -> String {
@@ -182,8 +214,10 @@ enum CheryAPI {
             throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
         }
 
-        // 车辆列表（取 VIN / 车型 / 车牌）
+        // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
         var vin = "", carName = "", plate = ""
+        var platform = 1, iccid = "", sn = ""
+        var channel: ControlChannel = .cloudrive
         let l = try await http(
             "\(consumer)\(K.carListPath)\(accessToken.urlEncoded)\(K.terminalSuffix)",
             method: "GET",
@@ -194,6 +228,26 @@ enum CheryAPI {
             vin = stringify(v[K.vin])
             carName = stringify(v[K.standardName]).isEmpty ? stringify(v[K.vehicleName]) : stringify(v[K.standardName])
             plate = stringify(v[K.licensenum])
+            // 通道判定（v161）：以 platform 为主——0 = ASC 线。
+            // customerData（JSON 字符串）里的 frameworkPlatform /
+            // isNewControl 在抓包样本里与 platform 同向（platform=0
+            // 的车 frameworkPlatform=2、isNewControl="1"），只作交叉
+            // 校验：platform 字段在场时一律以它为准；仅当 platform
+            // 整个缺失时，才用这两个同向信号兜底判定
+            var platformSeen = false
+            if let p = v[K.platform] as? NSNumber {
+                platform = p.intValue
+                platformSeen = true
+            }
+            iccid = stringify(v[K.iccid])
+            sn = stringify(v[K.sn])
+            if platformSeen {
+                channel = (platform == 0) ? .asc : .cloudrive
+            } else if let cd = Self.parseCustomerData(v[K.customerData]),
+                      (cd[K.frameworkPlatform] as? NSNumber)?.intValue == 2,
+                      stringify(cd[K.isNewControl]) == "1" {
+                channel = .asc
+            }
         }
 
         let sess = Session(phone: phone,
@@ -203,10 +257,18 @@ enum CheryAPI {
                            sdkExpire: stringify(td[K.sdkTokenExpire]),
                            asdId: stringify(td[K.userId]),
                            dtspId: stringify(td[K.dtspUserId]),
-                           vin: vin, carName: carName, plate: plate)
+                           vin: vin, carName: carName, plate: plate,
+                           channel: channel, platform: platform,
+                           iccid: iccid, sn: sn)
         if sess.vin.isEmpty { throw APIError(message: "车辆列表里没拿到 VIN") }
         if sess.dtspId.isEmpty { throw APIError(message: "SDK 令牌响应缺车控用户标识") }
         saveSession(sess)
+        // ASC 会话补一次 lioncloud 侧的令牌核验（官方 App 登录后
+        // 同样先行一步）：失败不阻塞登录，状态/控制请求各自还会
+        // 带签名重试，见 LionAPI.verifyToken
+        if sess.channel == .asc {
+            await LionAPI.verifyToken(sess)
+        }
         return sess
     }
 
@@ -744,7 +806,7 @@ enum CheryAPI {
             throw APIError(message: "PIN 加密失败")
         }
         let body = try await asdPost(sess, path: K.asdValidPath,
-                                     bodyPairs: [(K.platform, 1), (K.vin, sess.vin), (K.type, 0),
+                                     bodyPairs: [(K.platform, sess.platform), (K.vin, sess.vin), (K.type, 0),
                                                  (K.password, password), (K.channelCode, K.chery),
                                                  (K.tid, sess.asdId)])
         let dict = body as? [String: Any]

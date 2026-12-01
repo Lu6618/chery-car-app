@@ -32,7 +32,7 @@ struct CarShowcase: View {
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateSetting = ""
     /// 默认模型大小系数（设置页可调，0.85–1.25；乘在 normalize 归一化缩放之上）
-    @AppStorage("app.modelScale") private var modelScale = 1.0
+    @AppStorage("app.modelScale") private var modelScale = 1.25
     // 车模外观参数（v70 车模设置页）：与车漆同路——任一变化，SceneCarView 整组重跑材质处理
     @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
     @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
@@ -270,7 +270,7 @@ private struct SceneCarView: UIViewRepresentable {
     let plate: String
     var isActive: Bool = true
     /// 默认模型大小系数（app.modelScale，0.85–1.25）
-    var modelScale: Double = 1.0
+    var modelScale: Double = 1.25
     /// 车模外观参数组（interiorTint / ambientColor / rimColor / caliperColor；glassTint v89 起固定默认）
     var appearance: ModelAppearance = ModelAppearance()
     /// 灯光设置（v138；app.lightCount，1/2/3，默认 2 = 现状）：updateUIView
@@ -535,6 +535,23 @@ private struct SceneCarView: UIViewRepresentable {
     /// v73 起氛围灯不在这里落地：真实艾瑞泽8 是环绕式细光带（仪表台贯穿四门），
     /// 不是整面内饰发光——光带是独立几何 + 专用材质，由 Coordinator 的
     /// setupAmbientStrips / updateAmbientStrips 驱动，本函数不碰任何 emission。
+    /// 车漆材质参数（v163）：按所选漆色查表——只有珍珠白是特例
+    /// （低金属 + 清漆层，见 paint 分支注释），其余颜色返回全 App
+    /// 一直在用的定版参数。按颜色分量比对（paint 一路传的都是
+    /// PaintChoice.uiColor 的原值），不改任何调用链签名。
+    private static func paintSpec(for paint: UIColor)
+        -> (metalness: CGFloat, roughness: CGFloat, clearCoat: CGFloat, clearCoatRoughness: CGFloat) {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        if paint.getRed(&r, green: &g, blue: &b, alpha: &a) {
+            var pr: CGFloat = 0, pg: CGFloat = 0, pb: CGFloat = 0, pa: CGFloat = 0
+            if PaintChoice.pearlWhite.uiColor.getRed(&pr, green: &pg, blue: &pb, alpha: &pa),
+               abs(r - pr) < 0.004, abs(g - pg) < 0.004, abs(b - pb) < 0.004 {
+                return (metalness: 0.12, roughness: 0.24, clearCoat: 1.0, clearCoatRoughness: 0.05)
+            }
+        }
+        return (metalness: 0.85, roughness: 0.36, clearCoat: 0.0, clearCoatRoughness: 0.0)
+    }
+
     private static func applyAppearance(to mat: SCNMaterial, nodeName: String, paint: UIColor,
                                         appearance: ModelAppearance) -> Bool {
         mat.lightingModel = .physicallyBased
@@ -623,8 +640,17 @@ private struct SceneCarView: UIViewRepresentable {
             } else {
                 mat.diffuse.contents = paint
             }
-            mat.metalness.contents = 0.85
-            mat.roughness.contents = 0.36
+            // 珍珠白单独一套漆面参数（v163）：原先与其它颜色共用金属度
+            // 0.85 / 粗糙度 0.36，近白色被压成灰金属感、看着像浅灰不像
+            // 珍珠白。珍珠漆本体是暖白珠光层 + 清漆层：基色改暖白
+            // （Theme 珍珠白 0xF6F1E7）、金属度压低保住暖白漫反射、
+            // 粗糙度降低、再加满清漆（clearCoat）出珠光深度与高光。
+            // 其余颜色参数一字不动（钻石银是 Lu 定版口径）。
+            let spec = paintSpec(for: paint)
+            mat.metalness.contents = spec.metalness
+            mat.roughness.contents = spec.roughness
+            mat.clearCoat.contents = spec.clearCoat
+            mat.clearCoatRoughness.contents = spec.clearCoatRoughness
             mat.transparency = 1.0
             return true
         }
@@ -1080,7 +1106,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// setModelScale / setLift 三处都走它。只改 pivot.scale，与驶入
         /// 动画动的 position/eulerAngles、自转的旋转都互不冲突。
         private var baseScale: Float = 1
-        private var userScale: Float = 1
+        private var userScale: Float = 1.25
 
         func setModelScale(_ s: Float) {
             let clamped = min(max(s, 0.85), 1.25)
@@ -2757,15 +2783,47 @@ enum WidgetCarRender {
                                     plate: plate, appearance: appearance,
                                     lightCount: lightCount,
                                     yawDeg: yawDeg, pitchDeg: pitchDeg,
-                                    state: state),
-              let data = img.pngData(),
-              let dir = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: WidgetBridge.groupID)
+                                    state: state)
         else { return nil }
-        try? data.write(to: dir.appendingPathComponent("widget-car.png"),
-                        options: Data.WritingOptions.atomic)
+        // 组容器写图（原通道，行为不变）：组在描述文件里才有容器；
+        // 自签证书下取不到容器时不能整段放弃——下面的钥匙串兜底
+        // 正是为那种情况准备的，故这里改为尽力写、不作守卫
+        if let data = img.pngData(),
+           let dir = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: WidgetBridge.groupID) {
+            try? data.write(to: dir.appendingPathComponent("widget-car.png"),
+                            options: Data.WritingOptions.atomic)
+        }
+        // v160 兜底车图：另存一份压缩副本进钥匙串，扩展读图时
+        // 组文件 → 钥匙串 → 占位。渲染图是纯白不透明底（buildScene
+        // 把 scene.background 钉成 UIColor.white、无 alpha），JPEG
+        // 不存在透明变黑底的问题；下采样到宽 ≤768、质量 0.72 后
+        // 约几十 KB。仅内容变化时才写，避免每次快照重写大条目
+        if let jpeg = Self.keychainCarJPEG(img),
+           SharedKeychain.loadData(account: SharedKeychain.carImageAccount) != jpeg {
+            SharedKeychain.saveData(jpeg, account: SharedKeychain.carImageAccount)
+        }
         WidgetCenter.shared.reloadAllTimelines()
         return img
+    }
+
+    /// 钥匙串兜底车图的压缩：宽超过 768 等比下采样（画布 960×600
+    /// → 768×480），再以 JPEG 0.72 编码。原图白底不透明，
+    /// 重绘时 format.opaque 钉死，无 alpha 丢失问题
+    private static func keychainCarJPEG(_ img: UIImage) -> Data? {
+        var target = img
+        let maxWidth: CGFloat = 768
+        if img.size.width > maxWidth {
+            let size = CGSize(width: maxWidth,
+                              height: (img.size.height
+                                * maxWidth / img.size.width).rounded())
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            target = UIGraphicsImageRenderer(size: size, format: format)
+                .image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
+        }
+        return target.jpegData(compressionQuality: 0.72)
     }
 }
 

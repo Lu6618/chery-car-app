@@ -41,6 +41,13 @@ enum WidgetCarClient {
         /// （主 App SharedCreds.syncSession 同步；旧版镜像没有此字段，
         /// loadCreds 直接判凭据未同步、提示先打开 App，与缺凭据同口径）
         var phone: String
+        /// v161：通道标记（镜像里的 channel 原始值；空 = 旧镜像
+        /// 未同步，视同 A 线）。ASC 会话在扩展侧不发任何 A 线
+        /// 请求，requireCreds 直接判「暂不支持组件控制」
+        var channel: String = ""
+        /// v161：PIN 链车控密码校验的 platform 参数（镜像
+        /// 缺失时默认 1，与主 App 老会话默认同口径）
+        var platform: Int = 1
     }
 
     struct Failure: Error, LocalizedError {
@@ -88,22 +95,40 @@ enum WidgetCarClient {
     // MARK: - 凭据镜像（主 App SharedCreds 写入，本侧只读）
 
     static func loadCreds() -> Creds? {
-        guard let defaults = UserDefaults(suiteName: groupID),
-              let data = defaults.data(forKey: credsKey),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return nil }
+        var obj: [String: Any]?
+        if let defaults = UserDefaults(suiteName: groupID),
+           let data = defaults.data(forKey: credsKey) {
+            obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+        // v160 兜底：组读不到（自签证书无此组）→ 钥匙串副本
+        // （主 App SharedCreds 双写，默认访问组跨签名互通）
+        if obj == nil,
+           let json = SharedKeychain.load(account: SharedKeychain.credsAccount),
+           let data = json.data(using: .utf8) {
+            obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+        guard let obj else { return nil }
         func s(_ k: String) -> String { (obj[k] as? String) ?? "" }
         let sdk = s(K.sdkToken), dtsp = s(K.dtspId), vin = s(K.vin)
         let phone = s(K.phone)
         guard !sdk.isEmpty, !dtsp.isEmpty, !vin.isEmpty, !phone.isEmpty else { return nil }
         let pin = s(K.pin)
+        let platform = (obj[K.platform] as? NSNumber)?.intValue ?? 1
         return Creds(sdkToken: sdk, asdId: s(K.asdId), dtspId: dtsp,
-                     vin: vin, pin: pin.isEmpty ? nil : pin, phone: phone)
+                     vin: vin, pin: pin.isEmpty ? nil : pin, phone: phone,
+                     channel: s(K.channel), platform: platform)
     }
 
     private static func requireCreds() throws -> Creds {
         guard let creds = loadCreds() else {
             throw Failure(message: "未登录或凭据未同步，请先打开瑞云智行 App")
+        }
+        // v161：ASC 车的控制在扩展侧未接入（组件/控制中心全是
+        // A 线链）——直接走既有失败路径（结果通知 + 岛面终态
+        // 呈现这句文案），一个 A 线请求都不发。主 App 侧的
+        // ASC 状态/锁车不受影响
+        if creds.channel == "asc" {
+            throw Failure(message: "该车辆暂不支持组件控制")
         }
         return creds
     }
@@ -266,7 +291,7 @@ enum WidgetCarClient {
             throw Failure(message: "车控密码加密失败")
         }
         _ = try await asdPost(c, path: K.asdValidPath,
-                              bodyPairs: [(K.platform, 1), (K.vin, c.vin), (K.type, 0),
+                              bodyPairs: [(K.platform, c.platform), (K.vin, c.vin), (K.type, 0),
                                           (K.password, password), (K.channelCode, K.chery),
                                           (K.tid, c.asdId)])
     }
@@ -530,8 +555,14 @@ enum WidgetCarClient {
     /// v111：发送前先读设置页「执行结果通知」开关（App Group，主 App 写，
     /// 缺省 = 开）；关了只跳过通知，执行 / 控件刷新 / 忙碌态都不受影响。
     private static func notify(_ text: String) {
+        // 开关读序（v160）：组里有 Bool 以组为准；组读不到（自签）
+        // 看钥匙串副本，"0" = 关。两处都没有 = 缺省开（原口径）
         if let defaults = UserDefaults(suiteName: groupID),
-           defaults.object(forKey: notifyEnabledKey) as? Bool == false { return }
+           let flag = defaults.object(forKey: notifyEnabledKey) as? Bool {
+            if !flag { return }
+        } else if SharedKeychain.load(account: SharedKeychain.notifyAccount) == "0" {
+            return
+        }
         let content = UNMutableNotificationContent()
         content.title = "瑞云智行"
         content.body = text
@@ -556,11 +587,34 @@ enum WidgetCarClient {
     /// v111 的单槽标记有两个实锤毛病——后点的动作覆盖先点的标记、
     /// 先完成动作的 clearBusy 把还在执行的标记一并清掉。分键后各
     /// 按钮的执行态互不干扰；60 秒陈旧阈值在 Provider 读侧保留。
+    /// v160：忙碌字典的读写收口——组与钥匙串双写、读时组优先
+    /// 兜底次之（标记只在扩展内自产自读，自签下组不通时靠兜底
+    /// 保持转圈呈现，Provider.busyActions 同口径读）
+    private static func busyMap() -> [String: Double] {
+        if let defaults = UserDefaults(suiteName: groupID),
+           let map = defaults.dictionary(forKey: busyKey) as? [String: Double] {
+            return map
+        }
+        if let json = SharedKeychain.load(account: SharedKeychain.busyAccount),
+           let data = json.data(using: .utf8),
+           let map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Double] {
+            return map
+        }
+        return [:]
+    }
+
+    private static func saveBusyMap(_ map: [String: Double]) {
+        UserDefaults(suiteName: groupID)?.set(map, forKey: busyKey)
+        if let data = try? JSONSerialization.data(withJSONObject: map) {
+            SharedKeychain.save(String(decoding: data, as: UTF8.self),
+                                account: SharedKeychain.busyAccount)
+        }
+    }
+
     static func markBusy(_ action: String) {
-        guard let defaults = UserDefaults(suiteName: groupID) else { return }
-        var map = defaults.dictionary(forKey: busyKey) as? [String: Double] ?? [:]
+        var map = busyMap()
         map[action] = Date().timeIntervalSince1970
-        defaults.set(map, forKey: busyKey)
+        saveBusyMap(map)
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
@@ -572,11 +626,13 @@ enum WidgetCarClient {
     /// 刚结束的窗口内跳过自拉，保证这次「翻面」重载立刻出图（见
     /// CheryCarWidgets.swift getTimeline 的 v149 根因注释）。
     static func clearBusy(_ action: String) {
-        guard let defaults = UserDefaults(suiteName: groupID) else { return }
-        var map = defaults.dictionary(forKey: busyKey) as? [String: Double] ?? [:]
+        var map = busyMap()
         map.removeValue(forKey: action)
-        defaults.set(map, forKey: busyKey)
-        defaults.set(Date().timeIntervalSince1970, forKey: lastActionKey)
+        saveBusyMap(map)
+        let now = Date().timeIntervalSince1970
+        UserDefaults(suiteName: groupID)?.set(now, forKey: lastActionKey)
+        // v160 双写：完成时刻同步进钥匙串兜底（Provider.lastActionAt 同口径读）
+        SharedKeychain.save(String(now), account: SharedKeychain.lastActionAccount)
         WidgetCenter.shared.reloadTimelines(ofKind: widgetKind)
     }
 
@@ -757,14 +813,21 @@ enum WidgetCarClient {
 
     // MARK: - v141 开关合并（成对动作 → 一个开关，方向执行时现判）
 
-    /// 快照里的状态值（本地读 App Group 快照 JSON）：新鲜车况拉不到时
-    /// 退回它判开关方向；字段不存在（旧版快照）返回 ""
+    /// 快照里的状态值（本地读快照 JSON）：新鲜车况拉不到时
+    /// 退回它判开关方向；字段不存在（旧版快照）返回 ""。
+    /// v160：读序 = 组优先、钥匙串兜底（与 Provider.load 同口径）
     private static func snapshotField(_ key: String) -> String {
-        guard let defaults = UserDefaults(suiteName: groupID),
-              let data = defaults.data(forKey: snapshotKey),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return "" }
-        return stringify(obj[key])
+        if let defaults = UserDefaults(suiteName: groupID),
+           let data = defaults.data(forKey: snapshotKey),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return stringify(obj[key])
+        }
+        if let json = SharedKeychain.load(account: SharedKeychain.snapshotAccount),
+           let data = json.data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return stringify(obj[key])
+        }
+        return ""
     }
 
     /// v150 开关类小组件 Intent 的灵动岛动作面（标题 + 图标）：按
@@ -884,7 +947,9 @@ enum WidgetCarClient {
     /// 仍跟不上就以动作结果为准覆盖对应字段（动作已确认执行，上报
     /// 滞后不是没执行）。无目标（寻车）维持单次回读。
     static func refreshSnapshot(_ c: Creds, optimistic: [String: String] = [:]) async {
-        guard let defaults = UserDefaults(suiteName: groupID) else { return }
+        // v160：组拿不到不再整体放弃——storeSnapshot 双写，
+        // 钥匙串兜底保证自签下回写仍能被 Provider 读到
+        let defaults = UserDefaults(suiteName: groupID)
         var fetched: [String: Any]?
         for attempt in 0..<3 {
             if let got = try? await getCondition(c) {
@@ -906,11 +971,20 @@ enum WidgetCarClient {
     /// 主 App WidgetBridge.write 一致（含 v141 的 发动机字段 /
     /// 天窗字段 / 主驾加热字段）；车名 / 车牌不在车况
     /// 里，沿用旧快照的值（无旧快照时留空）。
-    private static func storeSnapshot(cond: [String: Any], defaults: UserDefaults) {
+    private static func storeSnapshot(cond: [String: Any], defaults: UserDefaults?) {
         func s(_ key: String) -> String { stringify(cond[key]) }
         var carName = "", plate = ""
-        if let oldData = defaults.data(forKey: snapshotKey),
-           let old = (try? JSONSerialization.jsonObject(with: oldData)) as? [String: Any] {
+        var oldObj: [String: Any]?
+        if let oldData = defaults?.data(forKey: snapshotKey) {
+            oldObj = (try? JSONSerialization.jsonObject(with: oldData)) as? [String: Any]
+        }
+        // v160 兜底：组里没旧快照时从钥匙串副本续车名 / 车牌
+        if oldObj == nil,
+           let json = SharedKeychain.load(account: SharedKeychain.snapshotAccount),
+           let data = json.data(using: .utf8) {
+            oldObj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+        if let old = oldObj {
             carName = stringify(old["carName"])
             plate = stringify(old["plate"])
         }
@@ -935,7 +1009,11 @@ enum WidgetCarClient {
             "updatedAt": Date().timeIntervalSince1970,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: snap) else { return }
-        defaults.set(data, forKey: snapshotKey)
+        defaults?.set(data, forKey: snapshotKey)
+        // v160 双写：与主 App WidgetBridge 同口径，扩展回写的快照
+        // 同步进钥匙串兜底，Provider 读时组优先、兜底次之
+        SharedKeychain.save(String(decoding: data, as: UTF8.self),
+                            account: SharedKeychain.snapshotAccount)
     }
 
     /// v148 组件自拉（Provider.getTimeline 专用）：单次只读拉取最新
@@ -944,9 +1022,12 @@ enum WidgetCarClient {
     /// 文）、不调 reloadAllTimelines（调用方正在构建 timeline，自触
     /// 发重载会成环）。只更新数字快照；车图仍由主 App 渲染。
     static func refreshSnapshotForTimeline(_ c: Creds) async {
-        guard let defaults = UserDefaults(suiteName: groupID),
-              let cond = try? await getCondition(c) else { return }
-        storeSnapshot(cond: cond, defaults: defaults)
+        // v161：ASC 会话不发 A 线车况请求（必回 620 且徒增噪声），
+        // 直接回退主 App 写入的现有快照
+        guard c.channel != "asc" else { return }
+        // v160：组拿不到也照常自拉——storeSnapshot 双写兜底
+        guard let cond = try? await getCondition(c) else { return }
+        storeSnapshot(cond: cond, defaults: UserDefaults(suiteName: groupID))
     }
 }
 

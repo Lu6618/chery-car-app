@@ -21,7 +21,9 @@ enum WidgetBridge {
         // 组件架子/车图/车名都正常、数值全是 "-"）。没数据就直接不写——
         // 旧的好快照留着，组件继续显示上次的值。
         guard app.condition != nil else { return }
-        guard let defaults = UserDefaults(suiteName: groupID) else { return }
+        // v160：组容器拿不到（自签证书的描述文件里没这个组）时不再
+        // 整体放弃——快照照样构建，落盘至少走钥匙串兜底（见下方双写）
+        let defaults = UserDefaults(suiteName: groupID)
         func s(_ key: String) -> String { app.condStr(key) }
         let windowKeys = [K.frontLeftWindowState, K.frontRightWindowState,
                           K.backLeftWindowState, K.backRightWindowState]
@@ -55,16 +57,29 @@ enum WidgetBridge {
         // 之后卡在旧条目上不再更新。与已存快照比对（updatedAt 每写必变，
         // 比对时剔除它，其余字段逐项相同才算没变）——相同就既不落盘
         // 也不 reload，预算只花在数值真的变了的时候。
-        if let oldData = defaults.data(forKey: snapshotKey),
+        if let oldData = defaults?.data(forKey: snapshotKey),
            let old = (try? JSONSerialization.jsonObject(with: oldData)) as? [String: Any] {
             func contentOnly(_ d: [String: Any]) -> [String: Any] {
                 var c = d
                 c.removeValue(forKey: "updatedAt")
                 return c
             }
-            if NSDictionary(dictionary: contentOnly(old)).isEqual(to: contentOnly(snap)) { return }
+            if NSDictionary(dictionary: contentOnly(old)).isEqual(to: contentOnly(snap)) {
+                // v160：组里没变不等于兜底里有——升级首跑 / 此前组
+                // 一直不通时钥匙串可能还没种子，内容一致才跳过补写
+                let json = String(decoding: data, as: UTF8.self)
+                if SharedKeychain.load(account: SharedKeychain.snapshotAccount) != json {
+                    SharedKeychain.save(json, account: SharedKeychain.snapshotAccount)
+                }
+                return
+            }
         }
-        defaults.set(data, forKey: snapshotKey)
+        defaults?.set(data, forKey: snapshotKey)
+        // v160 双写：同一份快照 JSON 同步进钥匙串兜底——组在自签
+        // 证书下不通时，扩展靠这份读到数据（读侧组优先，见扩展
+        // Provider.load）。组通道的键名与行为不变
+        SharedKeychain.save(String(decoding: data, as: UTF8.self),
+                            account: SharedKeychain.snapshotAccount)
         WidgetCenter.shared.reloadAllTimelines()
     }
 }
@@ -130,18 +145,30 @@ enum WidgetButtonsConfig {
     }
 
     /// 当前选定序：键不存在 → 缺省四件；存在（含空数组）→ 照存的读
-    /// （空 = 用户明确一个都不要），顺手做 v141 迁移与去重
+    /// （空 = 用户明确一个都不要），顺手做 v141 迁移与去重。
+    /// v160：读序 = 组优先、钥匙串兜底（自签证书下组不通）
     static func load() -> [String] {
-        guard let defaults = UserDefaults(suiteName: WidgetBridge.groupID),
-              let arr = defaults.array(forKey: key) as? [String] else {
-            return defaultIDs
+        if let defaults = UserDefaults(suiteName: WidgetBridge.groupID),
+           let arr = defaults.array(forKey: key) as? [String] {
+            return migrated(arr)
         }
-        return migrated(arr)
+        if let json = SharedKeychain.load(account: SharedKeychain.buttonsAccount),
+           let data = json.data(using: .utf8),
+           let arr = (try? JSONSerialization.jsonObject(with: data)) as? [String] {
+            return migrated(arr)
+        }
+        return defaultIDs
     }
 
     static func save(_ ids: [String]) {
-        guard let defaults = UserDefaults(suiteName: WidgetBridge.groupID) else { return }
-        defaults.set(ids, forKey: key)
+        if let defaults = UserDefaults(suiteName: WidgetBridge.groupID) {
+            defaults.set(ids, forKey: key)
+        }
+        // v160 双写：数组 JSON 进钥匙串兜底
+        if let data = try? JSONSerialization.data(withJSONObject: ids) {
+            SharedKeychain.save(String(decoding: data, as: UTF8.self),
+                                account: SharedKeychain.buttonsAccount)
+        }
         WidgetCenter.shared.reloadAllTimelines()
     }
 }
@@ -178,19 +205,32 @@ enum WidgetDataConfig {
     static func item(_ id: String) -> Item? { pool.first { $0.id == id } }
 
     /// 当前选定序：键不存在 → 缺省四项；存在（含空数组）→ 照存的读
-    /// （空 = 用户明确一个都不显示），顺手滤掉已下线的 ID
+    /// （空 = 用户明确一个都不显示），顺手滤掉已下线的 ID。
+    /// v160：读序 = 组优先、钥匙串兜底（与按钮配置同口径）
     static func load() -> [String] {
-        guard let defaults = UserDefaults(suiteName: WidgetBridge.groupID),
-              let arr = defaults.array(forKey: key) as? [String] else {
-            return defaultIDs
+        if let defaults = UserDefaults(suiteName: WidgetBridge.groupID),
+           let arr = defaults.array(forKey: key) as? [String] {
+            let valid = Set(pool.map(\.id))
+            return arr.filter { valid.contains($0) }
         }
-        let valid = Set(pool.map(\.id))
-        return arr.filter { valid.contains($0) }
+        if let json = SharedKeychain.load(account: SharedKeychain.dataAccount),
+           let data = json.data(using: .utf8),
+           let arr = (try? JSONSerialization.jsonObject(with: data)) as? [String] {
+            let valid = Set(pool.map(\.id))
+            return arr.filter { valid.contains($0) }
+        }
+        return defaultIDs
     }
 
     static func save(_ ids: [String]) {
-        guard let defaults = UserDefaults(suiteName: WidgetBridge.groupID) else { return }
-        defaults.set(ids, forKey: key)
+        if let defaults = UserDefaults(suiteName: WidgetBridge.groupID) {
+            defaults.set(ids, forKey: key)
+        }
+        // v160 双写：数组 JSON 进钥匙串兜底
+        if let data = try? JSONSerialization.data(withJSONObject: ids) {
+            SharedKeychain.save(String(decoding: data, as: UTF8.self),
+                                account: SharedKeychain.dataAccount)
+        }
         WidgetCenter.shared.reloadAllTimelines()
     }
 }

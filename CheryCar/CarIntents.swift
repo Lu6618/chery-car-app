@@ -55,13 +55,16 @@ enum CarControlExecutor {
     /// 拒绝（密码多半已在官方 App 改过）→ 清除预存并如实报错，不盲重试
     /// （与 AppStore.submitPin(silent:) 同口径）；其他失败（网络等）原样抛出、
     /// 不清预存。
-    private static func authorize(_ sess: Session) async throws {
+    /// 返回 jtwToken（v161：ASC 锁车请求要带 x-rc-pwd；A 线命令
+    /// 不用它、照旧丢弃，故标 discardableResult 不改既有调用）
+    @discardableResult
+    private static func authorize(_ sess: Session) async throws -> String {
         guard let pin = PinVault.load() else {
             throw Failure(message: "未预存车控密码，请先打开瑞云智行 App，在设置里预存车控密码")
         }
         let key = try await CheryAPI.getPublicKey(sess)
         do {
-            _ = try await CheryAPI.pinValid(sess, pin: pin, publicKeyB64: key)
+            return try await CheryAPI.pinValid(sess, pin: pin, publicKeyB64: key).jtwToken
         } catch let e as APIError where e.message.contains(K.asdValidPath) {
             PinVault.delete()
             throw Failure(message: "车控密码验证失败（密码可能已修改），已清除预存，请打开瑞云智行 App 重新输入")
@@ -85,11 +88,33 @@ enum CarControlExecutor {
     /// 统一入口：会话检查 → 静默验证 → 执行命令体
     private static func run(_ body: (Session) async throws -> Void) async throws {
         let sess = try requireSession()
+        // v161：除上锁/解锁外（下方单独分发），其余命令在 ASC 线
+        // 均无本代实车样本——不走 PIN、不发请求，直接诚实占位
+        if sess.channel == .asc {
+            throw Failure(message: "参数待抓包，暂不可用")
+        }
         try await authorize(sess)
         try await body(sess)
     }
 
+    /// ASC 锁车（v161）：PIN 静默验证拿 jtwToken → lioncloud
+    /// lockControl + 状态轮询确认（LionAPI.lockAndConfirm）；
+    /// 服务端消息经 Failure 原样呈现，与 A 线口径一致
+    private static func ascLock(_ sess: Session, lock: Bool) async throws {
+        let token = try await authorize(sess)
+        do {
+            _ = try await LionAPI.lockAndConfirm(sess, lock: lock, jtwToken: token)
+        } catch let e as APIError {
+            throw Failure(message: e.message)
+        }
+    }
+
     static func lockDoor() async throws {
+        let sess = try requireSession()
+        if sess.channel == .asc {
+            try await ascLock(sess, lock: true)
+            return
+        }
         try await run { sess in
             let seq = try await CheryAPI.doorCommand(sess, lock: true)
             try await confirm(sess, seq: seq)
@@ -97,6 +122,11 @@ enum CarControlExecutor {
     }
 
     static func unlockDoor() async throws {
+        let sess = try requireSession()
+        if sess.channel == .asc {
+            try await ascLock(sess, lock: false)
+            return
+        }
         try await run { sess in
             let seq = try await CheryAPI.doorCommand(sess, lock: false)
             try await confirm(sess, seq: seq)

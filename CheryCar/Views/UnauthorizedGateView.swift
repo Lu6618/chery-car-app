@@ -2,17 +2,19 @@ import SwiftUI
 import UIKit
 import Photos
 
-/// 未授权门页（v156 进门硬门，v157 按状态分流重做）：有会话但未过
-/// 授权核对时停在这里，主界面（MainShellView）不实例化。品牌页
-/// 口径：固定深石墨径向底，不随 BgChoice 主题变。按 Store 的
-/// unauthorizedReason（服务端 error 码）分三支呈现：
-/// - 自助授权（unauthorized / expired）：收款二维码卡 + 保存/复检
-///   双钮——买家扫码备注手机号自助开通，不展示服务端 message
-/// - 联系管理员（disabled / device_mismatch / 无码兜底）：红色
-///   勋章徽章 + 服务端 message 原文 + 管理员微信复制胶囊
+/// 未授权门页（v156 进门硬门，v157 按状态分流，v158 统一自助
+/// 布局）：有会话但未过授权核对时停在这里，主界面
+/// （MainShellView）不实例化。品牌页口径：固定深石墨径向底，
+/// 不随 BgChoice 主题变。按 Store 的 unauthorizedReason
+/// （服务端 error 码）分两支呈现：
+/// - 被拒（unauthorized / expired / disabled / device_mismatch
+///   及无码兜底）：统一自助授权布局——收款二维码卡 + 保存/复检
+///   双钮，标题下方一行服务端 message 原文说明具体状态；
+///   其中 disabled / device_mismatch 光付钱解决不了，按钮区
+///   下方再保留管理员微信复制胶囊（还要管理员解封/解绑）
 /// - 核对中（尚无结论：首检中，或服务不可达且无 24 小时宽限
 ///   记录）：灰色徽章 + 自绘细环旋转，不冒充未授权
-/// 三支都有「重新检查」（走 Store.recheckAuthorization，通过后
+/// 两支都有「重新检查」（走 Store.recheckAuthorization，通过后
 /// RootView 自动换主界面）与「退出登录」
 struct UnauthorizedGateView: View {
     @EnvironmentObject private var store: AppStore
@@ -22,14 +24,16 @@ struct UnauthorizedGateView: View {
     @State private var qrSaved = false
     @State private var qrSaveTick = 0
 
-    private enum Branch { case selfService, contactAdmin, pending }
+    private enum Branch { case selfService, pending }
 
     private var branch: Branch {
-        guard store.unauthorizedMessage != nil else { return .pending }
-        switch store.unauthorizedReason {
-        case "unauthorized", "expired": return .selfService
-        default: return .contactAdmin
-        }
+        store.unauthorizedMessage != nil ? .selfService : .pending
+    }
+
+    /// 停用 / 设备不一致：自助开通之外还要管理员解封 / 解绑，
+    /// 按钮区下方保留微信复制胶囊
+    private var showsWechatCapsule: Bool {
+        store.unauthorizedReason == "disabled" || store.unauthorizedReason == "device_mismatch"
     }
 
     var body: some View {
@@ -56,7 +60,6 @@ struct UnauthorizedGateView: View {
 
                 switch branch {
                 case .selfService: selfServiceContent
-                case .contactAdmin: contactContent
                 case .pending: pendingContent
                 }
 
@@ -73,7 +76,7 @@ struct UnauthorizedGateView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    // MARK: 分支 A · 自助授权（未授权 / 已过期）
+    // MARK: 分支 A · 自助授权（全部被拒状态）
 
     private var selfServiceContent: some View {
         VStack(spacing: 0) {
@@ -89,6 +92,18 @@ struct UnauthorizedGateView: View {
                 .multilineTextAlignment(.center)
                 .lineSpacing(6)
                 .padding(.top, 12)
+
+            // 状态说明：服务端 message 原文（停用 / 过期 / 设备
+            // 不符的人先看清自己的具体状态，再扫码自助开通）
+            if let message = store.unauthorizedMessage, !message.isEmpty {
+                Text(message)
+                    .font(.system(size: 13))
+                    .foregroundStyle(.white.opacity(0.55))
+                    .multilineTextAlignment(.center)
+                    .lineSpacing(4)
+                    .padding(.top, 10)
+                    .padding(.horizontal, 12)
+            }
 
             // 白色码卡：纯二维码图（图内不带任何文字/绿色）+ 码下
             // 由 App 渲染的名称（只写名称，不带真实姓名）
@@ -122,33 +137,7 @@ struct UnauthorizedGateView: View {
         }
     }
 
-    // MARK: 分支 B · 联系管理员（停用 / 设备不一致 / 无码兜底）
-
-    private var contactContent: some View {
-        VStack(spacing: 0) {
-            badge(denied: true)
-                .padding(.top, 40)
-
-            Text("授权验证")
-                .font(.system(size: 10.5))
-                .tracking(3)
-                .foregroundStyle(.white.opacity(0.38))
-                .padding(.top, 30)
-
-            Text(store.unauthorizedMessage ?? "")
-                .font(.system(size: 17.5, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.94))
-                .multilineTextAlignment(.center)
-                .lineSpacing(6)
-                .padding(.top, 12)
-                .padding(.horizontal, 12)
-
-            wechatCapsule
-                .padding(.top, 24)
-        }
-    }
-
-    // MARK: 分支 C · 核对中 / 不可达
+    // MARK: 分支 B · 核对中 / 不可达
 
     private var pendingContent: some View {
         VStack(spacing: 0) {
@@ -208,7 +197,7 @@ struct UnauthorizedGateView: View {
         .frame(width: 118, height: 118)
     }
 
-    // MARK: 管理员微信复制胶囊（仅联系管理员分支）
+    // MARK: 管理员微信复制胶囊（仅停用 / 设备不一致两态）
 
     private var wechatCapsule: some View {
         Button {
@@ -258,7 +247,7 @@ struct UnauthorizedGateView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    // MARK: 底部（自助分支 = 保存/复检双钮；其余 = 全宽复检）
+    // MARK: 底部（被拒分支 = 保存/复检双钮；核对中 = 全宽复检）
 
     private var dualBottomBar: some View {
         VStack(spacing: 0) {
@@ -288,6 +277,13 @@ struct UnauthorizedGateView: View {
                 .buttonStyle(PressableButtonStyle())
 
                 recheckButton(height: 50, corner: 15, fontSize: 15)
+            }
+
+            // 停用 / 设备不一致：扫码之外还要管理员解封 / 解绑，
+            // 按钮区下方保留微信复制胶囊
+            if showsWechatCapsule {
+                wechatCapsule
+                    .padding(.top, 16)
             }
 
             logoutButton

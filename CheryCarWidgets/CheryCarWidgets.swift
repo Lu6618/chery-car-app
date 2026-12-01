@@ -133,6 +133,11 @@ struct Entry: TimelineEntry {
     /// v140 可配置数据：设置页「组件数据」选定的数据 ID 序
     /// （App Group 读，缺省 = 油量/续航/平均油耗/总里程）
     let dataIDs: [String]
+    /// v160：组容器与钥匙串两条通道都拿不到车图时为真——
+    /// 中 / 大号布局据此走无图降级（收起图位），而不是摆一张
+    /// 通用占位车图。兜底通道下主 App 另存了压缩车图副本进
+    /// 钥匙串（见 Provider.carImage），故自签装机一般不为真
+    let imageless: Bool
 }
 
 struct Provider: TimelineProvider {
@@ -142,16 +147,46 @@ struct Provider: TimelineProvider {
     static let snapshotKey = "snapshot.v1"
 
     static func load() -> Snapshot? {
-        guard let defaults = UserDefaults(suiteName: groupID),
-              let data = defaults.data(forKey: snapshotKey) else { return nil }
-        return try? JSONDecoder().decode(Snapshot.self, from: data)
+        if let defaults = UserDefaults(suiteName: groupID),
+           let data = defaults.data(forKey: snapshotKey),
+           let snap = try? JSONDecoder().decode(Snapshot.self, from: data) {
+            return snap
+        }
+        // v160 兜底：组读不到（自签证书的描述文件里没这个组）→
+        // 钥匙串副本（主 App WidgetBridge / 扩展 storeSnapshot 双写）
+        if let json = SharedKeychain.load(account: SharedKeychain.snapshotAccount),
+           let data = json.data(using: .utf8) {
+            return try? JSONDecoder().decode(Snapshot.self, from: data)
+        }
+        return nil
     }
 
-    /// 主 App 渲好写进 App Group 的本车模型图（Lu v42：用真模型，不用通用图）
+    /// 组容器与钥匙串两条通道是否都拿不到车图：布局据此判
+    /// 无图降级（见 Entry.imageless）。任一来源有图即为假
+    static func carImageMissing() -> Bool {
+        if let dir = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: groupID),
+           FileManager.default.fileExists(
+            atPath: dir.appendingPathComponent("widget-car.png").path) {
+            return false
+        }
+        return SharedKeychain.loadData(account: SharedKeychain.carImageAccount) == nil
+    }
+
+    /// 本车模型图（Lu v42：用真模型，不用通用图）。取图顺序：
+    /// 主 App 渲好写进 App Group 的原图 → v160 钥匙串压缩副本
+    /// （自签证书下组容器不可达时的兜底）→ nil（视图回退占位）
     static func carImage() -> UIImage? {
-        guard let dir = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: groupID) else { return nil }
-        return UIImage(contentsOfFile: dir.appendingPathComponent("widget-car.png").path)
+        if let dir = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: groupID),
+           let img = UIImage(contentsOfFile:
+                dir.appendingPathComponent("widget-car.png").path) {
+            return img
+        }
+        if let data = SharedKeychain.loadData(account: SharedKeychain.carImageAccount) {
+            return UIImage(data: data)
+        }
+        return nil
     }
 
     /// 当前忙碌动作集（扩展内 Intent 写入 widgetBusy.v2 的
@@ -161,9 +196,18 @@ struct Provider: TimelineProvider {
     /// 轮询约 4 秒）可超 30 秒，旧阈值会把执行中的标记当陈旧丢弃、
     /// 转圈中途消失
     static func busyActions() -> Set<String> {
-        guard let defaults = UserDefaults(suiteName: groupID),
-              let map = defaults.dictionary(forKey: WidgetCarClient.busyKey)
-                as? [String: Double] else { return [] }
+        var map: [String: Double]?
+        if let defaults = UserDefaults(suiteName: groupID) {
+            map = defaults.dictionary(forKey: WidgetCarClient.busyKey)
+                as? [String: Double]
+        }
+        // v160 兜底：组读不到 → 钥匙串副本（markBusy/clearBusy 双写）
+        if map == nil,
+           let json = SharedKeychain.load(account: SharedKeychain.busyAccount),
+           let data = json.data(using: .utf8) {
+            map = (try? JSONSerialization.jsonObject(with: data)) as? [String: Double]
+        }
+        guard let map else { return [] }
         let now = Date().timeIntervalSince1970
         return Set(map.filter { now - $0.value <= 60 }.keys)
     }
@@ -171,7 +215,15 @@ struct Provider: TimelineProvider {
     /// 最近一次小组件动作完成时刻（clearBusy 写）：30 秒内视为
     /// 「刚翻面」窗口，getTimeline 跳过自拉（见彼处根因注释）
     static func lastActionAt() -> Double {
-        UserDefaults(suiteName: groupID)?.double(forKey: WidgetCarClient.lastActionKey) ?? 0
+        let g = UserDefaults(suiteName: groupID)?
+            .double(forKey: WidgetCarClient.lastActionKey) ?? 0
+        if g > 0 { return g }
+        // v160 兜底：组里没有 → 钥匙串副本（clearBusy 双写）
+        if let s = SharedKeychain.load(account: SharedKeychain.lastActionAccount),
+           let v = Double(s) {
+            return v
+        }
+        return 0
     }
 
     /// v137 可配置按钮（设置页「小组件按钮」写 App Group，主 App 侧
@@ -193,10 +245,17 @@ struct Provider: TimelineProvider {
         "seatHeatOn": "seatHeat", "seatHeatOff": "seatHeat",
     ]
     static func loadButtons() -> [String] {
-        guard let defaults = UserDefaults(suiteName: groupID),
-              let arr = defaults.array(forKey: buttonsKey) as? [String] else {
-            return defaultButtons
+        var stored: [String]?
+        if let defaults = UserDefaults(suiteName: groupID) {
+            stored = defaults.array(forKey: buttonsKey) as? [String]
         }
+        // v160 兜底：组读不到 → 钥匙串副本（主 App 保存时双写）
+        if stored == nil,
+           let json = SharedKeychain.load(account: SharedKeychain.buttonsAccount),
+           let data = json.data(using: .utf8) {
+            stored = (try? JSONSerialization.jsonObject(with: data)) as? [String]
+        }
+        guard let arr = stored else { return defaultButtons }
         var seen = Set<String>()
         var out: [String] = []
         for raw in arr {
@@ -215,22 +274,31 @@ struct Provider: TimelineProvider {
     static let knownDataIDs: Set<String> = ["oil", "range", "fuel", "odometer",
                                             "door", "window", "air"]
     static func loadDataIDs() -> [String] {
-        guard let defaults = UserDefaults(suiteName: groupID),
-              let arr = defaults.array(forKey: dataKey) as? [String] else {
-            return defaultDataIDs
+        var stored: [String]?
+        if let defaults = UserDefaults(suiteName: groupID) {
+            stored = defaults.array(forKey: dataKey) as? [String]
         }
+        // v160 兜底：组读不到 → 钥匙串副本（主 App 保存时双写）
+        if stored == nil,
+           let json = SharedKeychain.load(account: SharedKeychain.dataAccount),
+           let data = json.data(using: .utf8) {
+            stored = (try? JSONSerialization.jsonObject(with: data)) as? [String]
+        }
+        guard let arr = stored else { return defaultDataIDs }
         return arr.filter { knownDataIDs.contains($0) }
     }
 
     func placeholder(in context: Context) -> Entry {
         Entry(date: Date(), snap: nil, car: nil, busy: [],
-              buttons: Self.defaultButtons, dataIDs: Self.defaultDataIDs)
+              buttons: Self.defaultButtons, dataIDs: Self.defaultDataIDs,
+              imageless: false)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
         completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
                          busy: Self.busyActions(), buttons: Self.loadButtons(),
-                         dataIDs: Self.loadDataIDs()))
+                         dataIDs: Self.loadDataIDs(),
+                         imageless: Self.carImageMissing()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
@@ -269,7 +337,8 @@ struct Provider: TimelineProvider {
         }
         let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
                           busy: Self.busyActions(), buttons: Self.loadButtons(),
-                          dataIDs: Self.loadDataIDs())
+                          dataIDs: Self.loadDataIDs(),
+                          imageless: Self.carImageMissing())
         let next = Date().addingTimeInterval(1800) // 30 分钟兜底刷新
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -327,6 +396,12 @@ struct WidgetView: View {
             Image("HeroCar").resizable().scaledToFit()
         }
     }
+
+    /// v160：是否摆车图位——有真图（组原图或钥匙串副本）就摆；
+    /// 组通道缺图维持原口径回退占位图；两条通道都拿不到图
+    /// （imageless）就不摆位：摆一张通用占位车图只会误导，
+    /// 中 / 大号图位直接收起（见 mediumView / largeView）
+    private var showsCarPic: Bool { entry.car != nil || !entry.imageless }
 
     /// 锁车状态徽章（v47 美化）：已锁=绿、未锁=琥珀，胶囊底 + 锁图标
     private func lockPill(_ s: Snapshot) -> some View {
@@ -562,8 +637,12 @@ struct WidgetView: View {
         VStack(spacing: 10) {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 5) {
-                    carPic
-                        .frame(height: 64)
+                    // v160 无图降级（兜底通道）：图位收起，左列
+                    // 只剩车名，数据网格顶到整行高度，不留空洞
+                    if showsCarPic {
+                        carPic
+                            .frame(height: 64)
+                    }
                     Text(carName)
                         .font(.system(size: 12, weight: .semibold))
                         .foregroundStyle(ink)
@@ -618,9 +697,16 @@ struct WidgetView: View {
                 // 贴行顶、徽标落到与车图底边齐平、车牌居中，
                 // 由构造保证，不再靠钉死值与真机高度巧合
                 HStack(alignment: .top, spacing: 10) {
-                    carPic
-                        .frame(height: compact ? 80 : 104)
-                        .frame(maxWidth: .infinity, alignment: .leading)
+                    if showsCarPic {
+                        carPic
+                            .frame(height: compact ? 80 : 104)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    } else {
+                        // v160 无图降级（兜底通道）：图位收起，
+                        // 一条 Spacer 把信息列顶到右边——与有图
+                        // 时同一落点，不留破图占位、不塌版
+                        Spacer()
+                    }
                     VStack(alignment: .trailing, spacing: 0) {
                         VStack(alignment: .trailing, spacing: 1) {
                             ForEach(carNameLines, id: \.self) { line in

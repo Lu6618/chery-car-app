@@ -14,6 +14,9 @@ import Foundation
 /// 扩展侧只读（CheryCarWidgets/ControlClient.swift 的 WidgetCarClient.loadCreds），
 /// 字段名两边必须一致：SDK 令牌 / ASD 用户标识 / 车控用户标识 / 车辆标识 / PIN / 手机号
 /// （phone v155 追加：扩展发 cloudrive 前要拿它去授权服务换签名）。
+/// v160：镜像同步双写一份到钥匙串（SharedKeychain，不指定访问组、
+/// 默认组跨自签可通），扩展读时组优先、钥匙串兜底——自签用户的
+/// 描述文件里没有这个 App Group，组通道整条不通，靠兜底拿凭据。
 enum SharedCreds {
     static let groupID = "group.8c6ed0795f944b89.5"
     static let key = "shared.creds.v1"
@@ -23,20 +26,33 @@ enum SharedCreds {
     }
 
     private static func read() -> [String: Any] {
-        guard let data = defaults()?.data(forKey: key),
-              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return [:] }
-        return obj
+        if let data = defaults()?.data(forKey: key),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return obj
+        }
+        // v160 兜底：组读不到时从钥匙串副本续上——自签设备组一直
+        // 不通，只读组会让 syncPin 读到空字典、写回时把会话字段冲掉
+        if let json = SharedKeychain.load(account: SharedKeychain.credsAccount),
+           let data = json.data(using: .utf8),
+           let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            return obj
+        }
+        return [:]
     }
 
     private static func write(_ dict: [String: Any]) {
-        guard let defaults = defaults() else { return }
         if dict.isEmpty {
-            defaults.removeObject(forKey: key)
+            defaults()?.removeObject(forKey: key)
+            // v160：兜底副本同步清，不留残凭据
+            SharedKeychain.delete(account: SharedKeychain.credsAccount)
             return
         }
         if let data = try? JSONSerialization.data(withJSONObject: dict) {
-            defaults.set(data, forKey: key)
+            defaults()?.set(data, forKey: key)
+            // v160 双写：镜像 JSON 同步进钥匙串兜底（组不通时扩展
+            // 靠这份拿凭据，读侧组优先，见 ControlClient.loadCreds）
+            SharedKeychain.save(String(decoding: data, as: UTF8.self),
+                                account: SharedKeychain.credsAccount)
         }
     }
 
@@ -48,6 +64,11 @@ enum SharedCreds {
         d[K.dtspId] = sess.dtspId
         d[K.vin] = sess.vin
         d[K.phone] = sess.phone
+        // v161：通道与 platform 一并镜像——扩展侧据 channel 判
+        // ASC（直接走「暂不支持组件控制」路径，不发 A 线请求）、
+        // 据 platform 组车控密码校验的 platform 参数
+        d[K.channel] = sess.channel.rawValue
+        d[K.platform] = sess.platform
         write(d)
     }
 
@@ -62,8 +83,10 @@ enum SharedCreds {
         write(d)
     }
 
-    /// 清空整个镜像（退出登录时调用，绝不留残凭据给扩展）
+    /// 清空整个镜像（退出登录时调用，绝不留残凭据给扩展；
+    /// v160：组与钥匙串兜底两边都清）
     static func clearAll() {
         defaults()?.removeObject(forKey: key)
+        SharedKeychain.delete(account: SharedKeychain.credsAccount)
     }
 }

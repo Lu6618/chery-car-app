@@ -26,7 +26,7 @@ struct SettingsView: View {
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.plateNumber") private var plateNumber = ""
-    @AppStorage("app.modelScale") private var modelScale = 1.0
+    @AppStorage("app.modelScale") private var modelScale = 1.25
     @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
     @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
@@ -161,6 +161,9 @@ struct SettingsView: View {
             if let v = UserDefaults(suiteName: Self.notifyGroupID)?
                 .object(forKey: Self.notifyEnabledKey) as? Bool {
                 notifyEnabled = v
+            } else if let s = SharedKeychain.load(account: SharedKeychain.notifyAccount) {
+                // v160 兜底：组读不到时看钥匙串副本（"1" 开 / "0" 关）
+                notifyEnabled = (s == "1")
             }
             widgetButtonIDs = WidgetButtonsConfig.load()
             widgetDataIDs = WidgetDataConfig.load()
@@ -874,7 +877,7 @@ struct SettingsView: View {
                     .foregroundStyle(Color.softWhite)
             }
             Slider(value: $modelScale, in: 0.85...1.25, step: 0.05)
-            Text("首页 3D 模型的显示大小，100% 为默认")
+            Text("首页 3D 模型的显示大小，125% 为默认")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
         }
@@ -1146,6 +1149,10 @@ struct SettingsView: View {
                     .onChange(of: notifyEnabled) { _, new in
                         UserDefaults(suiteName: Self.notifyGroupID)?
                             .set(new, forKey: Self.notifyEnabledKey)
+                        // v160 双写：开关同步进钥匙串兜底，扩展读时
+                        // 组优先、兜底次之（见 ControlClient.notify）
+                        SharedKeychain.save(new ? "1" : "0",
+                                            account: SharedKeychain.notifyAccount)
                     }
             }
             Text("在桌面小组件 / 控制中心点按钮执行后，发一条通知告知成功或失败原因；关掉则不再发（按钮执行本身不受影响）")

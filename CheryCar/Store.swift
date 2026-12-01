@@ -148,6 +148,9 @@ final class AppStore: ObservableObject {
     func logout() {
         CheryAPI.clearSession()
         PinVault.delete()
+        // v161：ASC wakeup 的「本进程已发」标记随会话清除，
+        // 换账号/换车重新登录后按新 VIN 再发一次
+        LionAPI.resetWakeup()
         session = nil
         condition = nil
         unauthorizedMessage = nil
@@ -342,7 +345,16 @@ final class AppStore: ObservableObject {
         if !silent { refreshError = nil }
         defer { isRefreshing = false }
         do {
-            condition = try await CheryAPI.getCondition(sess)
+            // v161 双通道分发：ASC 车走 lioncloud 实时状态（映射后
+            // 的字典与 A 线同形，下游无感知）；A 线行为零改动。
+            // ASC 首次刷新顺手补发 wakeup（官方 App 进车辆页的
+            // 唤醒动作，失败不挡状态，见 LionAPI.wakeupIfNeeded）
+            if sess.channel == .asc {
+                LionAPI.wakeupIfNeeded(sess)
+                condition = try await LionAPI.getCondition(sess)
+            } else {
+                condition = try await CheryAPI.getCondition(sess)
+            }
         } catch {
             if let u = error as? UnauthorizedError {
                 noteUnauthorized(u.message, reason: u.reason)
@@ -392,6 +404,16 @@ final class AppStore: ObservableObject {
         return ""
     }
 
+    /// 行程取数分发（v161）：ASC 车走 lioncloud 的
+    /// 行程按日接口（LionAPI 已把记录归一到 A 线同形，
+    /// 主键 keyId 补齐），其余解析两线共用；A 线行为零改动
+    private static func fetchTrips(sess: Session, date: String) async throws -> [[String: Any]] {
+        if sess.channel == .asc {
+            return try await LionAPI.getTrips(sess, date: date)
+        }
+        return try await CheryAPI.getTrips(sess, date: date)
+    }
+
     func loadTrips(day: Date) async {
         guard let sess = session else { return }
         tripsLoading = true
@@ -402,7 +424,7 @@ final class AppStore: ObservableObject {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
         do {
-            let raw = try await CheryAPI.getTrips(sess, date: f.string(from: day))
+            let raw = try await Self.fetchTrips(sess: sess, date: f.string(from: day))
             // 无行程的日子官方返回占位（轨迹点为空对象、无开始时间），过滤掉
             trips = raw.compactMap { t in
                 let start = tripStr(t[K.startTime])
@@ -446,7 +468,7 @@ final class AppStore: ObservableObject {
         let marks = await withTaskGroup(of: (String, Bool).self, returning: [(String, Bool)].self) { group in
             for key in todo {
                 group.addTask {
-                    let raw = (try? await CheryAPI.getTrips(sess, date: key)) ?? []
+                    let raw = (try? await Self.fetchTrips(sess: sess, date: key)) ?? []
                     let has = raw.contains { !((($0[K.startTime] as? String) ?? "").isEmpty) }
                     return (key, has)
                 }
@@ -616,6 +638,12 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
+        // v161：ASC 线该命令只有二手参数表、无本代实车
+        // 样本，不猜参数——走诚实占位口径（前除霜同款）
+        if session?.channel == .asc {
+            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
+            return
+        }
         if pinStillValid {
             Task { await executeEngine(start: start) }
         } else if let saved = PinVault.load() {
@@ -645,6 +673,12 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
+        // v161：ASC 线该命令只有二手参数表、无本代实车
+        // 样本，不猜参数——走诚实占位口径（前除霜同款）
+        if session?.channel == .asc {
+            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
+            return
+        }
         if pinStillValid {
             Task { await executeWindow(action) }
         } else if let saved = PinVault.load() {
@@ -669,6 +703,12 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
+        // v161：ASC 线该命令只有二手参数表、无本代实车
+        // 样本，不猜参数——走诚实占位口径（前除霜同款）
+        if session?.channel == .asc {
+            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
+            return
+        }
         if pinStillValid {
             Task { await executeFindCar() }
         } else if let saved = PinVault.load() {
@@ -693,6 +733,12 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
+        // v161：ASC 线该命令只有二手参数表、无本代实车
+        // 样本，不猜参数——走诚实占位口径（前除霜同款）
+        if session?.channel == .asc {
+            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
+            return
+        }
         if pinStillValid {
             Task { await executeTrunk() }
         } else if let saved = PinVault.load() {
@@ -718,6 +764,12 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
+        // v161：ASC 线该命令只有二手参数表、无本代实车
+        // 样本，不猜参数——走诚实占位口径（前除霜同款）
+        if session?.channel == .asc {
+            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
+            return
+        }
         if pinStillValid {
             Task { await executeSunroof(op: op, name: name) }
         } else if let saved = PinVault.load() {
@@ -796,6 +848,12 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
+        // v161：ASC 线该命令只有二手参数表、无本代实车
+        // 样本，不猜参数——走诚实占位口径（前除霜同款）
+        if session?.channel == .asc {
+            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
+            return
+        }
         if pinStillValid {
             Task { await executeAir(orders, label: label) }
         } else if let saved = PinVault.load() {
@@ -926,6 +984,20 @@ final class AppStore: ObservableObject {
         guard let sess = session else { return }
         let name = lock ? "上锁" : "解锁"
         doorPhase = .running("\(name)指令已下发，等待车辆执行…")
+        // v161：ASC 线走 lioncloud 锁车接口（受理后轮询状态
+        // 比对门锁状态确认，见 LionAPI.lockAndConfirm）；jtwToken
+        // 与 A 线共用同一份 PIN 流程的产物。确认成功后把轮询
+        // 带回的车况直接落盘呈现，与 A 线 refresh 后同效
+        if sess.channel == .asc {
+            do {
+                let cond = try await LionAPI.lockAndConfirm(sess, lock: lock, jtwToken: jtwToken)
+                condition = cond
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             let seq = try await CheryAPI.doorCommand(sess, lock: lock)
             var result = -1
