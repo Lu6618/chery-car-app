@@ -493,6 +493,18 @@ struct RollingNumber: View {
 /// 液态玻璃圆形图标按钮（Lu v48）：iOS 26 原生 glassEffect 玻璃圆盘 + 44pt 命中区。
 /// 治图标键老点不准：旧齿轮只有 38pt、返回 chevron 贴在 40pt 框左缘，点空还会穿透到
 /// 下面的 3D 视图（误触俯视切换）；玻璃盘本身是明确的视觉靶心，外圈 44pt 全可点。
+/// 玻璃圆盘（v167 降版适配）：iOS 26 用原生液态玻璃，
+/// 以下系统回退 ultraThinMaterial 圆盘（视觉接近、命中区不变）
+private struct GlassDisc: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 26.0, *) {
+            content.glassEffect(.regular.interactive(), in: .circle)
+        } else {
+            content.background(.ultraThinMaterial, in: Circle())
+        }
+    }
+}
+
 struct GlassIconButton: View {
     let systemName: String
     var iconSize: CGFloat = 16
@@ -504,7 +516,7 @@ struct GlassIconButton: View {
                 .font(.system(size: iconSize, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
                 .frame(width: 40, height: 40)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .modifier(GlassDisc())
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }

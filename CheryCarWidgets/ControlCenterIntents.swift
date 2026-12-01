@@ -9,6 +9,7 @@ import Foundation
 /// 共享，扩展侧照常可见），命令语义与拆分前逐字一致。
 
 /// 锁车开关的 SetValueIntent（控制中心 Toggle 用）：value = 目标锁止状态
+@available(iOS 18.0, *)
 struct SetLockStateIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "锁车开关"
     static var openAppWhenRun = false
@@ -28,6 +29,7 @@ struct SetLockStateIntent: SetValueIntent, LiveActivityIntent {
 }
 
 /// 空调开关的 SetValueIntent（控制中心 Toggle 用）：value = 目标开启状态
+@available(iOS 18.0, *)
 struct SetAirStateIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "空调开关"
     static var openAppWhenRun = false
@@ -54,6 +56,7 @@ struct FindCarWidgetIntent: LiveActivityIntent {
 
 /// 发动机开关的 SetValueIntent（v141，控制中心 Toggle 用）：
 /// value = 目标运行状态（true 启动 / false 熄火），与锁车/空调开关同构
+@available(iOS 18.0, *)
 struct SetEngineStateIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "发动机开关"
     static var openAppWhenRun = false
@@ -74,6 +77,7 @@ struct SetEngineStateIntent: SetValueIntent, LiveActivityIntent {
 
 /// 车窗开关的 SetValueIntent（v141，控制中心 Toggle 用）：
 /// value = 目标开启状态（true 全开 / false 关闭）
+@available(iOS 18.0, *)
 struct SetWindowStateIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "车窗开关"
     static var openAppWhenRun = false
@@ -94,6 +98,7 @@ struct SetWindowStateIntent: SetValueIntent, LiveActivityIntent {
 
 /// 天窗开关的 SetValueIntent（v141，控制中心 Toggle 用）：
 /// value = 目标开启状态（true 打开——自带翘起拦截 / false 关闭）
+@available(iOS 18.0, *)
 struct SetSunroofStateIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "天窗开关"
     static var openAppWhenRun = false
@@ -114,6 +119,7 @@ struct SetSunroofStateIntent: SetValueIntent, LiveActivityIntent {
 
 /// 主驾座椅加热开关的 SetValueIntent（v141，控制中心 Toggle 用）：
 /// value = 目标开启状态
+@available(iOS 18.0, *)
 struct SetSeatHeatStateIntent: SetValueIntent, LiveActivityIntent {
     static var title: LocalizedStringResource = "主驾座椅加热开关"
     static var openAppWhenRun = false

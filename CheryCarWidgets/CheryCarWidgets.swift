@@ -933,6 +933,7 @@ struct CarWidget: Widget {
 // 会回读车况回写快照，系统随之重读、开关态刷新。
 
 /// 锁车开关：状态读快照 车锁状态字段（0=已锁 / 1=未锁）
+@available(iOS 18.0, *)
 struct LockValueProvider: ControlValueProvider {
     var previewValue: Bool { true }
     func currentValue() async throws -> Bool {
@@ -940,6 +941,7 @@ struct LockValueProvider: ControlValueProvider {
     }
 }
 
+@available(iOS 18.0, *)
 struct LockControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.lock",
@@ -954,6 +956,7 @@ struct LockControl: ControlWidget {
 }
 
 /// 空调开关：状态读快照 空调字段（官方枚举 0=开 / 1=关，与直觉相反）
+@available(iOS 18.0, *)
 struct AirValueProvider: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {
@@ -961,6 +964,7 @@ struct AirValueProvider: ControlValueProvider {
     }
 }
 
+@available(iOS 18.0, *)
 struct AirControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.air",
@@ -976,6 +980,7 @@ struct AirControl: ControlWidget {
 
 /// 发动机开关（v141 由「远程启动」Button 与「熄火」Button 合并）：
 /// 状态读快照 发动机字段（有值且非 "0" = 运行中，口径同首页）
+@available(iOS 18.0, *)
 struct EngineValueProvider: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {
@@ -983,6 +988,7 @@ struct EngineValueProvider: ControlValueProvider {
     }
 }
 
+@available(iOS 18.0, *)
 struct EngineControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.engine",
@@ -996,6 +1002,7 @@ struct EngineControl: ControlWidget {
     }
 }
 
+@available(iOS 18.0, *)
 struct FindCarControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.find") {
@@ -1013,6 +1020,7 @@ struct FindCarControl: ControlWidget {
 // 单向 Button。Intent 全部在 ControlClient.swift、isDiscoverable
 // = false 不进快捷指令目录；占位 6 个不做控件）
 
+@available(iOS 18.0, *)
 struct WindowVentilateControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.windowVentilate") {
@@ -1025,6 +1033,7 @@ struct WindowVentilateControl: ControlWidget {
     }
 }
 
+@available(iOS 18.0, *)
 struct SunroofTiltControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sunroofTilt") {
@@ -1037,6 +1046,7 @@ struct SunroofTiltControl: ControlWidget {
     }
 }
 
+@available(iOS 18.0, *)
 struct TrunkControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.trunk") {
@@ -1051,6 +1061,7 @@ struct TrunkControl: ControlWidget {
 
 /// 车窗开关（v141 由「打开车窗」/「关闭车窗」两 Button 合并）：
 /// 状态读快照 windowsClosed（全关 = 关面）；通风不并入、独立控件
+@available(iOS 18.0, *)
 struct WindowsValueProvider: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {
@@ -1059,6 +1070,7 @@ struct WindowsValueProvider: ControlValueProvider {
     }
 }
 
+@available(iOS 18.0, *)
 struct WindowsControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.windows",
@@ -1077,6 +1089,7 @@ struct WindowsControl: ControlWidget {
 /// 状态只认全开（天窗字段 == "7"）为开面——翘起（"1"）
 /// 读作关面，此时拨开走打开路径、被扩展侧翘起拦截挡下并回
 /// 「请先关闭天窗」（与主 App 同口径）；翘起本身另有独立控件
+@available(iOS 18.0, *)
 struct SunroofValueProvider: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {
@@ -1084,6 +1097,7 @@ struct SunroofValueProvider: ControlValueProvider {
     }
 }
 
+@available(iOS 18.0, *)
 struct SunroofControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sunroof",
@@ -1100,6 +1114,7 @@ struct SunroofControl: ControlWidget {
 
 /// 主驾座椅加热开关（v141 由开/关两 Button 合并）：状态读快照
 /// 主驾加热字段（> 0 = 开着）
+@available(iOS 18.0, *)
 struct SeatHeatValueProvider: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {
@@ -1107,6 +1122,7 @@ struct SeatHeatValueProvider: ControlValueProvider {
     }
 }
 
+@available(iOS 18.0, *)
 struct SeatHeatControl: ControlWidget {
     var body: some ControlWidgetConfiguration {
         StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.seatHeat",
@@ -1126,6 +1142,7 @@ struct CheryCarWidgets: WidgetBundle {
     var body: some Widget {
         CarWidget()
         CarControlLiveActivity()
+        if #available(iOS 18.0, *) {
         LockControl()
         AirControl()
         EngineControl()
@@ -1136,5 +1153,6 @@ struct CheryCarWidgets: WidgetBundle {
         SunroofTiltControl()
         TrunkControl()
         SeatHeatControl()
+        }
     }
 }
