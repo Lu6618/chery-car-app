@@ -17,6 +17,8 @@ struct TripRecord: Identifiable {
     let endTime: String
     let mileageKm: Double
     let fuelL: Double
+    /// 单次用电量 kWh（v170 候选键猜测，混动行程才有；0 = 无数据）
+    let elecKwh: Double
     let avgSpeed: String    // km/h
     let maxSpeed: String    // km/h
     let points: [TripPoint]
@@ -27,6 +29,12 @@ struct TripRecord: Identifiable {
     var avgConsumption: Double? {
         guard mileageKm > 0, fuelL > 0 else { return nil }
         return fuelL / mileageKm * 100
+    }
+
+    /// 百公里电耗 kWh/100km（口径同油耗）；无电量/里程时为 nil
+    var avgElecConsumption: Double? {
+        guard mileageKm > 0, elecKwh > 0 else { return nil }
+        return elecKwh / mileageKm * 100
     }
 
     var startHHmm: String { startTime.count >= 16 ? String(startTime.dropFirst(11).prefix(5)) : startTime }
@@ -222,10 +230,15 @@ struct TripsView: View {
     private var summaryCard: some View {
         let totalKm = store.trips.reduce(0) { $0 + $1.mileageKm }
         let totalFuel = store.trips.reduce(0) { $0 + $1.fuelL }
+        let totalElec = store.trips.reduce(0) { $0 + $1.elecKwh }
         return HStack(spacing: 0) {
             summaryGroup(value: String(format: "%.1f", totalKm), unit: "km", label: "总里程")
             Spacer()
             summaryGroup(value: String(format: "%.2f", totalFuel), unit: "L", label: "总用油量")
+            if totalElec > 0 {
+                Spacer()
+                summaryGroup(value: String(format: "%.2f", totalElec), unit: "kWh", label: "总用电量")
+            }
             Spacer()
             summaryGroup(value: "\(store.trips.count)", unit: "段", label: "行程")
         }
@@ -259,6 +272,8 @@ struct TripsView: View {
         if !t.maxSpeed.isEmpty { stats.append("最高 \(t.maxSpeed) km/h") }
         if t.fuelL > 0 { stats.append("用油量 \(String(format: "%.2f", t.fuelL)) L") }
         if let avg = t.avgConsumption { stats.append("油耗 \(String(format: "%.1f", avg)) L/100km") }
+        if t.elecKwh > 0 { stats.append("用电量 \(String(format: "%.2f", t.elecKwh)) kWh") }
+        if let avgE = t.avgElecConsumption { stats.append("电耗 \(String(format: "%.1f", avgE)) kWh/100km") }
         if t.pointCount > 0 { stats.append("轨迹点 \(t.pointCount)") }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -356,6 +371,10 @@ struct TripDetailView: View {
                     StatusRow(label: "用油量", value: trip.fuelL > 0 ? String(format: "%.2f L", trip.fuelL) : "-")
                     Divider().overlay(Color.hairline)
                     StatusRow(label: "油耗", value: trip.avgConsumption.map { String(format: "%.1f L/100km", $0) } ?? "-")
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "用电量", value: trip.elecKwh > 0 ? String(format: "%.2f kWh", trip.elecKwh) : "-")
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "电耗", value: trip.avgElecConsumption.map { String(format: "%.1f kWh/100km", $0) } ?? "-")
                     Divider().overlay(Color.hairline)
                     StatusRow(label: "起点", value: placeText(startName))
                     Divider().overlay(Color.hairline)

@@ -466,11 +466,20 @@ final class AppStore: ObservableObject {
                           let lon = Double(tripStr(p[K.lon])) else { return nil }
                     return TripPoint(lat: lat, lon: lon)
                 }
+                // v170：单次用电量候选键排队取第一个数值合理的
+                // （0 < v ≤ 150，kWh 量级）；混动行程才可能命中，
+                // 燃油车记录无这些键、电量恒 0、界面不显示
+                var elec = 0.0
+                for k in [K.elecConsume, K.electricityConsumption, K.elecConsumption,
+                          K.powerConsumption, K.electricConsume, K.electricityConsume] {
+                    if let v = Double(tripStr(t[k])), v > 0, v <= 150 { elec = v; break }
+                }
                 return TripRecord(id: tripStr(t[K.keyId]),
                                   startTime: start,
                                   endTime: tripStr(t[K.endTime]),
                                   mileageKm: Double(tripStr(t[K.mileage])) ?? 0,
                                   fuelL: Double(tripStr(t[K.fuelConsumption])) ?? 0,
+                                  elecKwh: elec,
                                   avgSpeed: tripStr(t[K.avgSpeed]),
                                   maxSpeed: tripStr(t[K.maxSpeed]),
                                   points: pts)
