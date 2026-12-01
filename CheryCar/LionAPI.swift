@@ -277,15 +277,19 @@ enum LionAPI {
 
     /// 车窗：windowControl {controlType}——目录观测值 0/1/2，
     /// 其中 2=通风 有二手参数表背书；0=关闭、1=全开按枚举序
-    /// 类推。确认看四窗状态齐达目标（通风 "1" / 全开 "3" /
-    /// 关闭 "2"，与 A 线状态枚举同值域）
+    /// 类推。确认看四窗齐达目标四态（v171 跨车型统一判定
+    /// AppStore.windowPose：statusTarget 仍传 A 线基准值
+    /// "1"通风/"3"全开/"2"关闭，在此映射为目标态——报开度码
+    /// 10…15 的车型旧实现永远确认不到）
     static func window(_ sess: Session, controlType: String, statusTarget: String,
                        jtwToken: String?) async throws -> [String: Any] {
         let keys = [K.frontLeftWindowState, K.frontRightWindowState,
                     K.backLeftWindowState, K.backRightWindowState]
+        let goal: AppStore.WindowPose = statusTarget == "1" ? .ventilating
+            : (statusTarget == "3" ? .opened : .closed)
         return try await vcAndConfirm(sess, path: K.ascWindowControlPath, jtwToken: jtwToken,
                                       fields: [(K.controlType, controlType)]) { cond in
-            keys.allSatisfy { stringify(cond[$0]) == statusTarget }
+            keys.allSatisfy { AppStore.windowPose(stringify(cond[$0])) == goal }
         }
     }
 

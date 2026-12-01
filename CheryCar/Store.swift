@@ -545,28 +545,40 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 四窗是否有任一处于通风（状态 1 = 通风，官方车窗状态枚举）：车窗通风开关语义与瓷砖高亮口径
-    var windowsVentilating: Bool {
-        [K.frontLeftWindowState, K.frontRightWindowState,
-         K.backLeftWindowState, K.backRightWindowState]
-            .contains { condStr($0) == "1" }
+    /// 车窗四态（v171 跨车型统一口径，与天窗同病同治）：Lu 车实测
+    /// 2=关/1=通风/3=全开/5、6=动作中；跨车型参考实现另实证关
+    /// {0,8,255}、通风 {9}、全开为开度码 {10…15}。旧实现只认
+    /// {1,3}：报开度码的车型窗开着也翻不了面、详情不显示
+    enum WindowPose { case closed, ventilating, opened, moving, unknown }
+
+    nonisolated static func windowPose(_ v: String) -> WindowPose {
+        switch v {
+        case "0", "2", "8", "255", "0xFF": return .closed
+        case "1", "9": return .ventilating
+        case "3", "10", "11", "12", "13", "14", "15": return .opened
+        case "5", "6": return .moving
+        default: return .unknown
+        }
     }
 
-    /// 四窗是否有任一全开（状态 3 = 打开，官方车窗状态枚举）：开车窗开关语义与瓷砖高亮口径
-    var windowsFullyOpen: Bool {
+    private var windowPoses: [WindowPose] {
         [K.frontLeftWindowState, K.frontRightWindowState,
          K.backLeftWindowState, K.backRightWindowState]
-            .contains { condStr($0) == "3" }
+            .map { Self.windowPose(condStr($0)) }
     }
 
-    /// 四窗是否有任一处于已知非关闭状态（1=通风 / 3=打开 / 5、6=
-    /// 动作中；2=关闭，无数据不算）：v149 开车窗瓷砖翻面口径
-    /// （Lu 定：非全关显示「关车窗」、点按关闭；全关或无数据
-    /// 显示「开车窗」、点按全开）
+    /// 四窗是否有任一处于通风：车窗通风开关语义与瓷砖高亮口径
+    var windowsVentilating: Bool { windowPoses.contains(.ventilating) }
+
+    /// 四窗是否有任一全开：开车窗开关语义与瓷砖高亮口径
+    var windowsFullyOpen: Bool { windowPoses.contains(.opened) }
+
+    /// 四窗是否有任一处于已知非关闭状态（通风/全开/动作中；
+    /// 无数据不算）：v149 开车窗瓷砖翻面口径（Lu 定：非全关
+    /// 显示「关车窗」、点按关闭；全关或无数据显示「开车窗」、
+    /// 点按全开）
     var windowsAnyNotClosed: Bool {
-        [K.frontLeftWindowState, K.frontRightWindowState,
-         K.backLeftWindowState, K.backRightWindowState]
-            .contains { ["1", "3", "5", "6"].contains(condStr($0)) }
+        windowPoses.contains { $0 == .ventilating || $0 == .opened || $0 == .moving }
     }
 
     /// 天窗状态（状态 天窗字段 实测枚举：2=关闭、1=翘起、7=已打开、3/5=动作中；
@@ -583,7 +595,7 @@ final class AppStore: ObservableObject {
     /// 文案（sunroofText）却早已是宽口径——两处不一致即此症
     enum SunroofPose { case closed, tilted, opened, unknown }
 
-    static func sunroofPose(op: String, st: String) -> SunroofPose {
+    nonisolated static func sunroofPose(op: String, st: String) -> SunroofPose {
         switch op {
         case "2": return .closed
         case "1", "8": return .tilted

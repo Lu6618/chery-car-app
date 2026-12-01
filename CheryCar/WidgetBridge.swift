@@ -27,7 +27,9 @@ enum WidgetBridge {
         func s(_ key: String) -> String { app.condStr(key) }
         let windowKeys = [K.frontLeftWindowState, K.frontRightWindowState,
                           K.backLeftWindowState, K.backRightWindowState]
-        let windowsClosed = windowKeys.allSatisfy { app.condStr($0) == "2" }
+        // v171：全关判定改跨车型四态（关值 {0,2,8,255}，与主 App
+        // windowPose 同口径——旧实现只认 "2"，异值车型组件恒显未关）
+        let windowsClosed = windowKeys.allSatisfy { AppStore.windowPose(app.condStr($0)) == .closed }
         let snap: [String: Any] = [
             // v118：快照车名走统一展示名出口（自定义车名优先，与首页/
             // 详情页同口径）；@AppStorage 与 UserDefaults.standard 同步
@@ -46,6 +48,9 @@ enum WidgetBridge {
             // refreshSnapshot 同字段集，两边写的快照结构一致）
             K.engineState: s(K.engineState),
             K.sunroofOperateState: s(K.sunroofOperateState),
+            // v171：天窗跨车型判定要 operate + state 两字段合判，
+            // 快照补 state（旧快照无此键、扩展侧按可选字段兼容）
+            K.sunroofState: s(K.sunroofState),
             K.dSeatHeatingState: s(K.dSeatHeatingState),
             "windowsClosed": windowsClosed,
             K.online: app.isOnline,

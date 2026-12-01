@@ -366,13 +366,14 @@ func airConditionText(_ store: AppStore) -> String {
 
 /// 车窗状态文本（官方 官方车窗状态枚举：1 = 通风 / 2 = 关闭 / 3 = 打开 / 5 = 关闭中 / 6 = 打开中）
 func windowStateText(_ v: String) -> String {
-    switch v {
-    case "2": return "关闭"
-    case "1": return "通风"
-    case "3": return "打开"
-    case "5": return "关闭中"
-    case "6": return "打开中"
-    default: return "-"
+    // v171：改走 AppStore.windowPose 跨车型统一判定（开度码
+    // 10…15、通风 9 等异值此前一律落「-」、详情页整窗消失）
+    switch AppStore.windowPose(v) {
+    case .closed: return "关闭"
+    case .ventilating: return "通风"
+    case .opened: return "打开"
+    case .moving: return v == "5" ? "关闭中" : "打开中"
+    case .unknown: return "-"
     }
 }
 

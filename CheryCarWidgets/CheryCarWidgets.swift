@@ -38,6 +38,8 @@ struct Snapshot: Codable {
     /// 可选是为兼容旧版 App 写的快照（无此三键也能解码，缺失按未开处理）
     var engineState: String?
     var sunroofOperateState: String?
+    /// v171：天窗跨车型判定合判字段（旧快照无此键也能解码）
+    var sunroofState: String?
     var dSeatHeatingState: String?
     var windowsClosed: Bool
     var online: Bool
@@ -71,8 +73,24 @@ struct Snapshot: Codable {
         let v = engineState ?? ""
         return !v.isEmpty && v != "0" && v != "-"
     }
+    /// v171：天窗开面判定改跨车型三态合判（与主 App sunroofPose
+    /// 同口径的本地镜像：0=关 1=翘 2=开 3=未知；翘/开都算开面）
+    var sunroofPose: Int {
+        switch sunroofOperateState ?? "" {
+        case "2": return 0
+        case "1", "8": return 1
+        case "3", "6", "7": return 2
+        default: break
+        }
+        switch sunroofState ?? "" {
+        case "0", "1", "255", "0xFF": return 0
+        case "12": return 1
+        case "-", "": return 3
+        default: return 2
+        }
+    }
     var sunroofOpenOrTilted: Bool {
-        sunroofOperateState == "7" || sunroofOperateState == "1"
+        sunroofPose == 2 || sunroofPose == 1
     }
     var seatHeatOn: Bool { (Int(dSeatHeatingState ?? "") ?? 0) > 0 }
     var fuelRangeText: String { "油量 \(oilSurplus)% · 续航 \(mileageSurplus) km" }
@@ -1086,14 +1104,15 @@ struct WindowsControl: ControlWidget {
 }
 
 /// 天窗开关（v141 由「打开天窗」/「关闭天窗」两 Button 合并）：
-/// 状态只认全开（天窗字段 == "7"）为开面——翘起（"1"）
-/// 读作关面，此时拨开走打开路径、被扩展侧翘起拦截挡下并回
-/// 「请先关闭天窗」（与主 App 同口径）；翘起本身另有独立控件
+/// 状态只认全开为开面——翘起读作关面，此时拨开走打开路径、
+/// 被扩展侧翘起拦截挡下并回「请先关闭天窗」（与主 App 同
+/// 口径）；翘起本身另有独立控件。v171：全开判定改跨车型三态
+/// （Snapshot.sunroofPose == 2，含 operate 3/6 与 state 兜底）
 @available(iOS 18.0, *)
 struct SunroofValueProvider: ControlValueProvider {
     var previewValue: Bool { false }
     func currentValue() async throws -> Bool {
-        Provider.load()?.sunroofOperateState == "7"
+        Provider.load()?.sunroofPose == 2
     }
 }
 

@@ -225,10 +225,11 @@ extension CarModelState {
     static func real(from store: AppStore) -> CarModelState {
         func door(_ k: String) -> Bool { store.condStr(k) == "1" }
         func win(_ k: String) -> Float {
-            switch store.condStr(k) {
-            case "1": return 0.26   // 通风：下滑玻璃高 × 0.26
-            case "3": return 0.78   // 打开：下滑玻璃高 × 0.78
-            default: return 0       // "2" 关闭、"5"/"6" 运动中按关、缺失按关
+            // v171：跨车型统一判定（通风含 9、全开含开度码 10…15）
+            switch AppStore.windowPose(store.condStr(k)) {
+            case .ventilating: return 0.26   // 通风：下滑玻璃高 × 0.26
+            case .opened: return 0.78        // 打开：下滑玻璃高 × 0.78
+            default: return 0                // 关闭/运动中/缺失按关
             }
         }
         // v171：车模天窗姿态改走统一判定（此前只认 6=开，Lu 车的

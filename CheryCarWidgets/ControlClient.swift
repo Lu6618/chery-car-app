@@ -856,6 +856,37 @@ enum WidgetCarClient {
         }
     }
 
+    // MARK: 跨车型状态判定（v171 镜像：与主 App AppStore.sunroofPose /
+    // windowPose 同口径——扩展进程引不到主 App 类型，在此同步一份；
+    // 改口径时两处一起改）
+
+    /// 天窗三态：0=关 1=翘 2=开 3=未知（operate 优先、state 兜底）
+    private static func sunroofPose(op: String, st: String) -> Int {
+        switch op {
+        case "2": return 0
+        case "1", "8": return 1
+        case "3", "6", "7": return 2
+        default: break
+        }
+        switch st {
+        case "0", "1", "255", "0xFF": return 0
+        case "12": return 1
+        case "-", "": return 3
+        default: return 2
+        }
+    }
+
+    /// 车窗四态：0=关 1=通风 2=全开 3=动作中 4=未知
+    private static func windowPose(_ v: String) -> Int {
+        switch v {
+        case "0", "2", "8", "255", "0xFF": return 0
+        case "1", "9": return 1
+        case "3", "10", "11", "12", "13", "14", "15": return 2
+        case "5", "6": return 3
+        default: return 4
+        }
+    }
+
     /// 车窗三态（v137 新增控件）：state 是命令值，statusValue 是执行后
     /// 四窗状态的目标值（快照 windowsClosed 据四窗状态推导，乐观覆盖到
     /// 状态层）：通风 命令"1"→状态"1"；全开 命令"3"→状态"3"；关闭 命令"0"→状态"2"
@@ -869,11 +900,14 @@ enum WidgetCarClient {
             // 状态轮询确认
             if c.channel == "asc" {
                 let ct = statusValue == "1" ? "2" : (statusValue == "3" ? "1" : "0")
+                // v171：确认改跨车型四态（开度码 10…15 等异值旧
+                // 实现永远确认不到），goal 与 windowPose 同编码
+                let goal = statusValue == "1" ? 1 : (statusValue == "3" ? 2 : 0)
                 let keys = [K.frontLeftWindowState, K.frontRightWindowState,
                             K.backLeftWindowState, K.backRightWindowState]
                 try await ntspVCAndConfirm(c, path: K.ascWindowControlPath, jtwToken: token,
                                            fields: [(K.controlType, ct)]) { cond in
-                    keys.allSatisfy { stringify(cond[$0]) == statusValue }
+                    keys.allSatisfy { Self.windowPose(stringify(cond[$0])) == goal }
                 }
                 return
             }
@@ -900,15 +934,19 @@ enum WidgetCarClient {
     /// 读不到时无从判定翘起，照常下发（扩展侧没有主 App 的缓存车况）
     static func performSunroofOpen() async throws {
         try await run("天窗已打开", optimistic: [K.sunroofOperateState: "7"]) { c, token in
+            // v171：翘起拦截改跨车型三态（翘取值 1/8、state 12 旧
+            // 实现都漏判）
             if let cond = try? await getCondition(c),
-               stringify(cond[K.sunroofOperateState]) == "1" {
+               Self.sunroofPose(op: stringify(cond[K.sunroofOperateState]),
+                                st: stringify(cond[K.sunroofState])) == 1 {
                 throw Failure(message: "请先关闭天窗")
             }
             // v165：ASC 走 NTSP skylightControl（状态轮询确认）
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascSkylightControlPath, jtwToken: token,
                                            fields: [(K.skylightType, "0"), (K.controlType, "1")]) {
-                    stringify($0[K.sunroofOperateState]) == "7"
+                    Self.sunroofPose(op: stringify($0[K.sunroofOperateState]),
+                                     st: stringify($0[K.sunroofState])) == 2
                 }
                 return
             }
@@ -922,7 +960,8 @@ enum WidgetCarClient {
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascSkylightControlPath, jtwToken: token,
                                            fields: [(K.skylightType, "0"), (K.controlType, "2")]) {
-                    stringify($0[K.sunroofOperateState]) == "1"
+                    Self.sunroofPose(op: stringify($0[K.sunroofOperateState]),
+                                     st: stringify($0[K.sunroofState])) == 1
                 }
                 return
             }
@@ -936,7 +975,8 @@ enum WidgetCarClient {
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascSkylightControlPath, jtwToken: token,
                                            fields: [(K.skylightType, "0"), (K.controlType, "0")]) {
-                    stringify($0[K.sunroofOperateState]) == "2"
+                    Self.sunroofPose(op: stringify($0[K.sunroofOperateState]),
+                                     st: stringify($0[K.sunroofState])) == 0
                 }
                 return
             }
@@ -1121,7 +1161,8 @@ enum WidgetCarClient {
             if let fresh {
                 let keys = [K.frontLeftWindowState, K.frontRightWindowState,
                             K.backLeftWindowState, K.backRightWindowState]
-                return keys.allSatisfy { stringify(fresh[$0]) == "2" }
+                // v171：全关判定改跨车型四态（关值 {0,2,8,255}）
+                return keys.allSatisfy { Self.windowPose(stringify(fresh[$0])) == 0 }
             }
             return snap("windowsClosed") == "1"
         }
@@ -1136,10 +1177,17 @@ enum WidgetCarClient {
     /// → 开；开着（"7"）/ 翘起（"1"）/ 动作中 → 关。两边都读不到时
     /// 走打开（performSunroofOpen 自带翘起本地拦截兜底）
     static func performSunroofToggle() async throws {
-        let state: String = try await toggleDirection { fresh, snap in
-            fresh != nil ? stringify(fresh?[K.sunroofOperateState]) : snap(K.sunroofOperateState)
+        // v171：方向判定改跨车型三态（关/未知 → 开；开/翘/动作
+        // 中 → 关），operate 与 state 两字段合判
+        let pose: Int = try await toggleDirection { fresh, snap in
+            if let fresh {
+                return Self.sunroofPose(op: stringify(fresh[K.sunroofOperateState]),
+                                        st: stringify(fresh[K.sunroofState]))
+            }
+            return Self.sunroofPose(op: snap(K.sunroofOperateState),
+                                    st: snap(K.sunroofState))
         }
-        if state == "2" || state.isEmpty || state == "-" {
+        if pose == 0 || pose == 3 {
             try await performSunroofOpen()
         } else {
             try await performSunroofClose()
@@ -1212,7 +1260,8 @@ enum WidgetCarClient {
         }
         let windowKeys = [K.frontLeftWindowState, K.frontRightWindowState,
                           K.backLeftWindowState, K.backRightWindowState]
-        let windowsClosed = windowKeys.allSatisfy { s($0) == "2" }
+        // v171：全关判定改跨车型四态（与主 App 同口径）
+        let windowsClosed = windowKeys.allSatisfy { Self.windowPose(s($0)) == 0 }
         let snap: [String: Any] = [
             "carName": carName,
             "plate": plate,
@@ -1225,6 +1274,7 @@ enum WidgetCarClient {
             // v141：与主 App WidgetBridge.write 同字段集（开关面判定用）
             K.engineState: s(K.engineState),
             K.sunroofOperateState: s(K.sunroofOperateState),
+            K.sunroofState: s(K.sunroofState),
             K.dSeatHeatingState: s(K.dSeatHeatingState),
             "windowsClosed": windowsClosed,
             K.online: s(K.online) == "1",
