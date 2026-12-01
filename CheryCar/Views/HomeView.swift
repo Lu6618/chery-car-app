@@ -22,6 +22,13 @@ struct HomeView: View {
     ///（解析出口 CarNameDisplay.resolve，首页 / 详情页 / 小组件同口径）
     @AppStorage("app.customCarName") private var customCarName = ""
 
+    // v166：首页更新小提示——订阅更新检查器，静默检查查到新版
+    // 时顶栏下出现一条细胶囊（updatePill），点按弹与个人中心
+    // 同款的更新说明 sheet；无新版时整条不渲染、布局无变化
+    @ObservedObject private var updater = UpdateChecker.shared
+    @State private var updateSheetInfo: UpdateChecker.Info?
+    @Environment(\.openURL) private var openURL
+
     /// 首页控制层展开进度（v118 合并一页）：0 = 收起（现首页）、
     /// 1 = 展开（九宫格升进三按钮的拉长容器、车模上移缩小）。
     /// v120：黑条手柄与拖动整体移除，只剩点击车模（onModelTap →
@@ -134,6 +141,11 @@ struct HomeView: View {
             VStack(spacing: 0) {
                 header
                     .entrance(0)
+                // v166：更新小提示（仅有新版时出现）
+                if let info = updater.available {
+                    updatePill(info)
+                        .padding(.top, 8)
+                }
                 // 顶部信息槽（v126，Lu 定）：油量状态卡与胎压条同槽互换
                 // ——收起态只显油量卡；展开态（layerProgress → 1）胎压条
                 // 在同一位置替换油量卡。两条同 ZStack 叠放、槽高恒为两
@@ -172,6 +184,10 @@ struct HomeView: View {
         }
         .animation(.easeInOut(duration: 0.35), value: demoMode)
         .animation(.easeInOut(duration: 0.35), value: acPanel)
+        .animation(.easeInOut(duration: 0.25), value: updater.available)
+        .sheet(item: $updateSheetInfo) { info in
+            updateSheet(info)
+        }
         .onChange(of: layerOpen) { _, open in
             // 收起控制层时面板若还开着，一并收起（防御：任何路径收起
             // 都不留悬空面板）
@@ -211,6 +227,93 @@ struct HomeView: View {
             // 设置键：液态玻璃圆钮 + 44pt 命中区（v48，治点不准/点空穿透到 3D 视图）
             GlassIconButton(systemName: "gearshape") { go(.settings) }
         }
+    }
+
+    // MARK: 更新小提示（v166）
+
+    /// 顶栏下的更新胶囊：薄荷圆点 +「有新版本可用」+ 右侧
+    /// 「去更新 ›」；版式与车名卡同 tokens（tile 底 + hairline
+    /// 描边），整条可点，点按弹更新说明 sheet
+    private func updatePill(_ info: UpdateChecker.Info) -> some View {
+        Button {
+            updateSheetInfo = info
+        } label: {
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(Color.mint)
+                    .frame(width: 7, height: 7)
+                Text("有新版本可用")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.softWhite)
+                Spacer(minLength: 8)
+                Text("去更新")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.mint)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.mint)
+            }
+            .padding(.horizontal, 14)
+            .frame(height: 36)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hairline, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 更新说明 sheet：与个人中心同款（发现新版本 + 服务端
+    /// notes 原文 + 去更新 / 暂不更新）
+    private func updateSheet(_ info: UpdateChecker.Info) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("发现新版本")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+            if !info.notes.isEmpty {
+                Text(info.notes)
+                    .font(.system(size: 14))
+                    .foregroundStyle(Color.softWhite.opacity(0.85))
+                    .lineSpacing(4)
+            }
+            Spacer(minLength: 0)
+            if !info.url.isEmpty, let url = URL(string: info.url) {
+                Button {
+                    updateSheetInfo = nil
+                    openURL(url)
+                } label: {
+                    Text("去更新")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 50)
+                        .background(
+                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                                .fill(LinearGradient(colors: [Color(hex: 0x25B465), Color(hex: 0x1D9D57)],
+                                                     startPoint: .top, endPoint: .bottom))
+                        )
+                        .contentShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                }
+                .buttonStyle(PressableButtonStyle())
+            }
+            Button {
+                updateSheetInfo = nil
+            } label: {
+                Text("暂不更新")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.dimText)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+        }
+        .padding(.horizontal, Space.pagePad)
+        .padding(.top, 22)
+        .padding(.bottom, 18)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .background(AppBackground())
+        .presentationDetents([.medium])
+        .presentationDragIndicator(.visible)
     }
 
     /// 展示车名（v118 统一出口）：自定义车名非空优先，否则车辆真实
