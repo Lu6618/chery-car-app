@@ -1410,6 +1410,35 @@ final class AppStore: ObservableObject {
         return "-"
     }
 
+    // MARK: - 胎压（双键名家族容错，v174）
+
+    /// 胎压归一到 bar：长键家族（leftFrontTyrekPa，值 kPa）与短键
+    /// 家族（lFrontTyre，值 bar）随车型/通道而异——瑞虎 8 Pro 冠军版
+    /// 只有短键（2026-12-01 抓包实证，只显温度不显胎压即此因）；
+    /// A9L 两套都有且一致（286 kPa ↔ 2.9 bar）。按量级判单位：
+    /// >20 视为 kPa、0.8–6 视为 bar，其余（0、255、65535 哨兵）无效。
+    func tyreBar(kpaKey: String, barKey: String) -> Double? {
+        for key in [kpaKey, barKey] {
+            let raw = condStr(key)
+            guard raw != "-", let v = Double(raw) else { continue }
+            if v > 20 && v < 400 { return v / 100 }
+            if v >= 0.8 && v <= 6 { return v }
+        }
+        return nil
+    }
+
+    /// 首页胎压条：bar 一位小数；无数据 "-"
+    func tyreBarText(kpaKey: String, barKey: String) -> String {
+        guard let b = tyreBar(kpaKey: kpaKey, barKey: barKey) else { return "-" }
+        return String(format: "%.1f", b)
+    }
+
+    /// 详情页胎压格：kPa 整数（与既有展示单位一致）；无数据 "-"
+    func tyreKPaText(kpaKey: String, barKey: String) -> String {
+        guard let b = tyreBar(kpaKey: kpaKey, barKey: barKey) else { return "-" }
+        return String(Int((b * 100).rounded()))
+    }
+
     // MARK: - 混动 / 纯电能源（v169）
 
     /// 能源数据（电量 / 纯电续航 / 平均电耗 / 充电状态）：字段名随

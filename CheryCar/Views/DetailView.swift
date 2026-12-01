@@ -187,7 +187,7 @@ struct DetailView: View {
 
     @ViewBuilder
     private var tyreCard: some View {
-        let p = [K.leftFrontTyrekPa, K.rightFrontTyrekPa, K.leftRearTyrekPa, K.rightRearTyrekPa].map { store.condStr($0) }
+        let p = [(K.leftFrontTyrekPa, K.lFrontTyre), (K.rightFrontTyrekPa, K.rFrontTyre), (K.leftRearTyrekPa, K.lRearTyre), (K.rightRearTyrekPa, K.rRearTyre)].map { store.tyreKPaText(kpaKey: $0.0, barKey: $0.1) }
         if p.contains(where: { $0 != "-" }) {
             let t = [K.lFrontTyreTemp, K.rFrontTyreTemp, K.lRearTyreTemp, K.rRearTyreTemp].map { store.condStr($0) }
             VStack(alignment: .leading, spacing: 10) {

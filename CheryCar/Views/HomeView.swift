@@ -328,13 +328,13 @@ struct HomeView: View {
     /// 短键；缺数据该轮显 —）。样式与状态卡同语言（tile 底 + 发丝描边）
     private var tireStrip: some View {
         HStack(spacing: 0) {
-            tireCell("左前", pressureKey: K.leftFrontTyrekPa, tempKey: K.lFrontTyreTemp)
+            tireCell("左前", kpaKey: K.leftFrontTyrekPa, barKey: K.lFrontTyre, tempKey: K.lFrontTyreTemp)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("右前", pressureKey: K.rightFrontTyrekPa, tempKey: K.rFrontTyreTemp)
+            tireCell("右前", kpaKey: K.rightFrontTyrekPa, barKey: K.rFrontTyre, tempKey: K.rFrontTyreTemp)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("左后", pressureKey: K.leftRearTyrekPa, tempKey: K.lRearTyreTemp)
+            tireCell("左后", kpaKey: K.leftRearTyrekPa, barKey: K.lRearTyre, tempKey: K.lRearTyreTemp)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("右后", pressureKey: K.rightRearTyrekPa, tempKey: K.rRearTyreTemp)
+            tireCell("右后", kpaKey: K.rightRearTyrekPa, barKey: K.rRearTyre, tempKey: K.rRearTyreTemp)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
@@ -342,8 +342,8 @@ struct HomeView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hairline, lineWidth: 1))
     }
 
-    private func tireCell(_ label: String, pressureKey: String, tempKey: String) -> some View {
-        let p = store.condStr(pressureKey)
+    private func tireCell(_ label: String, kpaKey: String, barKey: String, tempKey: String) -> some View {
+        let p = store.tyreBarText(kpaKey: kpaKey, barKey: barKey)
         let t = store.condStr(tempKey)
         // v171：窄屏机型（390/375pt）与系统大字体下每格只剩八十余
         // pt，原布局内容近 90pt 被截断挤压（Lu 13:22 报）。标签与
