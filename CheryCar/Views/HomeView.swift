@@ -384,8 +384,13 @@ struct HomeView: View {
             rangeGroup
                 .frame(maxWidth: .infinity)
             Divider().overlay(Color.hairline).frame(height: 30)
-            ecoGroup
-                .frame(maxWidth: .infinity)
+            if store.isHybrid {
+                batteryGroup
+                    .frame(maxWidth: .infinity)
+            } else {
+                ecoGroup
+                    .frame(maxWidth: .infinity)
+            }
             Divider().overlay(Color.hairline).frame(height: 30)
             statusGroup
                 .frame(maxWidth: .infinity)
@@ -432,6 +437,56 @@ struct HomeView: View {
             }
             .fixedSize(horizontal: true, vertical: false)
         }
+    }
+
+    // 混动第三格（v169）：电量格与油量格同构（图标 + % + 量条），
+    // 量条行右侧换成纯电续航；仅混动 / 纯电车出现，燃油车仍是
+    // 平均油耗格（statusStrip 内按 isHybrid 二选一）
+    private var batteryGroup: some View {
+        VStack(alignment: .center, spacing: 3) {
+            HStack(alignment: .firstTextBaseline, spacing: 2) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.mint)
+                RollingNumber(text: batteryPercentText)
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Color.softWhite)
+                Text("% 电量")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+            }
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            HStack(spacing: 5) {
+                GeometryReader { g in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.hairline).frame(height: 3.5)
+                        if let pct = store.energy.batteryPercent {
+                            Capsule()
+                                .fill(pct < 20 ? Color.amberSoft : Color.mint)
+                                .frame(width: g.size.width * CGFloat(min(max(pct, 0), 100)) / 100, height: 3.5)
+                        }
+                    }
+                }
+                .frame(width: 50, height: 3.5)
+                Text(electricRangeText)
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+                    .frame(width: 38, alignment: .leading)
+            }
+            .fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var batteryPercentText: String {
+        guard let p = store.energy.batteryPercent else { return "-" }
+        return p == p.rounded() ? String(Int(p)) : String(format: "%.1f", p)
+    }
+
+    /// 纯电续航小字（如「85km」；无数据时为空串，占位宽度不变）
+    private var electricRangeText: String {
+        guard let r = store.energy.electricRangeKm else { return "" }
+        return "\(r)km"
     }
 
     /// 油量升数文本（无数据时为空串，占位宽度不变、版式不跳）
@@ -495,6 +550,8 @@ struct HomeView: View {
 
     private var cellStatusText: String {
         guard store.condition != nil else { return "连接中" }
+        // v169：充电中优先于驻车/解锁（混动车主最关心的状态）
+        if store.energy.charging == true { return "充电中" }
         let engine = store.condStr(K.engineState)
         if engine != "0" && engine != "-" { return "发动机运行中" }
         return store.condStr(K.doorLock) == "0" ? "已驻车" : "已解锁"

@@ -1331,6 +1331,72 @@ final class AppStore: ObservableObject {
         return "-"
     }
 
+    // MARK: - 混动 / 纯电能源（v169）
+
+    /// 能源数据（电量 / 纯电续航 / 平均电耗 / 充电状态）：字段名随
+    /// 车型与通道变化，按 chery-linker 实证的候选序容错取第一个
+    /// 有效值；哨兵（如 65535）与越界值一律视为无数据。燃油车
+    /// 没有这些字段 → 全 nil → 界面与从前完全一致
+    struct VehicleEnergy {
+        var batteryPercent: Double?
+        var electricRangeKm: Int?
+        var avgElectricity: Double?
+        var charging: Bool?
+        var gunConnected: Bool?
+        /// 充电状态文案：充电中 > 已插枪 > 未插枪；判不出不显示
+        var chargeText: String? {
+            if charging == true { return "充电中" }
+            if gunConnected == true { return "已插枪" }
+            if gunConnected == false { return "未插枪" }
+            return nil
+        }
+    }
+
+    private func condNum(_ keys: [String]) -> Double? {
+        for k in keys {
+            let s = condStr(k)
+            if s != "-", let v = Double(s) { return v }
+        }
+        return nil
+    }
+
+    private func condBool(_ keys: [String]) -> Bool? {
+        for k in keys {
+            switch condStr(k).lowercased() {
+            case "1", "true", "yes", "on": return true
+            case "0", "false", "no", "off": return false
+            default: continue
+            }
+        }
+        return nil
+    }
+
+    var energy: VehicleEnergy {
+        var e = VehicleEnergy()
+        if let p = condNum([K.elecSurplus, K.battPercent, K.soc]), (0...100).contains(p) {
+            e.batteryPercent = p
+        }
+        if let r = condNum([K.elecMileageCltc, K.elecMileage, K.elecMileageWltc, K.pureElecRange]),
+           r >= 0, r <= 2000 {
+            e.electricRangeKm = Int(r)
+        }
+        if let a = condNum([K.averageElectricity]), a > 0, a < 100 {
+            e.avgElectricity = a
+        }
+        e.gunConnected = condBool([K.chargingGun])
+        if condStr(K.chargingFlag) == "1" {
+            e.charging = true
+        } else {
+            e.charging = condBool([K.chargingKey, K.isChargingKey])
+        }
+        return e
+    }
+
+    /// 是否混动 / 纯电（有电量或纯电续航数据即是）
+    var isHybrid: Bool {
+        energy.batteryPercent != nil || energy.electricRangeKm != nil
+    }
+
     func doorText(_ v: String) -> String {
         v == "0" ? "关闭" : v == "1" ? "打开" : v
     }

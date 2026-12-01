@@ -104,6 +104,7 @@ struct DetailView: View {
 
     private var metrics: [Metric] {
         var out: [Metric] = []
+        let en = store.energy
         let oil = store.condStr(K.oilSurplus)
         if oil != "-" {
             // v149：单位串带升数 → 渲染成「38 % · 20.9L」
@@ -111,12 +112,25 @@ struct DetailView: View {
             if let pct = Double(oil) { unit += " · " + FuelTank.litersText(percent: pct) }
             out.append(Metric(label: "油量", value: oil, unit: unit))
         }
+        // v169 混动：电量（单位串带纯电续航）紧随油量，充电状态成行
+        if let bp = en.batteryPercent {
+            var unit = "%"
+            if let r = en.electricRangeKm { unit += " · 纯电 \(r) km" }
+            let v = bp == bp.rounded() ? String(Int(bp)) : String(format: "%.1f", bp)
+            out.append(Metric(label: "电量", value: v, unit: unit))
+        }
+        if let ct = en.chargeText {
+            out.append(Metric(label: "充电状态", value: ct, unit: ""))
+        }
         let range = store.condStr(K.mileageSurplus)
         if range != "-" { out.append(Metric(label: "续航里程", value: range, unit: "km")) }
         let odo = store.condStr(K.odometer)
         if odo != "-" { out.append(Metric(label: "总里程", value: odo, unit: "km")) }
         let fuel = store.condStr(K.averageFuel)
         if fuel != "-" { out.append(Metric(label: "平均油耗", value: fuel, unit: "L/100km")) }
+        if let ae = en.avgElectricity {
+            out.append(Metric(label: "平均电耗", value: String(format: "%.1f", ae), unit: "kWh/100km"))
+        }
         return out
     }
 
@@ -138,7 +152,7 @@ struct DetailView: View {
                                 .font(.system(size: 11))
                                 .foregroundStyle(Color.dimText)
                         }
-                        if m.label == "油量", let pct = Double(m.value) {
+                        if m.label == "油量" || m.label == "电量", let pct = Double(m.value) {
                             GeometryReader { g in
                                 ZStack(alignment: .leading) {
                                     Capsule().fill(Color.hairline).frame(height: 4)
