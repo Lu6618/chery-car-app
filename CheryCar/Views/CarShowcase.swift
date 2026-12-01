@@ -454,6 +454,21 @@ private struct SceneCarView: UIViewRepresentable {
             context.coordinator.setupModelState(pivot)
             context.coordinator.setDemoState(demoState)
             context.coordinator.armIntro(pivot)
+            // v172 接地阴影（Lu 看 CarPlus 入场视频后定）：首页地板
+            // 是恒定色材质（v35 无缝口径）、不承接光影，车容易显
+            // 飘——补一片与组件场景同制的柔边影斑（shadowBlobImage，
+            // 尺寸同组件场景），挂 pivot 随车驶入与旋转，车底恒有
+            // 压地感。装配顺序在 rig/材质管线之后，不进任何收集口径
+            let shadowMat = SCNMaterial()
+            shadowMat.diffuse.contents = Self.shadowBlobImage()
+            shadowMat.lightingModel = .constant
+            shadowMat.writesToDepthBuffer = false
+            let groundShadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
+            groundShadow.geometry?.materials = [shadowMat]
+            groundShadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+            groundShadow.position = SCNVector3(0, 0.01, 0)
+            groundShadow.name = "groundShadow"
+            pivot.addChildNode(groundShadow)
         }
         return view
     }
@@ -1563,7 +1578,15 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.position = SCNVector3(4.1012, 0, -4.1012)
             pivot.eulerAngles = SCNVector3(0, 0, 0)
             let move = SCNAction.move(to: SCNVector3(0, 0, 0), duration: 0.9)
-            move.timingMode = .easeOut
+            // v172 入场真实感（Lu 看 CarPlus 入场视频后定）：弃
+            // easeOut 预置曲线，改四次方减速——初速为均速 4 倍、
+            // 车头快速进画，后段长尾缓停，模拟真实刹车距离感；
+            // 轮转由 presentation 位置反推（既有机制），自动与
+            // 新曲线同速，不需要另配
+            move.timingFunction = { t in
+                let s = 1 - t
+                return 1 - s * s * s * s
+            }
             // 轮转同步（v115 机制）：滑入方向与车头朝向（+Z）夹角 45°，
             // 滚动只吃前进分量 = 5.8 × cos45° ≈ 4.1012；总转角 = 前进
             // 分量 ÷ 轮胎世界半径（半径 0.343 为模型局部实测值，× pivot
@@ -1581,11 +1604,35 @@ private struct SceneCarView: UIViewRepresentable {
                 let ang = totalAngle * Float(frac)
                 for w in self.wheelPivots { w.eulerAngles.x = ang }
             }
-            let group = SCNAction.group([move, spin])
+            // v172 停稳俯仰（与减速曲线配套）：落位后车身绕横轴走
+            // 一个刹车点头——0.11s 内压到约 0.75°，随后阻尼衰减、
+            // 过零一次（悬架回弹）收束回 0，总长 0.6s。编进同一
+            // group（先等驶入的 0.9s）：与驶入同生共死，
+            // cancelIntro 摘组即连带取消（车已归位、无从俯仰）
+            let settle = SCNAction.customAction(duration: 0.6) { node, elapsed in
+                let u = min(max(Double(elapsed) / 0.6, 0), 1)
+                let amp = 0.013
+                let th: Double
+                if u < 0.18 {
+                    th = amp * (u / 0.18)
+                } else {
+                    let v = (u - 0.18) / 0.82
+                    th = amp * cos(v * .pi * 1.5) * exp(-(u - 0.18) * 2.0)
+                }
+                var e = node.eulerAngles
+                e.x = Float(th)
+                node.eulerAngles = e
+            }
+            let settleSeq = SCNAction.sequence([SCNAction.wait(duration: 0.9), settle])
+            let group = SCNAction.group([move, spin, settleSeq])
             pivot.runAction(group, forKey: "intro") { [weak self] in
                 guard let self else { return }
                 // 收尾把轮角钉在终值（最后一帧 customAction 未及跑时兜底）
                 for w in self.wheelPivots { w.eulerAngles.x = totalAngle }
+                // 俯仰同样钉回 0（末帧未及跑时兜底）
+                var pe = pivot.eulerAngles
+                pe.x = 0
+                pivot.eulerAngles = pe
                 self.startAutoRotate(pivot)
                 // v147：入场收尾——放行入场期间挂起的组件车图重渲
                 self.introCompleted = true
