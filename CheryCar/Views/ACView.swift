@@ -174,6 +174,10 @@ struct ACControlCard: View {
     /// 命令，只在卡下显示一行 note、2.5 秒自动消，与天窗拦截提示同口径）
     @State private var placeholderHint: String?
     @State private var hintTask: Task<Void, Never>?
+    /// v165：ASC 线前除霜 / 空气净化的本地开关态（NTSP 车况里
+    /// 这两项的狀態字段未实证，按钮态先由本地切换记忆）
+    @State private var defrostOn = false
+    @State private var purifyOn = false
     /// 电源钮风扇旋转角（开时匀速转，关时无动画归零）
     @State private var fanAngle: Double = 0
 
@@ -191,8 +195,22 @@ struct ACControlCard: View {
                     .padding(.top, 12)
                 HStack(spacing: 0) {
                     powerCell
-                    placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
-                    placeholderButton(icon: "leaf", label: "空气净化")
+                    // v165：ASC 线前除霜/空气净化已有参数（airControl
+                    // 联动字段）→ 真钮（本地开关态）；A 线仍未抓包，
+                    // 保持占位钮
+                    if store.isASC {
+                        ascToggleButton(icon: "windshield.front.and.heat.waves", label: "前除霜", isOn: defrostOn) {
+                            defrostOn.toggle()
+                            store.requestFrontDefrost(on: defrostOn)
+                        }
+                        ascToggleButton(icon: "leaf", label: "空气净化", isOn: purifyOn) {
+                            purifyOn.toggle()
+                            store.requestAirPurify(on: purifyOn)
+                        }
+                    } else {
+                        placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
+                        placeholderButton(icon: "leaf", label: "空气净化")
+                    }
                 }
                 .padding(.top, 12)
             }
@@ -308,7 +326,35 @@ struct ACControlCard: View {
         .disabled(!airRunning)
     }
 
-    // MARK: 占位功能钮（前除霜 / 空气净化：未抓包，诚实占位）
+    // MARK: ASC 真钮（前除霜 / 空气净化，v165）
+
+    /// 与电源钮同套样式：开态 = 浅色实心圆 + 深色图标；
+    /// 开关态由本地 @State 记忆（见 defrostOn 注）
+    private func ascToggleButton(icon: String, label: String, isOn: Bool,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.system(size: 18, weight: .light))
+                    .foregroundStyle(isOn ? Color.bg0 : Color.softWhite)
+                    .frame(width: 46, height: 46)
+                    .background(
+                        isOn ? AnyShapeStyle(Color.softWhite)
+                             : AnyShapeStyle(Color.softWhite.opacity(0.05)),
+                        in: Circle())
+                    .overlay(
+                        Circle().strokeBorder(Color.hairline, lineWidth: isOn ? 0 : 1)
+                    )
+                Text(label)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.titanium)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    // MARK: 占位功能钮（前除霜 / 空气净化：A 线未抓包，诚实占位）
 
     /// 与真钮同套样式（圆钮 + 标签），靠「待开放」角标与图标降亮区分状态；
     /// 点击只出本地提示，绝不发命令（见类型头注）

@@ -85,16 +85,56 @@ enum CarControlExecutor {
         throw Failure(message: "执行结果未确认")
     }
 
-    /// 统一入口：会话检查 → 静默验证 → 执行命令体
-    private static func run(_ body: (Session) async throws -> Void) async throws {
+    /// 统一入口：会话检查 → 静默验证 → 执行命令体。
+    /// v165：ASC 线经 asc 闭包分发到 LionAPI（NTSP 全控制），
+    /// asc 闭包拿到 PIN 静默验证的 jtwToken；未提供 asc 闭包
+    /// 的命令在 ASC 线仍走诚实占位
+    private static func run(asc: ((Session, String) async throws -> Void)? = nil,
+                            _ body: (Session) async throws -> Void) async throws {
         let sess = try requireSession()
-        // v161：除上锁/解锁外（下方单独分发），其余命令在 ASC 线
-        // 均无本代实车样本——不走 PIN、不发请求，直接诚实占位
         if sess.channel == .asc {
-            throw Failure(message: "参数待抓包，暂不可用")
+            guard let asc else { throw Failure(message: "参数待抓包，暂不可用") }
+            let token = try await authorize(sess)
+            do { try await asc(sess, token) }
+            catch let e as APIError { throw Failure(message: e.message) }
+            return
         }
         try await authorize(sess)
         try await body(sess)
+    }
+
+    /// 占位 6 指令的 ASC 专用入口（v165）：A 线仍无参数——
+    /// 返回 false 让 Intent 照旧回占位 dialog；ASC 线有参数
+    /// （尾门 / 方向盘加热 / 一键升温）→ 真执行后返回 true
+    private static func ascOnly(_ body: (Session, String) async throws -> Void) async throws -> Bool {
+        let sess = try requireSession()
+        guard sess.channel == .asc else { return false }
+        let token = try await authorize(sess)
+        do { try await body(sess, token) }
+        catch let e as APIError { throw Failure(message: e.message) }
+        return true
+    }
+
+    static func tailgate(open: Bool) async throws -> Bool {
+        try await ascOnly { sess, token in
+            try await LionAPI.tailgate(sess, open: open, jtwToken: token)
+        }
+    }
+
+    static func steeringWheel(on: Bool) async throws -> Bool {
+        try await ascOnly { sess, token in
+            try await LionAPI.steeringWheel(sess, on: on, jtwToken: token)
+        }
+    }
+
+    /// 一键升温（ASC）：airControl 的 rapidHeat 联动字段；
+    /// 基础块带开空调 + 当前目标温度（读不到兜底 20.0）
+    static func rapidHeat(on: Bool) async throws -> Bool {
+        try await ascOnly { sess, token in
+            let temp = await currentAirTemp(sess)
+            try await LionAPI.air(sess, on: true, temperature: temp,
+                                  extra: [(K.rapidHeat, on ? "1" : "0")], jtwToken: token)
+        }
     }
 
     /// ASC 锁车（v161）：PIN 静默验证拿 jtwToken → lioncloud
@@ -134,14 +174,18 @@ enum CarControlExecutor {
     }
 
     static func startEngine() async throws {
-        try await run { sess in
+        try await run(asc: { sess, token in
+            _ = try await LionAPI.engine(sess, start: true, jtwToken: token)
+        }) { sess in
             let seq = try await CheryAPI.engineCommand(sess, start: true)
             try await confirm(sess, seq: seq)
         }
     }
 
     static func stopEngine() async throws {
-        try await run { sess in
+        try await run(asc: { sess, token in
+            _ = try await LionAPI.engine(sess, start: false, jtwToken: token)
+        }) { sess in
             let seq = try await CheryAPI.engineCommand(sess, start: false)
             try await confirm(sess, seq: seq)
         }
@@ -150,13 +194,26 @@ enum CarControlExecutor {
     /// 寻车不轮询（官方 App 即发即走，v96 抓包实证）：命令被接受即完成；
     /// 非 200 时 findCarCommand 已把服务端 结果消息字段 原样放进 APIError
     static func findCar() async throws {
-        try await run { sess in
+        try await run(asc: { sess, token in
+            try await LionAPI.findCar(sess, jtwToken: token)
+        }) { sess in
             _ = try await CheryAPI.findCarCommand(sess)
         }
     }
 
+    /// state 是 A 线命令值（"1" 通风 / "0" 关闭 / "3" 全开）；
+    /// ASC 线映射到 NTSP controlType（"2" 通风 / "0" 关闭 /
+    /// "1" 全开）+ 目标状态值（与 A 线状态枚举同值域）
     static func window(state: String) async throws {
-        try await run { sess in
+        let ct: String, target: String
+        switch state {
+        case "1": ct = "2"; target = "1"
+        case "3": ct = "1"; target = "3"
+        default: ct = "0"; target = "2"
+        }
+        try await run(asc: { sess, token in
+            _ = try await LionAPI.window(sess, controlType: ct, statusTarget: target, jtwToken: token)
+        }) { sess in
             let seq = try await CheryAPI.windowCommand(sess, state: state)
             try await confirm(sess, seq: seq)
         }
@@ -165,7 +222,11 @@ enum CarControlExecutor {
     /// 开空调的目标温度：读一次车况取 驾驶位温度读数（与 App 内口径一致），
     /// 读不到兜底 20.0（Lu 抓包里的常用温度带）
     private static func currentAirTemp(_ sess: Session) async -> String {
-        if let cond = try? await CheryAPI.getCondition(sess) {
+        // v165：按通道取车况（ASC 走 LionAPI，字段同名）
+        let cond = sess.channel == .asc
+            ? (try? await LionAPI.getCondition(sess))
+            : (try? await CheryAPI.getCondition(sess))
+        if let cond {
             if let s = cond[K.lAreaTemp] as? String, !s.isEmpty { return s }
             if let n = cond[K.lAreaTemp] as? NSNumber { return n.stringValue }
         }
@@ -173,7 +234,10 @@ enum CarControlExecutor {
     }
 
     static func airOn() async throws {
-        try await run { sess in
+        try await run(asc: { sess, token in
+            let temp = await currentAirTemp(sess)
+            try await LionAPI.air(sess, on: true, temperature: temp, jtwToken: token)
+        }) { sess in
             let temp = await currentAirTemp(sess)
             let seq = try await CheryAPI.airCommand(sess, on: true, temperature: temp)
             try await confirm(sess, seq: seq)
@@ -181,14 +245,18 @@ enum CarControlExecutor {
     }
 
     static func airOff() async throws {
-        try await run { sess in
+        try await run(asc: { sess, token in
+            try await LionAPI.air(sess, on: false, temperature: "0", jtwToken: token)
+        }) { sess in
             let seq = try await CheryAPI.airCommand(sess, on: false, temperature: "0")
             try await confirm(sess, seq: seq)
         }
     }
 
     static func sunroof(op: String) async throws {
-        try await run { sess in
+        try await run(asc: { sess, token in
+            _ = try await LionAPI.sunroof(sess, op: op, jtwToken: token)
+        }) { sess in
             let seq = try await CheryAPI.sunroofCommand(sess, op: op)
             try await confirm(sess, seq: seq)
         }
@@ -199,7 +267,9 @@ enum CarControlExecutor {
     /// trunkCommand 已把服务端 结果消息字段 原样放进 APIError。
     /// 命令只有「解锁」一向（与九宫格「开后备箱」同一命令）
     static func openTrunk() async throws {
-        try await run { sess in
+        try await run(asc: { sess, token in
+            try await LionAPI.tailgate(sess, open: true, jtwToken: token)
+        }) { sess in
             _ = try await CheryAPI.trunkCommand(sess)
         }
     }
@@ -209,7 +279,11 @@ enum CarControlExecutor {
     /// 关命令 + 温度 "0"），只切座椅、不顺带开关空调；座椅字段
     /// 主驾加热字段 开 "2" / 关 "0"，走轮询确认（同空调单）
     static func driverSeatHeat(on: Bool) async throws {
-        try await run { sess in
+        try await run(asc: { sess, token in
+            // NTSP 座椅走 seatControl 独立接口，不带空调语境
+            try await LionAPI.seat(sess, fields: [(K.mSeatHeating, on ? "2" : "0")],
+                                   jtwToken: token)
+        }) { sess in
             var acOn = false
             if let cond = try? await CheryAPI.getCondition(sess) {
                 // 状态枚举：空调字段 0=开 / 1=关（与命令枚举相反）
@@ -388,64 +462,82 @@ struct DriverSeatHeatOffIntent: AppIntent {
     }
 }
 
-// MARK: - 占位 Intents（6 个，v123，官方同名）
+// MARK: - 双线 Intents（6 个，v123 占位 → v165 ASC 接真协议）
 
-/// 尾门开/关、方向盘加热开/关、一键升温开/关：官方 App 有这 6 个
-/// 动作，但其 A 线命令参数从未抓包——Lu 03:26 定先上诚实占位、
-/// 他随后抓包再接真协议。perform 不调任何 CheryAPI 命令、不走
-/// PIN、不经执行器，只回明确的未开放 dialog，绝不假装成功；
-/// 与空调页前除霜/空气净化占位同一口径。
+/// 尾门开/关、方向盘加热开/关、一键升温开/关：A 线命令参数
+/// 从未抓包，A 线会话照旧只回未开放 dialog（诚实占位不变）；
+/// v165 起 ASC 线有 NTSP 参数（tailgateControl /
+/// steeringWheelControl / airControl.rapidHeat），经执行器
+/// ascOnly 真执行、成功回成功 dialog。
 
 struct OpenTailgateIntent: AppIntent {
     static var title: LocalizedStringResource = "打开尾门"
-    static var description = IntentDescription("打开电动尾门（参数待抓包，暂不可用）")
+    static var description = IntentDescription("打开电动尾门")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        if try await CarControlExecutor.tailgate(open: true) {
+            return .result(dialog: "尾门已打开")
+        }
         return .result(dialog: "打开尾门参数待抓包，暂不可用")
     }
 }
 
 struct CloseTailgateIntent: AppIntent {
     static var title: LocalizedStringResource = "关闭尾门"
-    static var description = IntentDescription("关闭电动尾门（参数待抓包，暂不可用）")
+    static var description = IntentDescription("关闭电动尾门")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        if try await CarControlExecutor.tailgate(open: false) {
+            return .result(dialog: "尾门已关闭")
+        }
         return .result(dialog: "关闭尾门参数待抓包，暂不可用")
     }
 }
 
 struct SteeringWheelHeatOnIntent: AppIntent {
     static var title: LocalizedStringResource = "打开方向盘加热"
-    static var description = IntentDescription("开启方向盘加热（参数待抓包，暂不可用）")
+    static var description = IntentDescription("开启方向盘加热")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        if try await CarControlExecutor.steeringWheel(on: true) {
+            return .result(dialog: "方向盘加热已开启")
+        }
         return .result(dialog: "打开方向盘加热参数待抓包，暂不可用")
     }
 }
 
 struct SteeringWheelHeatOffIntent: AppIntent {
     static var title: LocalizedStringResource = "关闭方向盘加热"
-    static var description = IntentDescription("关闭方向盘加热（参数待抓包，暂不可用）")
+    static var description = IntentDescription("关闭方向盘加热")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        if try await CarControlExecutor.steeringWheel(on: false) {
+            return .result(dialog: "方向盘加热已关闭")
+        }
         return .result(dialog: "关闭方向盘加热参数待抓包，暂不可用")
     }
 }
 
 struct OneKeyWarmOnIntent: AppIntent {
     static var title: LocalizedStringResource = "打开一键升温"
-    static var description = IntentDescription("开启一键升温（参数待抓包，暂不可用）")
+    static var description = IntentDescription("开启一键升温")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        if try await CarControlExecutor.rapidHeat(on: true) {
+            return .result(dialog: "一键升温已开启")
+        }
         return .result(dialog: "打开一键升温参数待抓包，暂不可用")
     }
 }
 
 struct OneKeyWarmOffIntent: AppIntent {
     static var title: LocalizedStringResource = "关闭一键升温"
-    static var description = IntentDescription("关闭一键升温（参数待抓包，暂不可用）")
+    static var description = IntentDescription("关闭一键升温")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
+        if try await CarControlExecutor.rapidHeat(on: false) {
+            return .result(dialog: "一键升温已关闭")
+        }
         return .result(dialog: "关闭一键升温参数待抓包，暂不可用")
     }
 }

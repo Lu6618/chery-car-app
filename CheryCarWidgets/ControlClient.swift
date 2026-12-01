@@ -1,4 +1,5 @@
 import AppIntents
+import CryptoKit
 import Foundation
 import Security
 import UIKit
@@ -41,9 +42,9 @@ enum WidgetCarClient {
         /// （主 App SharedCreds.syncSession 同步；旧版镜像没有此字段，
         /// loadCreds 直接判凭据未同步、提示先打开 App，与缺凭据同口径）
         var phone: String
-        /// v161：通道标记（镜像里的 channel 原始值；空 = 旧镜像
-        /// 未同步，视同 A 线）。ASC 会话在扩展侧不发任何 A 线
-        /// 请求，requireCreds 直接判「暂不支持组件控制」
+        /// 通道标记（镜像里的 channel 原始值；空 = 旧镜像
+        /// 未同步，视同 A 线）。v165 起 ASC 会话在扩展侧按
+        /// NTSP 分发（各命令函数内按 channel 分支）
         var channel: String = ""
         /// v161：PIN 链车控密码校验的 platform 参数（镜像
         /// 缺失时默认 1，与主 App 老会话默认同口径）
@@ -123,13 +124,8 @@ enum WidgetCarClient {
         guard let creds = loadCreds() else {
             throw Failure(message: "未登录或凭据未同步，请先打开瑞云智行 App")
         }
-        // v161：ASC 车的控制在扩展侧未接入（组件/控制中心全是
-        // A 线链）——直接走既有失败路径（结果通知 + 岛面终态
-        // 呈现这句文案），一个 A 线请求都不发。主 App 侧的
-        // ASC 状态/锁车不受影响
-        if creds.channel == "asc" {
-            throw Failure(message: "该车辆暂不支持组件控制")
-        }
+        // v165：ASC 车已接入 NTSP（见下方 NTSP 段）——A 线与
+        // ASC 在各命令函数内按 creds.channel 分发，不再拦截
         return creds
     }
 
@@ -277,7 +273,10 @@ enum WidgetCarClient {
     /// 静默验证：镜像里没预存 PIN 直接失败（控件不弹任何输入框）；
     /// 服务端拒绝后如实抛错——扩展侧不清镜像（清预存是主 App 的事，
     /// 下次打开 App 时主链会处理并同步清掉镜像）。
-    private static func authorize(_ c: Creds) async throws {
+    /// v165：返回校验产物 jtwToken——A 线命令不用它（照旧丢弃），
+    /// ASC 线的 vc 请求要带 x-rc-pwd，故 run() 把它透传给命令体
+    @discardableResult
+    private static func authorize(_ c: Creds) async throws -> String {
         guard let pin = c.pin, !pin.isEmpty else {
             throw Failure(message: "未预存车控密码，请先打开瑞云智行 App 在设置里预存")
         }
@@ -290,10 +289,11 @@ enum WidgetCarClient {
         guard let password = rsaPkcs1EncryptBase64(publicKeyB64: key, plaintext: pin) else {
             throw Failure(message: "车控密码加密失败")
         }
-        _ = try await asdPost(c, path: K.asdValidPath,
+        let validBody = try await asdPost(c, path: K.asdValidPath,
                               bodyPairs: [(K.platform, c.platform), (K.vin, c.vin), (K.type, 0),
                                           (K.password, password), (K.channelCode, K.chery),
                                           (K.tid, c.asdId)])
+        return stringify((validBody as? [String: Any])?[K.jtwToken])
     }
 
     // MARK: - cloudrive（状态 / 控制）
@@ -379,9 +379,126 @@ enum WidgetCarClient {
     }
 
     static func getCondition(_ c: Creds) async throws -> [String: Any] {
-        try await cloudrive(c,
+        // v165：按通道分发——ASC 走 NTSP 实时状态（映射后与
+        // A 线同形，storeSnapshot / 开关判定无感知）
+        if c.channel == "asc" { return try await ntspCondition(c) }
+        return try await cloudrive(c,
                             path: pCondition,
                             dataPairs: [(K.userId, c.dtspId), (K.vin, c.vin)])
+    }
+
+    // MARK: - NTSP（lioncloud，v165；与主 App LionAPI 同协议同口径）
+
+    /// NTSP 主机 = asdBase 去掉 /asd/v1 后缀（vc 与 rt 路径都是
+    /// 全路径，基址只能是主机——v162 的双拼教训）
+    private static var lionBase: String { String(asdBase.dropLast(7)) }
+
+    /// vc 的 seq 前缀（进程内恒定，与主 App 同语义）
+    private static let ntspSeqGuid = randomHex(32)
+
+    private static func ntspSignFormat(_ v: Any) -> String {
+        if let s = v as? String { return s }
+        if let b = v as? Bool { return b ? "true" : "false" }
+        if let n = v as? NSNumber { return n.stringValue }
+        return String(describing: v)
+    }
+
+    private static func ntspSign(bodyPairs: [(String, Any)], nonce: String, timestamp: String) -> String {
+        let sorted = bodyPairs.sorted { $0.0 < $1.0 }
+        var payload = sorted.map { "\($0.0)=\(ntspSignFormat($0.1))" }.joined(separator: "&")
+        payload += "&\(K.secretKey)=\(K.ascSecret)"
+        payload += "&\(K.nonce)=\(nonce)"
+        payload += "&\(K.timestamp)=\(timestamp)"
+        payload += "&\(K.xAppId)=\(K.chery)"
+        let key = SymmetricKey(data: Data(K.ascSecret.utf8))
+        let mac = HMAC<SHA256>.authenticationCode(for: Data(payload.utf8), using: key)
+        return Data(mac).base64EncodedString().uppercased()
+    }
+
+    /// 带头签名的 NTSP POST（userid = ASD 侧 id、authorization
+    /// 裸 sdkToken、x-rc-pwd 仅控制请求带）；返回整包 JSON
+    private static func ntspPost(_ c: Creds, path: String, jtwToken: String?,
+                                 makeBody: (String) -> [(String, Any)]) async throws -> [String: Any] {
+        let timestamp = String(Int(Date().timeIntervalSince1970 * 1000))
+        let bodyPairs = makeBody(timestamp)
+        var dict: [String: Any] = [:]
+        for (k, v) in bodyPairs { dict[k] = v }
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+              let body = String(data: bodyData, encoding: .utf8) else {
+            throw Failure(message: "请求构造失败")
+        }
+        let nonce = randomHex(32)
+        var headers: [String: String] = [
+            "Content-Type": "application/json",
+            K.userid: c.asdId,
+            K.authorization: c.sdkToken,
+            K.xAppId: K.chery,
+            K.nonce: nonce,
+            K.timestamp: timestamp,
+            K.signKey: ntspSign(bodyPairs: bodyPairs, nonce: nonce, timestamp: timestamp),
+        ]
+        if let jtwToken, !jtwToken.isEmpty { headers[K.xRcPwd] = jtwToken }
+        let r = try await http("\(lionBase)\(path)", method: "POST", headers: headers, body: body)
+        guard let json = r.json else {
+            throw Failure(message: "lioncloud HTTP \(r.status): \(short(r.text))")
+        }
+        return json
+    }
+
+    /// NTSP 实时状态（tid/channelCode/vin）→ 映射成 A 线同形：
+    /// avgFuel 补到 averageFuel、座椅 65535 哨兵剔除（与主
+    /// App LionAPI.getCondition 逐项一致）
+    private static func ntspCondition(_ c: Creds) async throws -> [String: Any] {
+        let json = try await ntspPost(c, path: K.asdRtDataPath, jtwToken: nil) { _ in
+            [(K.tid, c.asdId), (K.channelCode, K.chery), (K.vin, c.vin)]
+        }
+        guard stringify(json[K.code]) == "000000" else {
+            let msg = stringify(json[K.msg])
+            throw Failure(message: msg.isEmpty ? "车况获取失败 code=\(stringify(json[K.code]))" : msg)
+        }
+        guard let body = json[K.body] as? [String: Any] else {
+            throw Failure(message: "车况响应缺少 body")
+        }
+        var mapped: [String: Any] = [:]
+        for (k, v) in body {
+            if k.contains("Seat"), stringify(v) == "65535" { continue }
+            mapped[k] = v
+        }
+        if let avg = body[K.avgFuel] { mapped[K.averageFuel] = avg }
+        return mapped
+    }
+
+    /// vc 通用发送：{clientType, vin, seq} + 动作字段；
+    /// A00079 受理 / A00082 忙 / 其余服务端消息原样抛
+    private static func ntspVC(_ c: Creds, path: String, jtwToken: String,
+                               fields: [(String, Any)]) async throws {
+        let json = try await ntspPost(c, path: path, jtwToken: jtwToken) { ts in
+            [(K.clientType, "1"), (K.vin, c.vin),
+             (K.seq, "\(ntspSeqGuid)-\(ts)")] + fields
+        }
+        let code = stringify(json[K.code])
+        switch code {
+        case "A00079":
+            return
+        case "A00082":
+            throw Failure(message: "有指令正在下发，请稍后再试")
+        default:
+            let msg = stringify(json[K.msg])
+            throw Failure(message: msg.isEmpty ? "车辆拒绝了指令 code=\(code)" : msg)
+        }
+    }
+
+    /// vc 发送 + 状态轮询确认（与主 App vcAndConfirm 同口径：
+    /// 2 秒一轮、上限 10 轮，超限如实失败）
+    private static func ntspVCAndConfirm(_ c: Creds, path: String, jtwToken: String,
+                                         fields: [(String, Any)],
+                                         check: ([String: Any]) -> Bool) async throws {
+        try await ntspVC(c, path: path, jtwToken: jtwToken, fields: fields)
+        for _ in 0..<10 {
+            try await Task.sleep(nanoseconds: 2_000_000_000)
+            if let cond = try? await ntspCondition(c), check(cond) { return }
+        }
+        throw Failure(message: "执行结果未确认")
     }
 
     /// 门锁命令（命令枚举与状态相反：命令 "0"=上锁、"1"=解锁，抓包实证，见主 App API.swift）
@@ -529,11 +646,11 @@ enum WidgetCarClient {
     /// 覆盖，避免把旧状态写回快照让组件「执行成功却纹丝不动」（v137）。
     private static func run(_ successMessage: String,
                             optimistic: [String: String] = [:],
-                            _ body: (Creds) async throws -> Void) async throws {
+                            _ body: (Creds, String) async throws -> Void) async throws {
         do {
             let creds = try requireCreds()
-            try await authorize(creds)
-            try await body(creds)
+            let jtwToken = try await authorize(creds)
+            try await body(creds, jtwToken)
             await refreshSnapshot(creds, optimistic: optimistic)
         } catch let f as Failure {
             lastOutcome = (success: false, message: f.message)
@@ -656,21 +773,44 @@ enum WidgetCarClient {
     }
 
     static func performLock() async throws {
-        try await run("已锁车", optimistic: [K.doorLock: "0"]) { c in
+        try await run("已锁车", optimistic: [K.doorLock: "0"]) { c, token in
+            // v165：ASC 走 NTSP lockControl + 状态轮询确认
+            if c.channel == "asc" {
+                try await ntspVCAndConfirm(c, path: K.ascLockControlPath, jtwToken: token,
+                                           fields: [(K.lockType, "0")]) {
+                    stringify($0[K.doorLock]) == "0"
+                }
+                return
+            }
             let seq = try await doorCommand(c, lock: true)
             try await confirm(c, seq: seq)
         }
     }
 
     static func performUnlock() async throws {
-        try await run("已解锁", optimistic: [K.doorLock: "1"]) { c in
+        try await run("已解锁", optimistic: [K.doorLock: "1"]) { c, token in
+            if c.channel == "asc" {
+                try await ntspVCAndConfirm(c, path: K.ascLockControlPath, jtwToken: token,
+                                           fields: [(K.lockType, "1")]) {
+                    stringify($0[K.doorLock]) == "1"
+                }
+                return
+            }
             let seq = try await doorCommand(c, lock: false)
             try await confirm(c, seq: seq)
         }
     }
 
     static func performEngineStart() async throws {
-        try await run("已远程启动", optimistic: [K.engineState: "1"]) { c in
+        try await run("已远程启动", optimistic: [K.engineState: "1"]) { c, token in
+            if c.channel == "asc" {
+                try await ntspVCAndConfirm(c, path: K.ascEngineControlPath, jtwToken: token,
+                                           fields: [(K.controlType, "1"), (K.times, 15)]) {
+                    let es = stringify($0[K.engineState])
+                    return !es.isEmpty && es != "0"
+                }
+                return
+            }
             let seq = try await engineCommand(c, start: true)
             try await confirm(c, seq: seq)
         }
@@ -678,7 +818,14 @@ enum WidgetCarClient {
 
     /// 熄火（v137 新增控件）：engineCommand(start:false)，同启动走轮询确认
     static func performEngineStop() async throws {
-        try await run("已熄火", optimistic: [K.engineState: "0"]) { c in
+        try await run("已熄火", optimistic: [K.engineState: "0"]) { c, token in
+            if c.channel == "asc" {
+                try await ntspVCAndConfirm(c, path: K.ascEngineControlPath, jtwToken: token,
+                                           fields: [(K.controlType, "0"), (K.times, 15)]) {
+                    stringify($0[K.engineState]) == "0"
+                }
+                return
+            }
             let seq = try await engineCommand(c, start: false)
             try await confirm(c, seq: seq)
         }
@@ -686,7 +833,12 @@ enum WidgetCarClient {
 
     /// 寻车不轮询（官方 App 即发即走）：命令被接受即完成
     static func performFindCar() async throws {
-        try await run("寻车成功") { c in
+        try await run("寻车成功") { c, token in
+            if c.channel == "asc" {
+                try await ntspVC(c, path: K.ascFindCarPath, jtwToken: token,
+                                  fields: [(K.controlType, 1)])
+                return
+            }
             try await findCarCommand(c)
         }
     }
@@ -698,7 +850,20 @@ enum WidgetCarClient {
         let optimistic = Dictionary(uniqueKeysWithValues:
             [K.frontLeftWindowState, K.frontRightWindowState,
              K.backLeftWindowState, K.backRightWindowState].map { ($0, statusValue) })
-        try await run(message, optimistic: optimistic) { c in
+        try await run(message, optimistic: optimistic) { c, token in
+            // v165：ASC 走 NTSP windowControl（controlType 按目标
+            // 状态值映射：通风 "2" / 全开 "1" / 关闭 "0"），四窗
+            // 状态轮询确认
+            if c.channel == "asc" {
+                let ct = statusValue == "1" ? "2" : (statusValue == "3" ? "1" : "0")
+                let keys = [K.frontLeftWindowState, K.frontRightWindowState,
+                            K.backLeftWindowState, K.backRightWindowState]
+                try await ntspVCAndConfirm(c, path: K.ascWindowControlPath, jtwToken: token,
+                                           fields: [(K.controlType, ct)]) { cond in
+                    keys.allSatisfy { stringify(cond[$0]) == statusValue }
+                }
+                return
+            }
             let seq = try await windowCommand(c, state: state)
             try await confirm(c, seq: seq)
         }
@@ -721,10 +886,18 @@ enum WidgetCarClient {
     /// 失败反馈收口（与主 App notifySunroofTiltedBlock 同口径）。车况
     /// 读不到时无从判定翘起，照常下发（扩展侧没有主 App 的缓存车况）
     static func performSunroofOpen() async throws {
-        try await run("天窗已打开", optimistic: [K.sunroofOperateState: "7"]) { c in
+        try await run("天窗已打开", optimistic: [K.sunroofOperateState: "7"]) { c, token in
             if let cond = try? await getCondition(c),
                stringify(cond[K.sunroofOperateState]) == "1" {
                 throw Failure(message: "请先关闭天窗")
+            }
+            // v165：ASC 走 NTSP skylightControl（状态轮询确认）
+            if c.channel == "asc" {
+                try await ntspVCAndConfirm(c, path: K.ascSkylightControlPath, jtwToken: token,
+                                           fields: [(K.skylightType, "0"), (K.controlType, "1")]) {
+                    stringify($0[K.sunroofOperateState]) == "7"
+                }
+                return
             }
             let seq = try await sunroofCommand(c, op: "1")
             try await confirm(c, seq: seq)
@@ -732,14 +905,28 @@ enum WidgetCarClient {
     }
 
     static func performSunroofTilt() async throws {
-        try await run("天窗已翘起", optimistic: [K.sunroofOperateState: "1"]) { c in
+        try await run("天窗已翘起", optimistic: [K.sunroofOperateState: "1"]) { c, token in
+            if c.channel == "asc" {
+                try await ntspVCAndConfirm(c, path: K.ascSkylightControlPath, jtwToken: token,
+                                           fields: [(K.skylightType, "0"), (K.controlType, "2")]) {
+                    stringify($0[K.sunroofOperateState]) == "1"
+                }
+                return
+            }
             let seq = try await sunroofCommand(c, op: "2")
             try await confirm(c, seq: seq)
         }
     }
 
     static func performSunroofClose() async throws {
-        try await run("天窗已关闭", optimistic: [K.sunroofOperateState: "2"]) { c in
+        try await run("天窗已关闭", optimistic: [K.sunroofOperateState: "2"]) { c, token in
+            if c.channel == "asc" {
+                try await ntspVCAndConfirm(c, path: K.ascSkylightControlPath, jtwToken: token,
+                                           fields: [(K.skylightType, "0"), (K.controlType, "0")]) {
+                    stringify($0[K.sunroofOperateState]) == "2"
+                }
+                return
+            }
             let seq = try await sunroofCommand(c, op: "0")
             try await confirm(c, seq: seq)
         }
@@ -748,7 +935,13 @@ enum WidgetCarClient {
     /// 后备箱解锁（v137 新增控件）：官方不轮询，命令被接受即完成；
     /// 状态 后备箱状态字段 实测 0=关闭、1=已解锁/打开
     static func performTrunkUnlock() async throws {
-        try await run("后备箱已解锁", optimistic: [K.trunkDoor: "1"]) { c in
+        try await run("后备箱已解锁", optimistic: [K.trunkDoor: "1"]) { c, token in
+            // v165：ASC 走 NTSP tailgateControl 开尾门（受理即完成）
+            if c.channel == "asc" {
+                try await ntspVC(c, path: K.ascTailgateControlPath, jtwToken: token,
+                                  fields: [(K.controlType, "1")])
+                return
+            }
             try await trunkCommand(c)
         }
     }
@@ -760,7 +953,14 @@ enum WidgetCarClient {
     /// 乐观目标值按状态口径写 "3"；关的目标值 "0"
     static func performDriverSeatHeat(on: Bool) async throws {
         try await run(on ? "主驾座椅加热已开" : "主驾座椅加热已关",
-                      optimistic: [K.dSeatHeatingState: on ? "3" : "0"]) { c in
+                      optimistic: [K.dSeatHeatingState: on ? "3" : "0"]) { c, token in
+            // v165：ASC 走 NTSP seatControl 独立接口（受理即完成，
+            // 不带 A 线的空调语境）
+            if c.channel == "asc" {
+                try await ntspVC(c, path: K.ascSeatControlPath, jtwToken: token,
+                                  fields: [(K.mSeatHeating, on ? "2" : "0")])
+                return
+            }
             var baseOn = false
             var temperature = "0"
             if let cond = try? await getCondition(c),
@@ -777,7 +977,7 @@ enum WidgetCarClient {
 
     static func performAir(on: Bool) async throws {
         try await run(on ? "空调已开" : "空调已关",
-                      optimistic: [K.airState: on ? "0" : "1"]) { c in
+                      optimistic: [K.airState: on ? "0" : "1"]) { c, token in
             var temperature = "0"
             if on {
                 // 开空调带当前目标温度：读一次车况取 驾驶位温度读数，读不到兜底 20.0（同主 App 口径）
@@ -786,6 +986,15 @@ enum WidgetCarClient {
                     let t = stringify(cond[K.lAreaTemp])
                     if !t.isEmpty { temperature = t }
                 }
+            }
+            // v165：ASC 走 NTSP airControl（受理即完成；温度沿用
+            // 上面按 A 线同口径算出的目标温度）
+            if c.channel == "asc" {
+                try await ntspVC(c, path: K.ascAirControlPath, jtwToken: token,
+                                  fields: [(K.airType, on ? "1" : "0"),
+                                           (K.airControlType, on ? "1" : "0"),
+                                           (K.temperature, temperature)])
+                return
             }
             let seq = try await airCommand(c, on: on, temperature: temperature)
             try await confirm(c, seq: seq)
@@ -1022,9 +1231,8 @@ enum WidgetCarClient {
     /// 文）、不调 reloadAllTimelines（调用方正在构建 timeline，自触
     /// 发重载会成环）。只更新数字快照；车图仍由主 App 渲染。
     static func refreshSnapshotForTimeline(_ c: Creds) async {
-        // v161：ASC 会话不发 A 线车况请求（必回 620 且徒增噪声），
-        // 直接回退主 App 写入的现有快照
-        guard c.channel != "asc" else { return }
+        // v165：getCondition 已按通道分发（ASC 走 NTSP 实时
+        // 状态），组件自拉对 ASC 同样开放
         // v160：组拿不到也照常自拉——storeSnapshot 双写兜底
         guard let cond = try? await getCondition(c) else { return }
         storeSnapshot(cond: cond, defaults: UserDefaults(suiteName: groupID))

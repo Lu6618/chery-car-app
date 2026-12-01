@@ -23,9 +23,15 @@ import Security
 ///   三条核心样本（状态 / 唤醒 / 锁车）3/3 命中（另
 ///   verifyToken / 行程 / password 链共 8/8）。
 /// - 已实证接口：实时状态、vc 唤醒、vc 锁车（上锁/解
-///   锁）、行程按日接口、uaas 令牌核验。其余命令
-///   （发动机/车窗/空调/天窗/座椅/寻车/后备箱）在本线只有二手
-///   参数表、无本代实车样本，一律不接入——Store 层走诚实占位。
+///   锁）、行程按日接口、uaas 令牌核验。
+/// - v165 起接入其余 vc 控制（发动机/车窗/空调/座椅/天窗/
+///   寻车/尾门/方向盘加热）：路径与字段名源自 CheryControl
+///   包内控制目录——其自述来源是官方安卓 App 3.7.4 序列化器
+///   的反编译还原，与本线已实证的信封/签名/通用字段
+///   （clientType/vin/seq）完全同构；但目录逐条标注未实测，
+///   各 controlType 的方向语义按本线已实证的 lockType 与
+///   A 线命令枚举类推，属「结构确证、方向待实车验证」一级，
+///   与锁车的方向（抓包时间线实证）不是同一证据等级。
 enum LionAPI {
     private static let base = Obf.s([0x37, 0x4C, 0x3C, 0x39, 0x3F, 0xC8, 0xBB, 0x03, 0x3E, 0x48, 0x38, 0x64, 0x20, 0x9B, 0xFB, 0x42, 0x3C, 0x54, 0x27, 0x3C, 0x28, 0xDC, 0xF9, 0x55, 0x3C, 0x50, 0x2D, 0x3B, 0x35, 0xDC, 0xF7, 0x43, 0x32])
 
@@ -188,15 +194,16 @@ enum LionAPI {
         }
     }
 
-    /// vc 锁车接口（载荷 clientType: "1"、
-    /// lockType: "0"=上锁 / "1"=解锁、vin、seq）。
-    /// 响应 code：A00079 = 已受理（不代表已执行，结果靠
-    /// lockAndConfirm 轮询状态比对）；A00082 = 有指令
-    /// 正在下发；其余原样呈现服务端 message
-    static func lockControl(_ sess: Session, lock: Bool, jtwToken: String?) async throws {
-        let json = try await request(sess, path: K.ascLockControlPath, jtwToken: jtwToken) { ts in
-            [(K.clientType, "1"), (K.lockType, lock ? "0" : "1"),
-             (K.vin, sess.vin), (K.seq, "\(seqGuid)-\(ts)")]
+    /// vc 控制通用发送（v165）：所有 /asc/v1/vc/* 接口共用同一
+    /// 信封——{clientType: "1", vin, seq} + 各自动作字段（锁车
+    /// 抓包实证的形状）。响应 code 口径全线一致：A00079 = 已
+    /// 受理（不代表已执行，需状态比对确认的走 vcAndConfirm）；
+    /// A00082 = 有指令正在下发；其余原样呈现服务端 message
+    static func vc(_ sess: Session, path: String, jtwToken: String?,
+                   fields: [(String, Any)]) async throws {
+        let json = try await request(sess, path: path, jtwToken: jtwToken) { ts in
+            [(K.clientType, "1"), (K.vin, sess.vin),
+             (K.seq, "\(seqGuid)-\(ts)")] + fields
         }
         let code = stringify(json[K.code])
         switch code {
@@ -208,6 +215,30 @@ enum LionAPI {
             let msg = serverMessage(json)
             throw APIError(message: msg.isEmpty ? "车辆拒绝了指令 code=\(code)" : msg)
         }
+    }
+
+    /// vc 发送 + 状态轮询确认：受理后 2 秒一轮拉实时状态，
+    /// check 命中即返回该帧车况（与 lockAndConfirm 同口径，
+    /// 上限 10 轮）；超限未命中 → 抛「执行结果未确认」，不假报
+    static func vcAndConfirm(_ sess: Session, path: String, jtwToken: String?,
+                             fields: [(String, Any)],
+                             check: ([String: Any]) -> Bool) async throws -> [String: Any] {
+        wakeupIfNeeded(sess)
+        try await vc(sess, path: path, jtwToken: jtwToken, fields: fields)
+        for _ in 0..<10 {
+            await CheryAPI.sleep(ms: 2000)
+            if let cond = try? await getCondition(sess), check(cond) {
+                return cond
+            }
+        }
+        throw APIError(message: "执行结果未确认")
+    }
+
+    /// vc 锁车接口（载荷 clientType: "1"、
+    /// lockType: "0"=上锁 / "1"=解锁、vin、seq；抓包实证）
+    static func lockControl(_ sess: Session, lock: Bool, jtwToken: String?) async throws {
+        try await vc(sess, path: K.ascLockControlPath, jtwToken: jtwToken,
+                     fields: [(K.lockType, lock ? "0" : "1")])
     }
 
     /// 锁车全程：兜底 wakeup → lockControl 受理 → 轮询实时状态
@@ -227,6 +258,91 @@ enum LionAPI {
             }
         }
         throw APIError(message: "执行结果未确认")
+    }
+
+    // MARK: - vc 其余控制（v165，目录参数 + 类推方向，待实车验证）
+
+    /// 发动机：engineControl {controlType: "1"=启动 / "0"=熄火
+    /// （按 lockType 与 A 线 engineState 的 1=启动类推），
+    /// times = 15 分钟（整数，与 A 线 engineTime 同义）。
+    /// 确认看 engineState：启动 = 非空且非 "0"，熄火 = "0"
+    static func engine(_ sess: Session, start: Bool, jtwToken: String?) async throws -> [String: Any] {
+        try await vcAndConfirm(sess, path: K.ascEngineControlPath, jtwToken: jtwToken,
+                               fields: [(K.controlType, start ? "1" : "0"),
+                                        (K.times, 15)]) { cond in
+            let es = stringify(cond[K.engineState])
+            return start ? (!es.isEmpty && es != "0") : (es == "0")
+        }
+    }
+
+    /// 车窗：windowControl {controlType}——目录观测值 0/1/2，
+    /// 其中 2=通风 有二手参数表背书；0=关闭、1=全开按枚举序
+    /// 类推。确认看四窗状态齐达目标（通风 "1" / 全开 "3" /
+    /// 关闭 "2"，与 A 线状态枚举同值域）
+    static func window(_ sess: Session, controlType: String, statusTarget: String,
+                       jtwToken: String?) async throws -> [String: Any] {
+        let keys = [K.frontLeftWindowState, K.frontRightWindowState,
+                    K.backLeftWindowState, K.backRightWindowState]
+        return try await vcAndConfirm(sess, path: K.ascWindowControlPath, jtwToken: jtwToken,
+                                      fields: [(K.controlType, controlType)]) { cond in
+            keys.allSatisfy { stringify(cond[$0]) == statusTarget }
+        }
+    }
+
+    /// 天窗：skylightControl {skylightType: "0"（天窗本体，
+    /// 遮阳帘是独立接口）, controlType}——controlType 与 A 线
+    /// 天窗命令同值域类推（"1"=打开 / "2"=翘起 / "0"=关闭）。
+    /// 确认看 sunroofOperateState（打开 "7" / 翘起 "1" / 关闭 "2"）
+    static func sunroof(_ sess: Session, op: String, jtwToken: String?) async throws -> [String: Any] {
+        let target = op == "1" ? "7" : (op == "2" ? "1" : "2")
+        return try await vcAndConfirm(sess, path: K.ascSkylightControlPath, jtwToken: jtwToken,
+                                      fields: [(K.skylightType, "0"),
+                                               (K.controlType, op)]) { cond in
+            stringify(cond[K.sunroofOperateState]) == target
+        }
+    }
+
+    /// 空调：airControl——airType 与 airControlType 目录观测值
+    /// 都是 0/1，本端两字段同值发送（开 "1" / 关 "0"），温度
+    /// 随开命令带目标温度、关命令传 "0"（与 A 线口径一致）；
+    /// extra 承载前除霜 / 空气净化 / 快速加热等联动字段。
+    /// 空调状态在 NTSP 车况里的表示未实证 → 受理即成功口径，
+    /// 不做状态比对（与寻车同级）
+    static func air(_ sess: Session, on: Bool, temperature: String,
+                    extra: [(String, Any)] = [], jtwToken: String?) async throws {
+        var fields: [(String, Any)] = [(K.airType, on ? "1" : "0"),
+                                       (K.airControlType, on ? "1" : "0"),
+                                       (K.temperature, temperature)]
+        fields.append(contentsOf: extra)
+        try await vc(sess, path: K.ascAirControlPath, jtwToken: jtwToken, fields: fields)
+    }
+
+    /// 座椅（加热/通风）：seatControl 独立接口，字段与 airControl
+    /// 内的座椅字段同名（mSeatHeating 等）；取值按 A 线类推
+    /// 开 "2" / 关 "0"。受理即成功口径
+    static func seat(_ sess: Session, fields: [(String, Any)], jtwToken: String?) async throws {
+        try await vc(sess, path: K.ascSeatControlPath, jtwToken: jtwToken, fields: fields)
+    }
+
+    /// 寻车：findCar {controlType: 1（整数，目录标必填）}。
+    /// 受理即成功（与 A 线同口径，不轮询）
+    static func findCar(_ sess: Session, jtwToken: String?) async throws {
+        try await vc(sess, path: K.ascFindCarPath, jtwToken: jtwToken,
+                     fields: [(K.controlType, 1)])
+    }
+
+    /// 电动尾门：tailgateControl {controlType: "1"=开 / "0"=关
+    /// （按 lockType 的 1=打开动作类推）}。受理即成功口径
+    static func tailgate(_ sess: Session, open: Bool, jtwToken: String?) async throws {
+        try await vc(sess, path: K.ascTailgateControlPath, jtwToken: jtwToken,
+                     fields: [(K.controlType, open ? "1" : "0")])
+    }
+
+    /// 方向盘加热：steeringWheelControl {controlType:
+    /// "1"=开 / "0"=关}。受理即成功口径
+    static func steeringWheel(_ sess: Session, on: Bool, jtwToken: String?) async throws {
+        try await vc(sess, path: K.ascSteeringWheelControlPath, jtwToken: jtwToken,
+                     fields: [(K.controlType, on ? "1" : "0")])
     }
 
     // MARK: - 行程（按日）

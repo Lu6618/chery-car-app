@@ -64,8 +64,8 @@ enum SharedCreds {
         d[K.dtspId] = sess.dtspId
         d[K.vin] = sess.vin
         d[K.phone] = sess.phone
-        // v161：通道与 platform 一并镜像——扩展侧据 channel 判
-        // ASC（直接走「暂不支持组件控制」路径，不发 A 线请求）、
+        // v161：通道与 platform 一并镜像——扩展侧据 channel
+        // 分发 A 线 / NTSP（v165 起 ASC 在扩展侧走 NTSP）、
         // 据 platform 组车控密码校验的 platform 参数
         d[K.channel] = sess.channel.rawValue
         d[K.platform] = sess.platform

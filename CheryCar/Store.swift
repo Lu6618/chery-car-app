@@ -561,6 +561,24 @@ final class AppStore: ObservableObject {
         var temperature: String
         var seatKey: String? = nil
         var seatValue: String? = nil
+        /// v165：ASC 线 airControl 的联动字段（前除霜 / 空气净化，
+        /// (字段名, 值)）；A 线执行路径不读此字段
+        var ascExtra: [(String, String)] = []
+    }
+
+    /// 当前会话是否 ASC（platform=0）线（ACView 前除霜/空气净化
+    /// 按钮按此决定真钮还是占位钮）
+    var isASC: Bool { session?.channel == .asc }
+
+    /// A 线座椅字段名 → NTSP seatControl 字段名（v165）
+    private func ascSeatField(_ aLineKey: String) -> String {
+        switch aLineKey {
+        case K.dSeatHeatingState: return K.mSeatHeating
+        case K.pSeatHeatingState: return K.pSeatHeating
+        case K.dSeatVentilateState: return K.mSeatAiry
+        case K.pSeatVentilateState: return K.pSeatAiry
+        default: return aLineKey
+        }
     }
 
     private var pinStillValid: Bool {
@@ -638,12 +656,8 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
-        // v161：ASC 线该命令只有二手参数表、无本代实车
-        // 样本，不猜参数——走诚实占位口径（前除霜同款）
-        if session?.channel == .asc {
-            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
-            return
-        }
+        // v165：ASC 线已接入 NTSP 全控制（LionAPI），不再占位——
+        // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeEngine(start: start) }
         } else if let saved = PinVault.load() {
@@ -673,12 +687,8 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
-        // v161：ASC 线该命令只有二手参数表、无本代实车
-        // 样本，不猜参数——走诚实占位口径（前除霜同款）
-        if session?.channel == .asc {
-            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
-            return
-        }
+        // v165：ASC 线已接入 NTSP 全控制（LionAPI），不再占位——
+        // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeWindow(action) }
         } else if let saved = PinVault.load() {
@@ -703,12 +713,8 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
-        // v161：ASC 线该命令只有二手参数表、无本代实车
-        // 样本，不猜参数——走诚实占位口径（前除霜同款）
-        if session?.channel == .asc {
-            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
-            return
-        }
+        // v165：ASC 线已接入 NTSP 全控制（LionAPI），不再占位——
+        // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeFindCar() }
         } else if let saved = PinVault.load() {
@@ -733,12 +739,8 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
-        // v161：ASC 线该命令只有二手参数表、无本代实车
-        // 样本，不猜参数——走诚实占位口径（前除霜同款）
-        if session?.channel == .asc {
-            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
-            return
-        }
+        // v165：ASC 线已接入 NTSP 全控制（LionAPI），不再占位——
+        // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeTrunk() }
         } else if let saved = PinVault.load() {
@@ -764,12 +766,8 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
-        // v161：ASC 线该命令只有二手参数表、无本代实车
-        // 样本，不猜参数——走诚实占位口径（前除霜同款）
-        if session?.channel == .asc {
-            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
-            return
-        }
+        // v165：ASC 线已接入 NTSP 全控制（LionAPI），不再占位——
+        // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeSunroof(op: op, name: name) }
         } else if let saved = PinVault.load() {
@@ -811,6 +809,31 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// 前除霜（v165：仅 ASC 线有参数——airControl 的
+    /// frontDefrosting 字段；A 线仍未抓包，ACView 对 A 线保持
+    /// 占位钮、不会调到这里）。除霜按官方语义联动开空调
+    func requestFrontDefrost(on: Bool) {
+        confirmGate(on ? "开前除霜" : "关前除霜") { [weak self] in
+            guard let self else { return }
+            let order = AirOrder(on: true, temperature: self.airTemperatureText,
+                                 ascExtra: [(K.frontDefrosting, on ? "1" : "0")])
+            self.enqueueAir([order], label: on ? "前除霜开启" : "前除霜关闭")
+        }
+    }
+
+    /// 空气净化（v165：仅 ASC 线——airControl 的
+    /// airPurControlType 字段）：不联动空调开关，基础块照
+    /// 当前空调状态带（与 seatOrder 同思路）
+    func requestAirPurify(on: Bool) {
+        confirmGate(on ? "开空气净化" : "关空气净化") { [weak self] in
+            guard let self else { return }
+            let order = AirOrder(on: self.airOn,
+                                 temperature: self.airOn ? self.airTemperatureText : "0",
+                                 ascExtra: [(K.airPurControlType, on ? "1" : "0")])
+            self.enqueueAir([order], label: on ? "空气净化开启" : "空气净化关闭")
+        }
+    }
+
     /// 调温（空调开着时）：发一单开命令带新目标温度（步进/范围由调用方钳制）
     func requestAirTemperature(_ value: Double) {
         let t = String(format: "%.1f", value)
@@ -848,12 +871,8 @@ final class AppStore: ObservableObject {
         // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
         guard unauthorizedMessage == nil else { return }
         if case .running = doorPhase { return }
-        // v161：ASC 线该命令只有二手参数表、无本代实车
-        // 样本，不猜参数——走诚实占位口径（前除霜同款）
-        if session?.channel == .asc {
-            setTerminalPhase(.failed("参数待抓包，暂不可用"), clearAfter: 2.5)
-            return
-        }
+        // v165：ASC 线已接入 NTSP 全控制（LionAPI），不再占位——
+        // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeAir(orders, label: label) }
         } else if let saved = PinVault.load() {
@@ -1023,6 +1042,17 @@ final class AppStore: ObservableObject {
         guard let sess = session else { return }
         let name = start ? "启动" : "熄火"
         doorPhase = .running("\(name)指令已下发，等待车辆执行…")
+        // v165：ASC 线走 NTSP engineControl（状态轮询确认）
+        if sess.channel == .asc {
+            do {
+                let cond = try await LionAPI.engine(sess, start: start, jtwToken: jtwToken)
+                condition = cond
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             let seq = try await CheryAPI.engineCommand(sess, start: start)
             var confirmed = false
@@ -1054,6 +1084,25 @@ final class AppStore: ObservableObject {
         guard let sess = session else { return }
         let name = action.name
         doorPhase = .running("\(name)指令已下发，等待车辆执行…")
+        // v165：ASC 线走 NTSP windowControl（controlType 与 A 线
+        // 命令值不同系：通风 "2" / 全开 "1" / 关闭 "0"；四窗状态
+        // 轮询确认，目标状态值与 A 线状态枚举同值域）
+        if sess.channel == .asc {
+            let ct: String, target: String
+            switch action {
+            case .ventilate: ct = "2"; target = "1"
+            case .open: ct = "1"; target = "3"
+            case .close: ct = "0"; target = "2"
+            }
+            do {
+                let cond = try await LionAPI.window(sess, controlType: ct, statusTarget: target, jtwToken: jtwToken)
+                condition = cond
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             let seq = try await CheryAPI.windowCommand(sess, state: action.commandValue)
             var confirmed = false
@@ -1086,6 +1135,16 @@ final class AppStore: ObservableObject {
     private func executeFindCar() async {
         guard let sess = session else { return }
         doorPhase = .running("寻车指令已下发…")
+        // v165：ASC 线走 NTSP findCar（受理即成功，同 A 线口径）
+        if sess.channel == .asc {
+            do {
+                try await LionAPI.findCar(sess, jtwToken: jtwToken)
+                setTerminalPhase(.success("寻车成功"), clearAfter: 2.5)
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             _ = try await CheryAPI.findCarCommand(sess)
             setTerminalPhase(.success("寻车成功"), clearAfter: 2.5)
@@ -1100,6 +1159,18 @@ final class AppStore: ObservableObject {
     private func executeTrunk() async {
         guard let sess = session else { return }
         doorPhase = .running("后备箱解锁指令已下发…")
+        // v165：ASC 线走 NTSP tailgateControl 开尾门（受理即
+        // 成功 + 刷车况，与 A 线后备箱同口径）
+        if sess.channel == .asc {
+            do {
+                try await LionAPI.tailgate(sess, open: true, jtwToken: jtwToken)
+                setTerminalPhase(.success("后备箱已解锁"), clearAfter: 2.5)
+                await refresh()
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             _ = try await CheryAPI.trunkCommand(sess)
             setTerminalPhase(.success("后备箱已解锁"), clearAfter: 2.5)
@@ -1113,6 +1184,17 @@ final class AppStore: ObservableObject {
     private func executeSunroof(op: String, name: String) async {
         guard let sess = session else { return }
         doorPhase = .running("\(name)指令已下发，等待车辆执行…")
+        // v165：ASC 线走 NTSP skylightControl（状态轮询确认）
+        if sess.channel == .asc {
+            do {
+                let cond = try await LionAPI.sunroof(sess, op: op, jtwToken: jtwToken)
+                condition = cond
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             let seq = try await CheryAPI.sunroofCommand(sess, op: op)
             var confirmed = false
@@ -1145,6 +1227,30 @@ final class AppStore: ObservableObject {
     private func executeAir(_ orders: [AirOrder], label: String) async {
         guard let sess = session else { return }
         doorPhase = .running("\(label)指令已下发，等待车辆执行…")
+        // v165：ASC 线翻译成 NTSP——座椅单走 seatControl（独立
+        // 接口，不带 A 线的空调语境），其余走 airControl（联动
+        // 字段在 ascExtra）；受理即成功口径（NTSP 空调状态表示
+        // 未实证，不做状态比对），完成后刷一次车况
+        if sess.channel == .asc {
+            do {
+                for order in orders {
+                    if let seatKey = order.seatKey {
+                        try await LionAPI.seat(sess,
+                                               fields: [(ascSeatField(seatKey), order.seatValue ?? "0")],
+                                               jtwToken: jtwToken)
+                    } else {
+                        try await LionAPI.air(sess, on: order.on, temperature: order.temperature,
+                                              extra: order.ascExtra.map { ($0.0, $0.1 as Any) },
+                                              jtwToken: jtwToken)
+                    }
+                }
+                setTerminalPhase(.success("\(label)成功"), clearAfter: 2.5)
+                await refresh()
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             for order in orders {
                 let seq = try await CheryAPI.airCommand(
