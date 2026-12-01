@@ -758,6 +758,9 @@ enum WidgetCarClient {
     /// v141 控件随成对动作合并成开关收敛到 10 个，kind 列表同步
     /// （Button 控件无状态，重读一遍无副作用，一并刷）
     private static func reloadControls() {
+        // v167 降版适配：控制中心控件是 iOS 18+ API，低系统
+        // 无控件可刷，整段跳过
+        guard #available(iOS 18.0, *) else { return }
         for kind in ["com.lu6618.cherycar.controls.lock",
                      "com.lu6618.cherycar.controls.air",
                      "com.lu6618.cherycar.controls.engine",
