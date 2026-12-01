@@ -380,12 +380,22 @@ enum LionAPI {
             // A9L 抓包 56 条记录全验：avgSpeed/maxSpeed 原样显示只有
             // 真实值 1/10）。以同条 avgSpeed 的量级定标：avg 原始值
             // ≤15 判定为十分之一量级——avg ×10；max 同量级 ×10，
-            // 但 max 原始值异常大（>30，如实测一条 468.3 的坏值）
-            // 是车端毛刺，反向 ÷10（468.3→46.8 与该趟均速吻合）
+            // max 原始值异常大（>30）反向 ÷10。
+            // v173 哨兵守卫（8 PRO 抓包复核）：maxSpeed 原始值
+            // 468.3 在多趟行程里一字不差地重复、且其中一趟 ÷10
+            // 后（46.8）比该趟均速（61.1）还低——是平台常量占位、
+            // 不是速度，按缺失处理；归一化后 >300 或低于均速的
+            // 同理（TripsView 对空值自动不显示最高速）
             if let avg = Double(stringify(rec[K.avgSpeed])), avg <= 15 {
-                r[K.avgSpeed] = Self.fmtSpeed(avg * 10)
+                let avgN = avg * 10
+                r[K.avgSpeed] = Self.fmtSpeed(avgN)
                 if let mx = Double(stringify(rec[K.maxSpeed])) {
-                    r[K.maxSpeed] = Self.fmtSpeed(mx <= 30 ? mx * 10 : mx / 10)
+                    let mxN = mx <= 30 ? mx * 10 : mx / 10
+                    if mx == 468.3 || mxN > 300 || mxN < avgN {
+                        r.removeValue(forKey: K.maxSpeed)
+                    } else {
+                        r[K.maxSpeed] = Self.fmtSpeed(mxN)
+                    }
                 }
             }
             return r

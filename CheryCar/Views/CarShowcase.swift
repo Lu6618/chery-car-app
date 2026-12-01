@@ -347,55 +347,60 @@ private struct SceneCarView: UIViewRepresentable {
         scene.rootNode.addChildNode(camNode)
         context.coordinator.cameraNode = camNode
 
-        // 灯光：环境 + 主方向光（v116：顶部 spot 已按 Lu 要求整盏移除——
-        // 它的高光落在车顶/尾箱盖上，看着像车顶悬了盏灯；只留环境光 + 方向光）
-        // v138：spot 借「灯光设置」复活——节点常驻，仅 3 盏档开启（强度由
-        // Coordinator.applyLightCount 按档开关）；默认 2 盏仍是上面这套现状。
+        // 灯光：环境光常驻 + v173 三面漫射方向光组（正/左/右/顶 +
+        // 轮廓光，节点在下面逐个建）；强度由 Coordinator
+        // .applyLightCount 按档开关，默认 3 档 = 正+左+右三面
         let ambient = SCNNode()
         ambient.light = SCNLight()
         ambient.light?.type = .ambient
         ambient.light?.intensity = 100
         scene.rootNode.addChildNode(ambient)
 
-        let key = SCNNode()
-        key.light = SCNLight()
-        key.light?.type = .directional
-        key.light?.intensity = 600
-        key.position = SCNVector3(6, 10, 4)
-        key.look(at: SCNVector3(0, 0, 0))
-        scene.rootNode.addChildNode(key)
-        context.coordinator.keyLightNode = key
+        // v173 三面漫射（Lu 定：正/左/右三面 + 顶部，全漫射、
+        // 不要聚焦照射）：四盏全是方向光——平行光没有光锥和
+        // 热点、照射面天然均匀散开；分别从车头正前方 (+Z)、
+        // 左侧 (+X)、右侧 (−X)、正上方打过来。节点常驻、初始
+        // 0，applyLightCount 按档接管（默认 3 档 = 正+左+右）
+        let front = SCNNode()
+        front.light = SCNLight()
+        front.light?.type = .directional
+        front.light?.intensity = 0
+        front.light?.castsShadow = false
+        front.position = SCNVector3(0, 7, 11)
+        front.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(front)
+        context.coordinator.frontNode = front
 
-        // 顶部聚光（v138，3 盏档专用）：参数 = v117 删除前的原量级
-        //（400 / 内角 28 / 外角 62 / (0, 9, 2.5) / 不投阴影——落影当年就
-        // 关着，车底柔影由 blob 负责）；初始强度 0，applyLightCount 接管
-        let spot = SCNNode()
-        spot.light = SCNLight()
-        spot.light?.type = .spot
-        spot.light?.intensity = 0
-        spot.light?.spotInnerAngle = 28
-        spot.light?.spotOuterAngle = 62
-        spot.light?.castsShadow = false
-        spot.light?.shadowRadius = 6
-        spot.light?.shadowMapSize = CGSize(width: 1024, height: 1024)
-        spot.position = SCNVector3(0, 9, 2.5)
-        spot.look(at: SCNVector3(0, 0, 0))
-        scene.rootNode.addChildNode(spot)
-        context.coordinator.spotNode = spot
+        let left = SCNNode()
+        left.light = SCNLight()
+        left.light?.type = .directional
+        left.light?.intensity = 0
+        left.light?.castsShadow = false
+        left.position = SCNVector3(11, 7, 0)
+        left.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(left)
+        context.coordinator.leftNode = left
 
-        // v164：灯光扩到 5 盏——4 盏档加辅光（主光对侧前方的弱方向光，
-        // 补暗部、不投阴影），5 盏档再加轮廓光（车尾后上方方向光，
-        // 给车顶/尾线勾边、把车从背景里分出来）。节点常驻、初始 0，
-        // applyLightCount 按档开关（量级：辅光 220 / 轮廓光 380）
-        let fill = SCNNode()
-        fill.light = SCNLight()
-        fill.light?.type = .directional
-        fill.light?.intensity = 0
-        fill.light?.castsShadow = false
-        fill.position = SCNVector3(-6, 5, 6)
-        fill.look(at: SCNVector3(0, 0, 0))
-        scene.rootNode.addChildNode(fill)
-        context.coordinator.fillNode = fill
+        let right = SCNNode()
+        right.light = SCNLight()
+        right.light?.type = .directional
+        right.light?.intensity = 0
+        right.light?.castsShadow = false
+        right.position = SCNVector3(-11, 7, 0)
+        right.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(right)
+        context.coordinator.rightNode = right
+
+        // 顶部漫射（取代旧聚光：方向光无光锥，照射均匀散开）
+        let top = SCNNode()
+        top.light = SCNLight()
+        top.light?.type = .directional
+        top.light?.intensity = 0
+        top.light?.castsShadow = false
+        top.position = SCNVector3(0, 12, 1.5)
+        top.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(top)
+        context.coordinator.topNode = top
 
         let rim = SCNNode()
         rim.light = SCNLight()
@@ -797,14 +802,50 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     static func environmentImage() -> UIImage {
-        // 暗底 + 一条窄亮带：给车顶/引擎盖拉出影棚式高光，避免整车泛白
-        gradientImage(size: CGSize(width: 256, height: 128), stops: [
-            (0.0, UIColor(white: 0.05, alpha: 1)),
-            (0.40, UIColor(red: 0.13, green: 0.16, blue: 0.20, alpha: 1)),
-            (0.50, UIColor(red: 0.80, green: 0.85, blue: 0.92, alpha: 1)),
-            (0.58, UIColor(red: 0.10, green: 0.11, blue: 0.13, alpha: 1)),
-            (1.0, UIColor(white: 0.02, alpha: 1)),
-        ])
+        // v173 三面柔光环境（Lu 定：车身只反射光线、不反射灯盏）：
+        // 旧版是暗底 + 一条窄亮带，亮带会在车顶/引擎盖上映出一条
+        // 明确的「灯带」形状。新版 1024×512 等距圆柱图：暗色影棚
+        // 底 + 正/左/右三个大面积径向柔光团（约 120° 方位间隔、
+        // 边缘全羽化、彼此交叠）+ 顶部一团宽 glow——漆面只留下
+        // 宽而软的光泽起伏，没有任何灯具形状。柔光团横向按周期
+        // 各画三份，保证等距图接缝处连续
+        let size = CGSize(width: 1024, height: 512)
+        let renderer = UIGraphicsImageRenderer(size: size)
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            let space = CGColorSpaceCreateDeviceRGB()
+            let baseColors = [
+                UIColor(red: 0.10, green: 0.11, blue: 0.13, alpha: 1).cgColor,
+                UIColor(red: 0.13, green: 0.15, blue: 0.18, alpha: 1).cgColor,
+                UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1).cgColor,
+                UIColor(white: 0.02, alpha: 1).cgColor,
+            ] as CFArray
+            if let base = CGGradient(colorsSpace: space, colors: baseColors,
+                                     locations: [0.0, 0.45, 0.68, 1.0]) {
+                cg.drawLinearGradient(base, start: CGPoint(x: 0, y: 0),
+                                      end: CGPoint(x: 0, y: size.height), options: [])
+            }
+            func softGlow(center: CGPoint, radius: CGFloat, alpha: CGFloat) {
+                let colors = [
+                    UIColor(red: 0.93, green: 0.96, blue: 1.0, alpha: alpha).cgColor,
+                    UIColor(red: 0.93, green: 0.96, blue: 1.0, alpha: 0).cgColor,
+                ] as CFArray
+                guard let grad = CGGradient(colorsSpace: space, colors: colors,
+                                            locations: [0.0, 1.0]) else { return }
+                cg.drawRadialGradient(grad, startCenter: center, startRadius: 0,
+                                      endCenter: center, endRadius: radius,
+                                      options: [.drawsAfterEndLocation])
+            }
+            // 顶部宽 glow（漫射天光感）
+            softGlow(center: CGPoint(x: 512, y: -80), radius: 470, alpha: 0.30)
+            // 正 / 左 / 右三团柔光（高度约在地平线之上 35°）
+            for cx in [170.0, 512.0, 854.0] as [CGFloat] {
+                for dx in [-1024.0, 0.0, 1024.0] as [CGFloat] {
+                    softGlow(center: CGPoint(x: cx + dx, y: 150),
+                             radius: 330, alpha: 0.50)
+                }
+            }
+        }
     }
 
     private static func radialImage(size: CGSize, center: UIColor, edge: UIColor) -> UIImage {
@@ -973,11 +1014,13 @@ private struct SceneCarView: UIViewRepresentable {
         var currentPlate: String = ""
         /// 当前背景色对应的环境光基准强度（updateUIView 据此设环境反射强度）
         var baseEnvIntensity: CGFloat = 0.38
-        /// 灯光设置（v138）：主方向光 / 顶部聚光节点（makeUIView 注入），
-        /// 强度由 applyLightCount 按档开关；已落地档位（-1 = 尚未落地）
-        var keyLightNode: SCNNode?
-        var spotNode: SCNNode?
-        var fillNode: SCNNode?
+        /// 灯光设置（v173 三面漫射）：正/左/右/顶部方向光 + 轮廓光
+        /// 节点（makeUIView 注入），强度由 applyLightCount 按档开关；
+        /// 已落地档位（-1 = 尚未落地）
+        var frontNode: SCNNode?
+        var leftNode: SCNNode?
+        var rightNode: SCNNode?
+        var topNode: SCNNode?
         var rimNode: SCNNode?
         var appliedLightCount = -1
         private var yaw: Float = 0
@@ -1449,20 +1492,23 @@ private struct SceneCarView: UIViewRepresentable {
         /// 色 = 背景色，不拉地平线色块）
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
         /// 只遍历 carPivot，天然不碰
-        /// 灯光设置（v138；v164 扩到 5 盏、默认 3）：首页外观光照的灯
-        /// 数量——1 = 仅环境光（环境反射 + 环境光节点），2 = 再加主方向
-        /// 光 600（= v117 起的现状），3 = 再加回顶部聚光 400（v117 删除
-        /// 前的原量级），4 = 再加辅光 220（对侧补暗部），5 = 再加轮廓
-        /// 光 380（后上勾边）。设置页点按循环切换，经 updateUIView
-        /// 下发、按值去重、即时生效；只管首页外观场景，内饰页
-        /// （InteriorSceneView）光照不走这里。
+        /// 灯光设置（v173 三面漫射，取代 v138–v164 的主光/聚光/辅光
+        /// 旧制）：首页外观光照的灯数量——1 = 正面方向光 430，
+        /// 2 = +左面 430，3 = +右面 430（默认档 = 正/左/右三面），
+        /// 4 = +顶部漫射 320，5 = +轮廓光 380（后上勾边）。四盏
+        /// 主光全是方向光、全不投阴影，照射均匀散开。设置页点按
+        /// 循环切换，经 updateUIView 下发、按值去重、即时生效；
+        /// 只管首页外观场景，内饰页（InteriorSceneView）不走这里。
         func applyLightCount(_ n: Int) {
             let count = min(max(n, 1), 5)
             guard count != appliedLightCount else { return }
             appliedLightCount = count
-            keyLightNode?.light?.intensity = count >= 2 ? 600 : 0
-            spotNode?.light?.intensity = count >= 3 ? 400 : 0
-            fillNode?.light?.intensity = count >= 4 ? 220 : 0
+            // v173 三面漫射口径：1 = 正面，2 = +左面，3 = +右面
+            // （默认档即正/左/右三面），4 = +顶部漫射，5 = +轮廓光
+            frontNode?.light?.intensity = count >= 1 ? 430 : 0
+            leftNode?.light?.intensity = count >= 2 ? 430 : 0
+            rightNode?.light?.intensity = count >= 3 ? 430 : 0
+            topNode?.light?.intensity = count >= 4 ? 320 : 0
             rimNode?.light?.intensity = count >= 5 ? 380 : 0
         }
 
@@ -1510,8 +1556,11 @@ private struct SceneCarView: UIViewRepresentable {
                 // 的一半来源）。广播到达后 playIntro 照常起步，
                 // 起点同值、重复钉固无副作用
                 applyModelScale()
-                pivot.position = SCNVector3(4.1012, 0, -4.1012)
-                pivot.eulerAngles = SCNVector3(0, 0, 0)
+                // v173：钉固点 = 弧线驶入起点 P0 与起步 yaw（与
+                // playIntro 内贝塞尔起点/初始切线同值：切线
+                // (−2.55, 0.90) → yaw = atan2(−2.55, 0.90) ≈ −1.231）
+                pivot.position = SCNVector3(6.89, 0, -3.21)
+                pivot.eulerAngles = SCNVector3(0, -1.231, 0)
                 introObserver = NotificationCenter.default.addObserver(
                     forName: .cherySplashDone, object: nil, queue: .main) { [weak self] _ in
                     self?.playIntro(pivot)
@@ -1520,18 +1569,13 @@ private struct SceneCarView: UIViewRepresentable {
         }
 
         /// 开场驶入（Lu v40 首创；v117 曾改左后远处斜线驶入；v126 改回
-        /// 屏幕右侧滑入，Lu 03:49 定）：车保持首页静止朝向（yaw 0 不
-        /// 变），从落位相机屏幕右方向（基向量算得 (0.7071, 0, −0.7071)）
-        /// 距落位 5.8 处——刚好整车（含地面倒影）出画（v148 收近，
-        /// 量算见 playIntro 内注）——沿直线滑入落位，easeOut 收停，
-        /// 落位位置/朝向/相机取景与静止构图严丝合缝。总时长 0.9s
-        /// （v147 提速：Lu 11:52「车模出来太慢了」，原 1.3s）。
-        /// 四轮同步滚动（v115 起，轮件已离线拆成单轮 prim 并建轮 pivot，
-        /// 见 setupModelState 3c）：转角由车体 presentation 位置实时反推，
-        /// 总转角按滑入方向的前进分量（5.8·cos45° ≈ 4.1012）÷ 轮胎世界
-        /// 半径，与 move 的 easeOut 天然同速——起步快、收停稳，车停轮
-        /// 停；只在此处转，停稳后角度留在终值不复位。地面是 SCNFloor
-        /// （无限延展），起点仍在地板之上。
+        /// 屏幕右侧滑入；v173 改为右前方打方向弧线驶入，Lu 实测
+        /// v172 直线版「闪进来、飘进来」后定）：三次贝塞尔弧线，
+        /// 车头咬合切线、前轮带转向角、轮转按弧长同步，1.8s 刹车
+        /// 型减速，广播与启动页硬切同帧、全程可见（细节见函数内
+        /// 注）。落位位置/朝向/相机取景与静止构图严丝合缝；停稳
+        /// 后角度留在终值不复位。地面是 SCNFloor（无限延展），
+        /// 起点仍在地板之上。
         func playIntro(_ pivot: SCNNode) {
             guard !introPlayed else { return }
             introPlayed = true
@@ -1555,59 +1599,84 @@ private struct SceneCarView: UIViewRepresentable {
                 NotificationCenter.default.removeObserver(o)
                 introObserver = nil
             }
-            // v126：起点改为屏幕右侧外（Lu 定，取代 v117 的左后远处
-            // 斜线）：落位相机的屏幕右方向由其基向量算得——pos
-            // (4.29, 2.70, 4.29) → target (0, −0.8, 0) 的 viewZ 下，
-            // right = normalize(cross(up, viewZ)) = (0.7071, 0, −0.7071)。
-            // 沿该方向距落位 5.8 处起步（v148 收近，Lu 12:07：7.5 时
-            // 硬切后有一段无车模的空白页、看上去像卡顿）。新值按透视
-            // 逐点量算：水平 FOV 锁 55°（tan27.5° = 0.5206），对落位
-            // presentation 包围盒（含姿态 Z×1.04、userScale 1）逐角求
-            // 「屏右坐标越过该点深度处的半视场宽」所需位移（该量是
-            // 位置的线性函数、盒角取极值）：车身本体最大 5.27（近相
-            // 机侧左前下角），地面倒影的镜像点更深、同屏移更慢、最后
-            // 出画，最大 5.59（车顶左前角镜像）；全出下限取 5.59 加
-            // 0.2 安全余量 → 5.8，起点 = 5.8 × (0.7071, 0, −0.7071)
-            // = (4.1012, 0, −4.1012)，隐形行程只剩约 0.2。保持落位朝向（yaw 0）沿直线滑入
-            // 落位 (0,0,0)，落位变换与静止构图零改动；时长随路程缩
-            // 到 0.9s、easeOut（v147，原 1.3s）。
-            // v126 钉固：起步前按最终公式重申一次 scale（baseScale ×
-            // userScale × 姿态，applyModelScale），入场第一帧到落位
-            // 全程即设置值，落位后无任何路径再改 scale。
+            // v173 入场重做（Lu 实测 v172 后定，两条根因）：
+            // ①「闪进来」——广播旧制在硬切前 0.35s 发出，车在启动
+            // 图下空跑大半程，露脸时已近落位；已改 CheryCarApp：
+            // 广播与硬切同帧，启动页结束、车已加载完才起步，全程
+            // 可见。②「飘进来」——旧路径 yaw 恒 0 直线平移，像传
+            // 送带横移；新入场是从右前方打方向开进来：三次贝塞尔
+            // 弧线（地面内），车头全程咬合路径切线（起步 yaw ≈
+            // −70°、末段收直为 0），前轮带转向角（中段最足、两头
+            // 归零），轮转按弧长 ÷ 轮半径与路程严格同步。速度 =
+            // 1−(1−t)^2.4 的刹车型减速、全程 1.8s（v172 的 0.9s
+            // 四次方曲线峰值过陡，观感仍是「唰」一下）。落位后接
+            // v172 的刹车点头 settle。
+            // 弧线控制点：P0 在落位相机右前方画外（逐项核过整车
+            // 含倒影不出画、且离相机够远不糊脸）；P2 在落位正
+            // 后方，末段沿 +Z 正直开进车位，收尾姿态与静止构图
+            // 严丝合缝。起步前按最终公式重申 scale（v126 钉固，
+            // 入场全程即设置值）。
             applyModelScale()
-            pivot.position = SCNVector3(4.1012, 0, -4.1012)
-            pivot.eulerAngles = SCNVector3(0, 0, 0)
-            let move = SCNAction.move(to: SCNVector3(0, 0, 0), duration: 0.9)
-            // v172 入场真实感（Lu 看 CarPlus 入场视频后定）：弃
-            // easeOut 预置曲线，改四次方减速——初速为均速 4 倍、
-            // 车头快速进画，后段长尾缓停，模拟真实刹车距离感；
-            // 轮转由 presentation 位置反推（既有机制），自动与
-            // 新曲线同速，不需要另配
-            move.timingFunction = { t in
-                let s = 1 - t
-                return 1 - s * s * s * s
+            let p0 = (x: 6.89, z: -3.21)
+            let p1 = (x: 4.34, z: -2.31)
+            let p2 = (x: 0.0, z: -2.4)
+            let p3 = (x: 0.0, z: 0.0)
+            func bez(_ u: Double) -> (x: Double, z: Double) {
+                let v = 1 - u
+                let a = v * v * v, b = 3 * v * v * u
+                let c = 3 * v * u * u, d = u * u * u
+                return (a * p0.x + b * p1.x + c * p2.x + d * p3.x,
+                        a * p0.z + b * p1.z + c * p2.z + d * p3.z)
             }
-            // 轮转同步（v115 机制）：滑入方向与车头朝向（+Z）夹角 45°，
-            // 滚动只吃前进分量 = 5.8 × cos45° ≈ 4.1012；总转角 = 前进
-            // 分量 ÷ 轮胎世界半径（半径 0.343 为模型局部实测值，× pivot
-            // 当前 x 缩放换到世界）；每帧按车体 presentation 到原点的
-            // 剩余距离反推进度（新路径是直指原点的直线，剩余距离即
-            // 剩余路程），绕 +X 正向 = 前进滚向。与 group 同生共死：
-            // cancelIntro 摘掉 intro action 时轮转一并停。
-            let totalDist = 5.8
-            let totalAngle = Float(4.1012 / (0.343 * Double(pivot.scale.x)))
-            let spin = SCNAction.customAction(duration: 0.9) { [weak self] _, _ in
+            func bezTan(_ u: Double) -> (x: Double, z: Double) {
+                let v = 1 - u
+                return (3 * v * v * (p1.x - p0.x) + 6 * v * u * (p2.x - p1.x) + 3 * u * u * (p3.x - p2.x),
+                        3 * v * v * (p1.z - p0.z) + 6 * v * u * (p2.z - p1.z) + 3 * u * u * (p3.z - p2.z))
+            }
+            // 弧长表（201 点采样累积弦长）：轮转角 = 已行弧长 ÷
+            // 轮半径，与路径形状无关地严格同步
+            var arcTable: [Double] = [0]
+            var prevPt = bez(0)
+            for i in 1...200 {
+                let pt = bez(Double(i) / 200)
+                arcTable.append(arcTable[i - 1] + hypot(pt.x - prevPt.x, pt.z - prevPt.z))
+                prevPt = pt
+            }
+            let totalLen = arcTable[200]
+            func arcLen(_ u: Double) -> Double {
+                let f = min(max(u, 0), 1) * 200
+                let i = min(Int(f), 199)
+                return arcTable[i] + (arcTable[i + 1] - arcTable[i]) * (f - Double(i))
+            }
+            let startTan = bezTan(0)
+            let startYaw = atan2(startTan.x, startTan.z)
+            pivot.position = SCNVector3(Float(p0.x), 0, Float(p0.z))
+            pivot.eulerAngles = SCNVector3(0, Float(startYaw), 0)
+            // 轮胎世界半径（模型局部实测 0.343 × pivot 当前缩放）
+            let wheelR = 0.343 * Double(pivot.scale.x)
+            let drive = SCNAction.customAction(duration: 1.8) { [weak self] node, elapsed in
                 guard let self else { return }
-                let pres = pivot.presentation.position
-                let remain = hypot(Double(pres.x), Double(pres.z))
-                let frac = min(max(1 - remain / totalDist, 0), 1)
-                let ang = totalAngle * Float(frac)
-                for w in self.wheelPivots { w.eulerAngles.x = ang }
+                let rawT = min(max(Double(elapsed) / 1.8, 0), 1)
+                let u = 1 - pow(1 - rawT, 2.4)
+                let pt = bez(u)
+                let tan = bezTan(u)
+                node.position = SCNVector3(Float(pt.x), 0, Float(pt.z))
+                var e = node.eulerAngles
+                e.y = Float(atan2(tan.x, tan.z))
+                node.eulerAngles = e
+                let roll = Float(arcLen(u) / wheelR)
+                // 前轮转向角：中段最足（≈22°）、两头归零——打方向
+                // 的可见证据；轮序 [左前, 右前, 左后, 右后]
+                let steer = Float(0.38 * sin(Double.pi * u))
+                for (idx, w) in self.wheelPivots.enumerated() {
+                    w.eulerAngles.x = roll
+                    if idx < 2 { w.eulerAngles.y = steer }
+                }
             }
             // v172 停稳俯仰（与减速曲线配套）：落位后车身绕横轴走
             // 一个刹车点头——0.11s 内压到约 0.75°，随后阻尼衰减、
             // 过零一次（悬架回弹）收束回 0，总长 0.6s。编进同一
-            // group（先等驶入的 0.9s）：与驶入同生共死，
+            // group（先等驶入的 1.8s）：与驶入同生共死，
             // cancelIntro 摘组即连带取消（车已归位、无从俯仰）
             let settle = SCNAction.customAction(duration: 0.6) { node, elapsed in
                 let u = min(max(Double(elapsed) / 0.6, 0), 1)
@@ -1623,15 +1692,21 @@ private struct SceneCarView: UIViewRepresentable {
                 e.x = Float(th)
                 node.eulerAngles = e
             }
-            let settleSeq = SCNAction.sequence([SCNAction.wait(duration: 0.9), settle])
-            let group = SCNAction.group([move, spin, settleSeq])
+            let settleSeq = SCNAction.sequence([SCNAction.wait(duration: 1.8), settle])
+            let group = SCNAction.group([drive, settleSeq])
             pivot.runAction(group, forKey: "intro") { [weak self] in
                 guard let self else { return }
-                // 收尾把轮角钉在终值（最后一帧 customAction 未及跑时兜底）
-                for w in self.wheelPivots { w.eulerAngles.x = totalAngle }
-                // 俯仰同样钉回 0（末帧未及跑时兜底）
+                // 收尾把轮角/转向角钉在终值（最后一帧 customAction
+                // 未及跑时兜底）：滚角 = 全程弧长 ÷ 轮半径、前轮
+                // 转向归零、车头 yaw 与俯仰同钉回 0
+                let finalRoll = Float(totalLen / wheelR)
+                for (idx, w) in self.wheelPivots.enumerated() {
+                    w.eulerAngles.x = finalRoll
+                    if idx < 2 { w.eulerAngles.y = 0 }
+                }
                 var pe = pivot.eulerAngles
                 pe.x = 0
+                pe.y = 0
                 pivot.eulerAngles = pe
                 self.startAutoRotate(pivot)
                 // v147：入场收尾——放行入场期间挂起的组件车图重渲
@@ -1651,6 +1726,11 @@ private struct SceneCarView: UIViewRepresentable {
             if pivot.action(forKey: "intro") != nil {
                 pivot.removeAction(forKey: "intro")
                 pivot.position = SCNVector3(0, 0, 0)
+                // v173：弧线驶入带 yaw 与前轮转向角，取消时一并归位
+                pivot.eulerAngles = SCNVector3(0, 0, 0)
+                for (idx, w) in wheelPivots.enumerated() where idx < 2 {
+                    w.eulerAngles.y = 0
+                }
             }
             // v147：入场被取消同样算收尾——放行挂起的组件车图重渲
             introCompleted = true
@@ -2674,36 +2754,40 @@ enum WidgetCarRender {
         ambient.light?.type = .ambient
         ambient.light?.intensity = 120
         scene.rootNode.addChildNode(ambient)
-        let key = SCNNode()
-        key.light = SCNLight()
-        key.light?.type = .directional
-        // 灯光设置跟随（v138）：主光量级 700 只按档开关（1 盏 = 关）
-        key.light?.intensity = lightCount >= 2 ? 700 : 0
-        key.position = SCNVector3(6, 10, 4)
-        key.look(at: SCNVector3(0, 0, 0))
-        scene.rootNode.addChildNode(key)
-        // 3 盏档加顶部聚光（参数与首页一致：400 / 内 28 外 62 /
-        // (0, 9, 2.5) / 不投阴影）
-        let spot = SCNNode()
-        spot.light = SCNLight()
-        spot.light?.type = .spot
-        spot.light?.intensity = lightCount >= 3 ? 400 : 0
-        spot.light?.spotInnerAngle = 28
-        spot.light?.spotOuterAngle = 62
-        spot.light?.castsShadow = false
-        spot.position = SCNVector3(0, 9, 2.5)
-        spot.look(at: SCNVector3(0, 0, 0))
-        scene.rootNode.addChildNode(spot)
-        // v164：4/5 盏档与首页同口径（辅光 / 轮廓光，量级按组件主光
-        // 700 的比例略放大：260 / 440）
-        let fill = SCNNode()
-        fill.light = SCNLight()
-        fill.light?.type = .directional
-        fill.light?.intensity = lightCount >= 4 ? 260 : 0
-        fill.light?.castsShadow = false
-        fill.position = SCNVector3(-6, 5, 6)
-        fill.look(at: SCNVector3(0, 0, 0))
-        scene.rootNode.addChildNode(fill)
+        // v173 三面漫射与首页同口径（正/左/右 + 顶部，全方向光）；
+        // 量级按组件原主光 700 的比例放大（侧 500 / 顶 380）
+        let front = SCNNode()
+        front.light = SCNLight()
+        front.light?.type = .directional
+        front.light?.intensity = lightCount >= 1 ? 500 : 0
+        front.light?.castsShadow = false
+        front.position = SCNVector3(0, 7, 11)
+        front.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(front)
+        let left = SCNNode()
+        left.light = SCNLight()
+        left.light?.type = .directional
+        left.light?.intensity = lightCount >= 2 ? 500 : 0
+        left.light?.castsShadow = false
+        left.position = SCNVector3(11, 7, 0)
+        left.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(left)
+        let right = SCNNode()
+        right.light = SCNLight()
+        right.light?.type = .directional
+        right.light?.intensity = lightCount >= 3 ? 500 : 0
+        right.light?.castsShadow = false
+        right.position = SCNVector3(-11, 7, 0)
+        right.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(right)
+        let top = SCNNode()
+        top.light = SCNLight()
+        top.light?.type = .directional
+        top.light?.intensity = lightCount >= 4 ? 380 : 0
+        top.light?.castsShadow = false
+        top.position = SCNVector3(0, 12, 1.5)
+        top.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(top)
         let rim = SCNNode()
         rim.light = SCNLight()
         rim.light?.type = .directional

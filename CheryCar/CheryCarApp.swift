@@ -164,31 +164,33 @@ struct RootView: View {
     /// 序列上时，启动图已确定在屏、App 已确定在渲染（下面就是
     /// 完整实像的首页），且扫光由本函数以 withAnimation 直接驱
     /// 动 sheenT——与硬切同一时钟源、同段代码，没有任何中间锚
-    /// 点。入场广播在本序列 +0.10s 发出，即硬切前 0.35s（扫程
-    /// 0.45s），与 v148「广播比硬切提前约 0.35s」的相对关系不
-    /// 变（v148 的独立 scheduleIntroStart 就此并入本序列：旧版
-    /// 按 0.9s 切点排在 +0.55s，切点后移后会让车在图下空跑大
-    /// 半程、露脸时已近落位）。点按跳过不走本序列、直接
-    /// dismissSplash（跳过即不播扫光，Lu 已知可接受）；退出序
-    /// 列进行中点按同样直切，+0.45s 的兜底 dismiss 由其内部
-    /// guard 挡下，不会二次触发。
+    /// 点。入场广播的时机 v173 改定：不再在本序列里提前发
+    /// （旧制 +0.10s 发出、硬切前车已在图下空跑 0.35s，Lu 实
+    /// 测「车是闪进来的」）——统一由 dismissSplash 在硬切同帧
+    /// 发出，启动页结束、首页露脸的那一帧入场才起步、全程
+    /// 可见（Lu v173 定：「启动页加载完车再入场，不是在启动
+    /// 页就开始」）。点按跳过不走本序列、直接 dismissSplash
+    /// （跳过即不播扫光，Lu 已知可接受）；退出序列进行中点
+    /// 按同样直切，+0.45s 的兜底 dismiss 由其内部 guard 挡
+    /// 下，不会二次触发。
     private func beginExit() {
         guard !splashGone, !exitStarted else { return }
         exitStarted = true
         withAnimation(.linear(duration: 0.45)) { sheenT = 1 }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.10) {
-            broadcastIntroStart()
-        }
+        // v173：入场广播不再提前发（旧制 +0.10s 发、硬切前车已在
+        // 图下空跑 0.35s，Lu 实测「闪进来」）——由 dismissSplash
+        // 在硬切同帧补发：启动页结束、首页露脸的那一帧入场才
+        // 起步，全程可见
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
             dismissSplash()
         }
     }
 
     /// 发出入场广播（v148 从 dismissSplash 拆出）：SplashState
-    /// .done 置真 + 发 .cherySplashDone，只发一次。定时路径由
-    /// beginExit 退出序列在硬切前 0.35s 调用（v149）；点按跳过
-    /// 与就绪兜底由 dismissSplash 在切的同帧补发（无提前量，靠
-    /// v148 收近的起点把空白压到最小）。
+    /// .done 置真 + 发 .cherySplashDone，只发一次。v173 起唯一
+    /// 调用点 = dismissSplash（硬切同帧）：定时路径（beginExit
+    /// 序列尾）与点按跳过都经它，入场一律在启动页卸载的那一
+    /// 帧起步，无任何提前量。
     private func broadcastIntroStart() {
         guard !introStarted else { return }
         introStarted = true
@@ -211,9 +213,9 @@ struct RootView: View {
         guard !splashGone else { return }
         contentReady = true
         contentSettled = true
-        // v149：定时路径下广播已由 beginExit 在切前 0.35s 发出
-        // （车已在图下起跑）；此处只在未提前发出时（点按跳过、
-        // 退出序列中途点按）同帧补发，语义与 v146–v148 一致
+        // v173：广播的唯一发出点——硬切同帧、卸载启动图层之前
+        // 发出，playIntro 随即起步（车钉在弧线起点、首页露脸
+        // 第一帧起全程可见）
         broadcastIntroStart()
         splashGone = true
     }
