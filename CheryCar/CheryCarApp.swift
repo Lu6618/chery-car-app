@@ -37,8 +37,15 @@ struct CheryCarApp: App {
                     if phase == .active { Task { await store.recheckAuthorization() } }
                     // 检测更新静默检查（v157）：启动/回前台触发，
                     // 内部节流 6 小时；查到新版只在个人中心「检测
-                    // 更新」行上标出，不弹窗
-                    if phase == .active { UpdateChecker.shared.silentCheckIfStale() }
+                    // 更新」行上标出，不弹窗。v171（Lu 定）：不在
+                    // 打开瞬间查——延迟 5 秒等启动安顿（车况首拉、
+                    // 车模加载先行），避免抢资源造成启动卡顿
+                    if phase == .active {
+                        Task {
+                            try? await Task.sleep(nanoseconds: 5_000_000_000)
+                            UpdateChecker.shared.silentCheckIfStale()
+                        }
+                    }
                 }
         }
     }

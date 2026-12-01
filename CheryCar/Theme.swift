@@ -376,21 +376,15 @@ func windowStateText(_ v: String) -> String {
     }
 }
 
-/// 天窗状态文本：优先 天窗字段（官方 官方天窗状态枚举：1/8 = 翘起 / 2 = 关闭 / 6 = 打开），
-/// 缺失时回落 天窗状态字段（同平台字典：0/1/0xFF = 关闭、12 = 翘起、其余开度码 = 打开）
+/// 天窗状态文本（v171：改走 AppStore.sunroofPose 统一判定，与首页
+/// 按钮切换同源——此前本文案与按钮各用一套枚举，跨车型互相矛盾）
 @MainActor
 func sunroofText(_ store: AppStore) -> String {
-    switch store.condStr(K.sunroofOperateState) {
-    case "1", "8": return "翘起"
-    case "2": return "关闭"
-    case "6": return "打开"
-    default: break
-    }
-    switch store.condStr(K.sunroofState) {
-    case "0", "1", "255", "0xFF": return "关闭"
-    case "12": return "翘起"
-    case "-": return "-"
-    default: return "打开"
+    switch store.sunroofPose {
+    case .closed: return "关闭"
+    case .tilted: return "翘起"
+    case .opened: return "打开"
+    case .unknown: return "-"
     }
 }
 

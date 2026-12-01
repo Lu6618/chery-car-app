@@ -59,12 +59,20 @@ struct DetailView: View {
 
     // MARK: 车型头（蓝牌样式车牌片 + 在线状态）
 
+    private var modelLineText: String {
+        if let m = store.session?.modelLine, !m.isEmpty { return m }
+        return store.session?.carName ?? ""
+    }
+
     private var vehicleHead: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(CarNameDisplay.resolve(custom: customCarName, real: store.session?.carName))
                 .font(.system(size: 24, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-            Text("2024 款奇瑞艾瑞泽 8 高能版 2.0T 自动御+ · 钻石银")
+            // v171：此前写死 Lu 本人车的车型文案，所有用户详情页都
+            // 显示它；改用登录时按本车车辆数据拼装的 modelLine
+            //（旧会话未补齐时回退车系名）
+            Text(modelLineText)
                 .font(.system(size: 13))
                 .foregroundStyle(Color.titanium)
             HStack(spacing: 12) {

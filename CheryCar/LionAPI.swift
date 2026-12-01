@@ -292,13 +292,16 @@ enum LionAPI {
     /// 天窗：skylightControl {skylightType: "0"（天窗本体，
     /// 遮阳帘是独立接口）, controlType}——controlType 与 A 线
     /// 天窗命令同值域类推（"1"=打开 / "2"=翘起 / "0"=关闭）。
-    /// 确认看 sunroofOperateState（打开 "7" / 翘起 "1" / 关闭 "2"）
+    /// 确认改走跨车型统一三态判定（v171，AppStore.sunroofPose）：
+    /// 旧实现只认 operate 打开 ="7"，停在 3/6 或只报 state 字段
+    /// 的车型永远确认不到、按钮也不切换
     static func sunroof(_ sess: Session, op: String, jtwToken: String?) async throws -> [String: Any] {
-        let target = op == "1" ? "7" : (op == "2" ? "1" : "2")
+        let goal: AppStore.SunroofPose = op == "1" ? .opened : (op == "2" ? .tilted : .closed)
         return try await vcAndConfirm(sess, path: K.ascSkylightControlPath, jtwToken: jtwToken,
                                       fields: [(K.skylightType, "0"),
                                                (K.controlType, op)]) { cond in
-            stringify(cond[K.sunroofOperateState]) == target
+            AppStore.sunroofPose(op: stringify(cond[K.sunroofOperateState]),
+                                 st: stringify(cond[K.sunroofState])) == goal
         }
     }
 
@@ -369,7 +372,26 @@ enum LionAPI {
         return list.map { rec in
             var r = rec
             if r[K.keyId] == nil, let id = rec[K.id] { r[K.keyId] = id }
+            // v171：NTSP 行程速度是真实 km/h 的十分之一（2026-12-01
+            // A9L 抓包 56 条记录全验：avgSpeed/maxSpeed 原样显示只有
+            // 真实值 1/10）。以同条 avgSpeed 的量级定标：avg 原始值
+            // ≤15 判定为十分之一量级——avg ×10；max 同量级 ×10，
+            // 但 max 原始值异常大（>30，如实测一条 468.3 的坏值）
+            // 是车端毛刺，反向 ÷10（468.3→46.8 与该趟均速吻合）
+            if let avg = Double(stringify(rec[K.avgSpeed])), avg <= 15 {
+                r[K.avgSpeed] = Self.fmtSpeed(avg * 10)
+                if let mx = Double(stringify(rec[K.maxSpeed])) {
+                    r[K.maxSpeed] = Self.fmtSpeed(mx <= 30 ? mx * 10 : mx / 10)
+                }
+            }
             return r
         }
+    }
+
+    /// 速度归一化后的显示串（一位小数，整数去掉 .0，与 A 线原始
+    /// 串风格一致，如 "24" / "35.5"）
+    private static func fmtSpeed(_ v: Double) -> String {
+        let s = String(format: "%.1f", v)
+        return s.hasSuffix(".0") ? String(s.dropLast(2)) : s
     }
 }

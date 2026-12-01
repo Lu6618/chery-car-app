@@ -41,6 +41,8 @@ struct SettingsView: View {
     /// 控制确认（v118，默认关）：开时 App 内离散命令先弹确认再执行；
     /// AppStore 的 request* 入口直接读此键，扩展内执行不受影响
     @AppStorage("app.controlConfirm") private var controlConfirm = false
+    /// 车控验证方式（v171）：pin = 控制密码（旧行为）/ face = 面容 ID
+    @AppStorage("app.verifyMethod") private var verifyMethod = "pin"
     @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
     @State private var pinInput = ""
     @State private var pinSaved = false
@@ -79,7 +81,7 @@ struct SettingsView: View {
     /// 弹出设置的项（个人中心是跳转页，不在此列）
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim
-        case plate, pin, background, amap, notify, carName, shortcuts, widgetButtons
+        case plate, pin, verifyMethod, background, amap, notify, carName, shortcuts, widgetButtons
         case widgetData, carPose, modelCache, license
         var id: String { rawValue }
         var title: String {
@@ -91,6 +93,7 @@ struct SettingsView: View {
             case .rim: return "轮毂颜色"
             case .plate: return "车牌号码"
             case .pin: return "车控密码"
+            case .verifyMethod: return "验证方式"
             case .background: return "App 背景色"
             case .amap: return "高德地图"
             case .notify: return "通知"
@@ -123,6 +126,9 @@ struct SettingsView: View {
                     }
                     menuRow("车控密码", value: pinSaved ? "已保存" : "未保存") {
                         activeSheet = .pin
+                    }
+                    menuRow("验证方式", value: verifyMethod == "face" ? "面容 ID" : "控制密码") {
+                        activeSheet = .verifyMethod
                     }
                     menuRow("App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .graphite).label) {
                         activeSheet = .background
@@ -478,6 +484,7 @@ struct SettingsView: View {
             case .rim: rimCard
             case .plate: plateCard
             case .pin: pinCard
+            case .verifyMethod: verifyMethodCard
             case .background: bgCard
             case .amap: amapCard
             case .notify: notifyCard
@@ -961,6 +968,64 @@ struct SettingsView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
         }
+    }
+
+    // MARK: 验证方式（v171：控制密码 / 面容 ID 二选一）
+
+    private var verifyMethodCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            verifyOption(id: "pin", title: "控制密码",
+                         desc: "需要验证时输入车控密码；已在「车控密码」中保存的，自动验证免输入",
+                         disabled: false)
+            verifyOption(id: "face", title: "面容 ID",
+                         desc: Biometrics.available
+                             ? "需要验证时先过面容，通过后用已保存的车控密码自动完成验证；面容失败可改输密码"
+                             : "本机未录入面容或不支持面容，暂不可用",
+                         disabled: !Biometrics.available)
+            if verifyMethod == "face", !pinSaved {
+                Text("面容模式需要已保存的车控密码：输对一次密码后会自动保存，也可以先在「车控密码」里预存。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+            }
+            Text("小组件、控制中心与快捷指令在后台执行、无法弹面容，仍用已保存的密码自动验证，不受此设置影响。")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.dimText)
+        }
+    }
+
+    private func verifyOption(id: String, title: String, desc: String,
+                              disabled: Bool) -> some View {
+        let selected = verifyMethod == id
+        return Button {
+            if !disabled { verifyMethod = id }
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                    Text(desc)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(Color.mint)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(selected ? Color.mint.opacity(0.55) : Color.hairline,
+                              lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(PressableButtonStyle())
+        .opacity(disabled ? 0.45 : 1)
     }
 
     // MARK: 车控密码预存（只存本机钥匙串；执行时自动验证免输）

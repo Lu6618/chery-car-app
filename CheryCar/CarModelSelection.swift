@@ -22,6 +22,15 @@ enum CarModelKind: String, CaseIterable {
         URL(string: "\(K.cdnFilePrefix)\(cacheFileName)")!
     }
 
+    /// 全部下载源（v171 多源兜底，按序尝试）：gh-proxy 优先，
+    /// 其次 GitHub 原始直链、jsDelivr——同一文件（字节数校验兜底，
+    /// 哪个源给的字节不对都不落盘）
+    var remoteURLs: [URL] {
+        [remoteURL,
+         URL(string: "https://raw.githubusercontent.com/Lu6618/tubiao/main/file/\(cacheFileName)")!,
+         URL(string: "https://cdn.jsdelivr.net/gh/Lu6618/tubiao@main/file/\(cacheFileName)")!]
+    }
+
     // MARK: 素材授权（CC BY 4.0 署名要素：作品名 / 原页 / 改动说明）
 
     /// Sketchfab 上的原始作品名

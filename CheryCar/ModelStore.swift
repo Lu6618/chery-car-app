@@ -12,6 +12,10 @@ import Foundation
 /// 下载走默认 URLSession（前台会话）：任务不绑任何视图，离开
 /// 首页照样下完；进度回调按整百分点节流后才发布，避免高频
 /// 回调把订阅视图刷爆。
+/// v171 下载补强（Lu 报瑞虎 8L 用户下车模断连）：失败先同源断点
+/// 续传、续不动换下一个源（gh-proxy → GitHub 直链 → jsDelivr），
+/// 自动重试最多 5 次、间隔 1.5 秒，期间界面保持下载中态；全部
+/// 失败才落 failed，且报错一律中文（不再露系统英文原文）。
 @MainActor
 struct ModelDownloadError: Error { let message: String }
 
@@ -32,6 +36,10 @@ final class ModelStore: ObservableObject {
     @Published private var cacheRevision = 0
 
     private var tasks: [CarModelKind: URLSessionDownloadTask] = [:]
+    /// v171 自动重试状态（按车型）：当前源序号 / 续传数据 / 已重试次数
+    private var sourceIndex: [CarModelKind: Int] = [:]
+    private var resumeData: [CarModelKind: Data] = [:]
+    private var retryCount: [CarModelKind: Int] = [:]
     private let delegate = ModelDownloadDelegate()
     private lazy var session: URLSession = {
         let q = OperationQueue()
@@ -66,12 +74,12 @@ final class ModelStore: ObservableObject {
                 self?.downloadFinished(taskID: taskID, kind: kind, result: result)
             }
         }
-        delegate.errorHandler = { [weak self] taskID, error in
+        delegate.errorHandler = { [weak self] taskID, error, resume in
             guard let self, let kind = self.taskKinds.kind(for: taskID) else { return }
-            let msg = error.localizedDescription
+            let msg = Self.friendlyMessage(for: error)
             Task { @MainActor [weak self] in
-                self?.downloadFinished(taskID: taskID, kind: kind,
-                                       result: .failure(ModelDownloadError(message: msg)))
+                self?.downloadErrored(taskID: taskID, kind: kind,
+                                      message: msg, resume: resume)
             }
         }
     }
@@ -95,11 +103,26 @@ final class ModelStore: ObservableObject {
         startDownload(kind)
     }
 
-    /// 开始 / 重试下载（失败态调用即重试；已在下载则忽略）
+    /// 开始 / 重试下载（失败态调用即重试；已在下载则忽略）。
+    /// 每次手动开始都重置自动重试状态，从第一个源下起
     func startDownload(_ kind: CarModelKind) {
         guard tasks[kind] == nil else { return }
+        sourceIndex[kind] = 0
+        resumeData[kind] = nil
+        retryCount[kind] = 0
         transient[kind] = .downloading(0)
-        let task = session.downloadTask(with: kind.remoteURL)
+        startAttempt(kind)
+    }
+
+    /// 发起一次尝试：有续传数据走续传（同源），否则按当前源序号新下
+    private func startAttempt(_ kind: CarModelKind) {
+        let idx = min(sourceIndex[kind] ?? 0, kind.remoteURLs.count - 1)
+        let task: URLSessionDownloadTask
+        if let data = resumeData[kind] {
+            task = session.downloadTask(withResumeData: data)
+        } else {
+            task = session.downloadTask(with: kind.remoteURLs[idx])
+        }
         tasks[kind] = task
         taskKinds.set(kind, for: task.taskIdentifier)
         task.resume()
@@ -115,6 +138,9 @@ final class ModelStore: ObservableObject {
         }
         try? FileManager.default.removeItem(at: Self.cacheFileURL(for: kind))
         transient[kind] = nil
+        sourceIndex[kind] = nil
+        resumeData[kind] = nil
+        retryCount[kind] = nil
         cacheRevision += 1
     }
 
@@ -125,14 +151,75 @@ final class ModelStore: ObservableObject {
         switch result {
         case .success:
             transient[kind] = nil       // 派生随即给出 .ready
+            sourceIndex[kind] = nil
+            resumeData[kind] = nil
+            retryCount[kind] = nil
+            cacheRevision += 1
         case .failure(let err):
-            // 只认「下载中」期间到达的失败：清除缓存会先把瞬时态
-            // 清掉，陈旧的失败回调不得把已清状态又写回失败
-            if case .downloading = transient[kind] {
-                transient[kind] = .failed(err.message)
-            }
+            // HTTP 非 200 / 落盘校验不过：无续传可言，换源重下
+            handleFailure(kind: kind, message: err.message, resume: nil)
         }
-        cacheRevision += 1
+    }
+
+    /// 传输层失败（断连/超时等）：带回系统给的续传数据
+    private func downloadErrored(taskID: Int, kind: CarModelKind,
+                                 message: String, resume: Data?) {
+        taskKinds.remove(taskID: taskID)
+        tasks[kind] = nil
+        handleFailure(kind: kind, message: message, resume: resume)
+    }
+
+    /// 失败收口（v171）：先自动重试——有续传数据同源续传（最多
+    /// 5 次），没有/续不动就换下一个源重下；源与次数都耗尽才落
+    /// failed。重试期间保持 downloading 态（进度不清零），用户
+    /// 无感。只有「下载中」期间到达的失败才处理：清除缓存会先
+    /// 把瞬时态清掉，陈旧回调不得把已清状态又写回
+    private func handleFailure(kind: CarModelKind, message: String,
+                               resume: Data?) {
+        guard case .downloading = transient[kind] else { return }
+        let retries = retryCount[kind] ?? 0
+        let idx = sourceIndex[kind] ?? 0
+        var nextIndex = idx
+        var nextResume: Data? = nil
+        if let resume, retries < 5 {
+            nextResume = resume                    // 同源断点续传
+        } else if idx + 1 < kind.remoteURLs.count {
+            nextIndex = idx + 1                    // 换源重下
+        } else {
+            transient[kind] = .failed(message)
+            cacheRevision += 1
+            return
+        }
+        retryCount[kind] = retries + 1
+        sourceIndex[kind] = nextIndex
+        resumeData[kind] = nextResume
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            guard let self else { return }
+            // 等待期间被清缓存/已手动重启/已下完都不再续
+            guard case .downloading = self.transient[kind],
+                  self.tasks[kind] == nil,
+                  Self.cachedFileURL(for: kind) == nil else { return }
+            self.startAttempt(kind)
+        }
+    }
+
+    /// 系统错误 → 中文人话（v171：不再把英文原文露给用户）
+    nonisolated static func friendlyMessage(for error: Error) -> String {
+        let ns = error as NSError
+        guard ns.domain == NSURLErrorDomain else {
+            return "下载失败，请检查网络后重试"
+        }
+        switch ns.code {
+        case NSURLErrorNotConnectedToInternet, NSURLErrorNetworkConnectionLost,
+             NSURLErrorTimedOut, NSURLErrorCannotConnectToHost,
+             NSURLErrorCannotFindHost, NSURLErrorDNSLookupFailed,
+             NSURLErrorDataNotAllowed, NSURLErrorInternationalRoamingOff,
+             NSURLErrorCallIsActive:
+            return "网络连接中断，车模下载未完成"
+        default:
+            return "下载失败，请检查网络后重试"
+        }
     }
 
     // MARK: 缓存目录与校验（nonisolated：纯文件系统操作，任意线程可调）
@@ -201,7 +288,9 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDownloadDelegate 
     var progressHandler: ((Int, Double) -> Void)?
     /// (taskIdentifier, 临时文件, 响应)：同步回调，返回前临时文件必须被搬走
     var finishHandler: ((Int, URL, URLResponse?) -> Void)?
-    var errorHandler: ((Int, Error) -> Void)?
+    /// (taskIdentifier, 错误, 续传数据)：续传数据从错误 userInfo
+    /// 里取（NSURLSessionDownloadTaskResumeData），无则 nil
+    var errorHandler: ((Int, Error, Data?) -> Void)?
 
     func urlSession(_ session: URLSession,
                     downloadTask: URLSessionDownloadTask,
@@ -225,7 +314,8 @@ private final class ModelDownloadDelegate: NSObject, URLSessionDownloadDelegate 
         // 取消（清除缓存时主动 cancel）不算失败，不转发
         guard let error,
               (error as NSError).code != NSURLErrorCancelled else { return }
-        errorHandler?(task.taskIdentifier, error)
+        let resume = (error as NSError).userInfo[NSURLSessionDownloadTaskResumeData] as? Data
+        errorHandler?(task.taskIdentifier, error, resume)
     }
 }
 

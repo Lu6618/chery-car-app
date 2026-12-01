@@ -572,9 +572,39 @@ final class AppStore: ObservableObject {
     /// 天窗状态（状态 天窗字段 实测枚举：2=关闭、1=翘起、7=已打开、3/5=动作中；
     /// 与命令枚举同名不同义，别混——命令 "2"=翘起、"1"=打开、"0"=关闭）
     var sunroofStatus: String { condStr(K.sunroofOperateState) }
-    var sunroofClosed: Bool { sunroofStatus == "2" }
-    var sunroofTilted: Bool { sunroofStatus == "1" }
-    var sunroofOpened: Bool { sunroofStatus == "7" }
+
+    /// 天窗三态（v171 跨车型统一口径，全 App 唯一判定源）：operate
+    /// 字段各车型固件取值不一——Lu 车实测 2=关/1=翘/7=开，跨车型
+    /// 参考实现（car_plus 同平台多车型解析）另实证同字段 6=开、
+    /// 3=开、8=翘；operate 缺失/不识别时回落 sunroofState 字段的
+    /// 另一套枚举（0/1/255=关、12=翘、其余开度码=开）。旧实现只认
+    /// {2,1,7}：有的车型打开后 operate 停在 6/3 或只报 state，
+    /// 首页天窗按钮永不切换成「关天窗」（Lu 13:31 报），详情页
+    /// 文案（sunroofText）却早已是宽口径——两处不一致即此症
+    enum SunroofPose { case closed, tilted, opened, unknown }
+
+    static func sunroofPose(op: String, st: String) -> SunroofPose {
+        switch op {
+        case "2": return .closed
+        case "1", "8": return .tilted
+        case "3", "6", "7": return .opened
+        default: break
+        }
+        switch st {
+        case "0", "1", "255", "0xFF": return .closed
+        case "12": return .tilted
+        case "-": return .unknown
+        default: return .opened
+        }
+    }
+
+    var sunroofPose: SunroofPose {
+        Self.sunroofPose(op: condStr(K.sunroofOperateState),
+                         st: condStr(K.sunroofState))
+    }
+    var sunroofClosed: Bool { sunroofPose == .closed }
+    var sunroofTilted: Bool { sunroofPose == .tilted }
+    var sunroofOpened: Bool { sunroofPose == .opened }
 
     /// 空调是否开着（状态枚举 官方空调状态枚举：0=开 / 1=关，与命令枚举相反，别混）
     var airOn: Bool { condStr(K.airState) == "0" }
@@ -679,7 +709,7 @@ final class AppStore: ObservableObject {
         } else if let saved = PinVault.load() {
             pendingLock = lock
             doorPhase = .running("正在验证车控密码…")
-            Task { await submitPin(saved, silent: true) }
+            submitSavedPinWithGate(saved)
         } else {
             pendingLock = lock
             pinError = nil
@@ -704,7 +734,7 @@ final class AppStore: ObservableObject {
         } else if let saved = PinVault.load() {
             pendingEngine = start
             doorPhase = .running("正在验证车控密码…")
-            Task { await submitPin(saved, silent: true) }
+            submitSavedPinWithGate(saved)
         } else {
             pendingEngine = start
             pinError = nil
@@ -735,7 +765,7 @@ final class AppStore: ObservableObject {
         } else if let saved = PinVault.load() {
             pendingWindow = action
             doorPhase = .running("正在验证车控密码…")
-            Task { await submitPin(saved, silent: true) }
+            submitSavedPinWithGate(saved)
         } else {
             pendingWindow = action
             pinError = nil
@@ -761,7 +791,7 @@ final class AppStore: ObservableObject {
         } else if let saved = PinVault.load() {
             pendingFindCar = true
             doorPhase = .running("正在验证车控密码…")
-            Task { await submitPin(saved, silent: true) }
+            submitSavedPinWithGate(saved)
         } else {
             pendingFindCar = true
             pinError = nil
@@ -787,7 +817,7 @@ final class AppStore: ObservableObject {
         } else if let saved = PinVault.load() {
             pendingTrunk = true
             doorPhase = .running("正在验证车控密码…")
-            Task { await submitPin(saved, silent: true) }
+            submitSavedPinWithGate(saved)
         } else {
             pendingTrunk = true
             pinError = nil
@@ -814,7 +844,7 @@ final class AppStore: ObservableObject {
         } else if let saved = PinVault.load() {
             pendingSunroof = (op, name)
             doorPhase = .running("正在验证车控密码…")
-            Task { await submitPin(saved, silent: true) }
+            submitSavedPinWithGate(saved)
         } else {
             pendingSunroof = (op, name)
             pinError = nil
@@ -920,7 +950,7 @@ final class AppStore: ObservableObject {
             pendingAirOrders = orders
             pendingAirLabel = label
             doorPhase = .running("正在验证车控密码…")
-            Task { await submitPin(saved, silent: true) }
+            submitSavedPinWithGate(saved)
         } else {
             pendingAirOrders = orders
             pendingAirLabel = label
@@ -941,6 +971,27 @@ final class AppStore: ObservableObject {
         pinError = nil
     }
 
+    /// 预存 PIN 的验证入口（v171）：验证方式（设置 app.verifyMethod）
+    /// 为面容且本机面容可用时，先过面容——通过才静默提交预存 PIN，
+    /// 失败/取消回退弹 PIN sheet 手动输入（各 request* 入口的挂起
+    /// 指令原样保留，sheet 提交后照常续跑）；控制密码方式与旧行为
+    /// 一致，直接静默提交
+    private func submitSavedPinWithGate(_ saved: String) {
+        let method = UserDefaults.standard.string(forKey: "app.verifyMethod") ?? "pin"
+        guard method == "face", Biometrics.available else {
+            Task { await submitPin(saved, silent: true) }
+            return
+        }
+        Task {
+            if await Biometrics.verify(reason: "验证面容以控制车辆") {
+                await submitPin(saved, silent: true)
+            } else {
+                pinError = nil
+                pinSheetPresented = true
+            }
+        }
+    }
+
     /// 提交 PIN：验证成功后立刻执行挂起的指令。临时输入的 PIN 用完即弃；
     /// silent = 用预存 PIN 静默验证——失败说明密码已改：清除预存、回退弹 sheet 手动输入（不盲重试）。
     func submitPin(_ pin: String, silent: Bool = false) async {
@@ -958,6 +1009,13 @@ final class AppStore: ObservableObject {
             jtwToken = r.jtwToken
             jtwUntil = Date().addingTimeInterval(TimeInterval(r.expiresIn) / 1000 - 30)
             pinVerified = true
+            // v171：面容模式下手动输对一次即预存 PIN，之后走面容+
+            // 静默验证、不必每次手输；控制密码模式不自动预存（预存
+            // 仍由设置页「车控密码」主动保存，语义不变）
+            if !silent,
+               UserDefaults.standard.string(forKey: "app.verifyMethod") == "face" {
+                PinVault.save(pin)
+            }
             pinSheetPresented = false
             if let lock = pendingLock {
                 pendingLock = nil

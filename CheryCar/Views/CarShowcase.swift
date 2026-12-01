@@ -231,11 +231,13 @@ extension CarModelState {
             default: return 0       // "2" 关闭、"5"/"6" 运动中按关、缺失按关
             }
         }
+        // v171：车模天窗姿态改走统一判定（此前只认 6=开，Lu 车的
+        // 7=开反而落到关闭，与按钮口径不一致）
         let sr: Int
-        switch store.condStr(K.sunroofOperateState) {
-        case "1", "8": sr = 1       // 翘起
-        case "6": sr = 2            // 打开（后滑）
-        default: sr = 0             // "2" 关闭 / 缺失按关
+        switch store.sunroofPose {
+        case .tilted: sr = 1        // 翘起
+        case .opened: sr = 2        // 打开（后滑）
+        default: sr = 0             // 关闭 / 无数据按关
         }
         return CarModelState(
             doors: [door(K.frontLeftDoor), door(K.frontRightDoor),

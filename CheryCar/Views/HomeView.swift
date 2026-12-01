@@ -345,10 +345,15 @@ struct HomeView: View {
     private func tireCell(_ label: String, pressureKey: String, tempKey: String) -> some View {
         let p = store.condStr(pressureKey)
         let t = store.condStr(tempKey)
+        // v171：窄屏机型（390/375pt）与系统大字体下每格只剩八十余
+        // pt，原布局内容近 90pt 被截断挤压（Lu 13:22 报）。标签与
+        // 单位保完整（fixedSize），数值与胎温可缩放至下限，任何
+        // 宽度都不再截断
         return HStack(spacing: 4) {
             Text(label)
                 .font(.system(size: 9))
                 .foregroundStyle(Color.dimText)
+                .fixedSize(horizontal: true, vertical: false)
             if p == "-" {
                 Text("—")
                     .font(.system(size: 13, weight: .semibold))
@@ -357,14 +362,20 @@ struct HomeView: View {
                 Text(p)
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.65)
+                    .layoutPriority(1)
                 Text("bar")
                     .font(.system(size: 8))
                     .foregroundStyle(Color.dimText)
+                    .fixedSize(horizontal: true, vertical: false)
             }
             if t != "-" {
                 Text("\(t)°")
                     .font(.system(size: 10))
                     .foregroundStyle(Color.dimText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
         }
         .lineLimit(1)
@@ -586,7 +597,10 @@ struct HomeView: View {
             // 展开态由控制层盖住（sheet 式覆盖），收起恢复
             quickNavRow
                 .padding(.top, 10 * (1 - layerProgress))
-                .frame(height: 46 * (1 - layerProgress))
+                // v171 修复：frame 高度须把 10pt 顶部间距算进去——此前
+                // 总高 46 里被 padding 吃掉 10，按钮实际只剩 36pt，
+                // 本体约 44pt，底部圆角被 clipped 裁掉（Lu 13:11 报）
+                .frame(height: 56 * (1 - layerProgress))
                 .opacity(1 - layerProgress)
                 .clipped()
                 .allowsHitTesting(layerProgress < 0.5)

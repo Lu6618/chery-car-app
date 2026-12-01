@@ -328,13 +328,23 @@ enum WidgetCarClient {
               let body = String(data: bodyData, encoding: .utf8) else {
             throw Failure(message: "授权服务连接失败，请检查网络后重试")
         }
-        let r: HTTPResult
-        do {
-            r = try await http("\(authBase)\(K.authSignPath)", method: "POST",
-                               headers: ["Content-Type": "application/json"], body: body)
-        } catch {
-            throw Failure(message: "授权服务连接失败，请检查网络后重试")
+        // v171：与主 App 同步——网络失败自动重试两轮（1s / 2.5s）
+        // 再报连接失败（一次性执行场景没有用户补点，见 API.swift）
+        var signed: HTTPResult? = nil
+        var attempt = 0
+        while signed == nil {
+            do {
+                signed = try await http("\(authBase)\(K.authSignPath)", method: "POST",
+                                        headers: ["Content-Type": "application/json"], body: body)
+            } catch {
+                attempt += 1
+                if attempt > 2 {
+                    throw Failure(message: "授权服务连接失败，请检查网络后重试")
+                }
+                try? await Task.sleep(nanoseconds: attempt == 1 ? 1_000_000_000 : 2_500_000_000)
+            }
         }
+        let r = signed!
         if r.status == 403 {
             let msg = stringify(r.json?[K.message])
             throw Failure(message: msg.isEmpty ? "该手机号未获得授权，请联系管理员" : msg)

@@ -24,6 +24,8 @@
 	<true/>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用于计算您与车辆之间的距离</string>
+	<key>NSFaceIDUsageDescription</key>
+	<string>用于验证面容以使用车控功能</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
 	<string>保存授权二维码到相册，方便用微信扫码</string>
 	<key>NSBluetoothAlwaysUsageDescription</key>

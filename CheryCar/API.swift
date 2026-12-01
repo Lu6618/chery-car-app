@@ -31,6 +31,9 @@ struct Session: Codable, Equatable {
     var vin: String
     var carName: String
     var plate: String
+    /// 详情页车型行（登录时按车辆列表原始串拼装，见 composeModelLine；
+    /// v171 前的旧会话为 nil，详情页回退显示 carName，下次登录补齐）
+    var modelLine: String? = nil
     /// 本车走的通道（登录时按车辆列表判定，见上）
     var channel: ControlChannel = .cloudrive
     /// 车辆列表项的 platform 原值：PIN 链（车控密码校验）要
@@ -167,6 +170,45 @@ enum CheryAPI {
 
     /// 车辆列表项的 customerData：服务端下发的是 JSON 字符串
     /// （个别版本可能直接是对象），两种都收；解析不出返回 nil
+    /// 详情页车型行拼装（v171）：平台不下发结构化的年份/排量/配置
+    /// 字段，全在 vehicleName 内部串里，且有两种格式——下划线式
+    /// 「E01_普通_2023车型年_插电式混合动力_1.5_混动变速箱（1DHT）
+    /// _尊贵型_中国」与横杠式「M1E FL1-SQRF4J16C-730DHB-豪华型」。
+    /// 按段清洗：提取年份（…车型年），丢弃平台代号（首段纯 ASCII）、
+    /// 「普通/中国」、动力与变速箱说明段、纯代码段（≥5 位字母数字
+    /// 含数字，如 SQRF4J16C），保留排量/版本/配置段，拼成
+    /// 「2023 款 风云A9L 1.5 尊贵型」式样。颜色名平台不下发，不拼
+    /// （此前详情页写死 Lu 本人车的「…·钻石银」，所有用户都显示它）
+    static func composeModelLine(vehicleName: String, standardName: String) -> String {
+        let series = standardName.trimmingCharacters(in: .whitespaces)
+        guard !vehicleName.isEmpty else { return series }
+        let segs = vehicleName.contains("_")
+            ? vehicleName.split(separator: "_").map(String.init)
+            : vehicleName.split(separator: "-").map(String.init)
+        var year = ""
+        var kept: [String] = []
+        for (i, raw) in segs.enumerated() {
+            let s = raw.trimmingCharacters(in: .whitespaces)
+            if s.isEmpty { continue }
+            if s.hasSuffix("车型年"), s.count == 7, s.prefix(4).allSatisfy({ $0.isNumber }) {
+                year = String(s.prefix(4)); continue
+            }
+            if i == 0, s.range(of: #"^[A-Za-z0-9 ]+$"#, options: .regularExpression) != nil { continue }
+            if s == "普通" || s == "中国" { continue }
+            if s.contains("动力") || s.contains("变速箱") { continue }
+            if s.count >= 5,
+               s.range(of: #"^[A-Za-z0-9]+$"#, options: .regularExpression) != nil,
+               s.range(of: #"[0-9]"#, options: .regularExpression) != nil { continue }
+            kept.append(s)
+        }
+        var line = year.isEmpty ? "" : "\(year) 款 "
+        line += series
+        if !kept.isEmpty {
+            line += (line.isEmpty ? "" : " ") + kept.joined(separator: " ")
+        }
+        return line.isEmpty ? series : line
+    }
+
     private static func parseCustomerData(_ v: Any?) -> [String: Any]? {
         if let d = v as? [String: Any] { return d }
         if let s = v as? String, let data = s.data(using: .utf8) {
@@ -215,7 +257,7 @@ enum CheryAPI {
         }
 
         // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
-        var vin = "", carName = "", plate = ""
+        var vin = "", carName = "", plate = "", modelLine = ""
         var platform = 1, iccid = "", sn = ""
         var channel: ControlChannel = .cloudrive
         let l = try await http(
@@ -227,6 +269,8 @@ enum CheryAPI {
             let v = arr.first(where: { ($0[K.isDefault] as? NSNumber)?.intValue == 1 }) ?? arr[0]
             vin = stringify(v[K.vin])
             carName = stringify(v[K.standardName]).isEmpty ? stringify(v[K.vehicleName]) : stringify(v[K.standardName])
+            modelLine = Self.composeModelLine(vehicleName: stringify(v[K.vehicleName]),
+                                              standardName: stringify(v[K.standardName]))
             plate = stringify(v[K.licensenum])
             // 通道判定（v161）：以 platform 为主——0 = ASC 线。
             // customerData（JSON 字符串）里的 frameworkPlatform /
@@ -264,6 +308,7 @@ enum CheryAPI {
                            asdId: stringify(td[K.userId]),
                            dtspId: stringify(td[K.dtspUserId]),
                            vin: vin, carName: carName, plate: plate,
+                           modelLine: modelLine.isEmpty ? nil : modelLine,
                            channel: channel, platform: platform,
                            iccid: iccid, sn: sn)
         if sess.vin.isEmpty { throw APIError(message: "车辆列表里没拿到 VIN") }
@@ -536,13 +581,25 @@ enum CheryAPI {
               let body = String(data: bodyData, encoding: .utf8) else {
             throw APIError(message: "授权服务连接失败，请检查网络后重试")
         }
-        let r: HTTPResult
-        do {
-            r = try await http("\(authService)\(K.authSignPath)", method: "POST",
-                               headers: ["Content-Type": "application/json"], body: body)
-        } catch {
-            throw APIError(message: "授权服务连接失败，请检查网络后重试")
+        // v171：网络失败自动重试两轮（间隔 1s / 2.5s）再报连接失败
+        // ——快捷指令/小组件是一次性执行、没有用户补点，冷进程首连
+        // 遇弱网或服务抖动一次失败就整条落空（Lu 13:23 报）；签名
+        // 请求可安全重发（服务端限流 60 次/分/号，余量充足）
+        var signed: HTTPResult? = nil
+        var attempt = 0
+        while signed == nil {
+            do {
+                signed = try await http("\(authService)\(K.authSignPath)", method: "POST",
+                                        headers: ["Content-Type": "application/json"], body: body)
+            } catch {
+                attempt += 1
+                if attempt > 2 {
+                    throw APIError(message: "授权服务连接失败，请检查网络后重试")
+                }
+                try? await Task.sleep(nanoseconds: attempt == 1 ? 1_000_000_000 : 2_500_000_000)
+            }
         }
+        let r = signed!
         if r.status == 403 {
             let msg = stringify(r.json?[K.message])
             let reason = stringify(r.json?[K.error])
