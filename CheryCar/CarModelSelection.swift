@@ -24,11 +24,11 @@ enum CarModelKind: String, CaseIterable {
 
     /// CDN 期望字节数（下载落盘与缓存命中的双重校验值，与图床仓
     /// 里实际文件逐字节对齐：arrizo8 10,991,055；arrizo8pro
-    /// 15,995,057，2026-12-01 v176 朝向修复版上传后经 GitHub API 校验一致）
+    /// 15,989,166，2026-12-01 v176 朝向+车牌修复版上传后经 GitHub API 校验一致）
     var expectedBytes: Int {
         switch self {
         case .arrizo8: return 10_991_055
-        case .arrizo8pro: return 15_995_057
+        case .arrizo8pro: return 15_989_166
         }
     }
 

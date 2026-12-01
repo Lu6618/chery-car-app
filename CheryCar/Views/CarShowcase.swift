@@ -463,7 +463,9 @@ private struct SceneCarView: UIViewRepresentable {
             // 入场第一帧到落位后 scale 恒为最终值、无二次改写路径。
             context.coordinator.setModelScale(Float(modelScale))
             context.coordinator.setCarPivot(pivot)
-            context.coordinator.plateMaterials = Self.applyPlateTexture(to: pivot, text: plate)
+            context.coordinator.plateMaterials = CarModelKind.from(url: modelURL) == .arrizo8pro
+                ? Self.applyPlateTexturePro(to: pivot, text: plate)
+                : Self.applyPlateTexture(to: pivot, text: plate)
             context.coordinator.currentPlate = plate
             // v66：玻璃加深 / 车灯材质 / 车门·天窗·后备箱 pivot 骨架（状态动画的地基）
             context.coordinator.setupModelState(pivot)
@@ -524,7 +526,10 @@ private struct SceneCarView: UIViewRepresentable {
         }
         // 车牌号被改动时，前后牌照图集同步重绘
         if context.coordinator.currentPlate != plate {
-            if let img = Self.plateAtlasImage(plate) {
+            let img = CarModelKind.from(url: modelURL) == .arrizo8pro
+                ? Self.plateImagePro(plate)
+                : Self.plateAtlasImage(plate)
+            if let img {
                 for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
             }
             context.coordinator.currentPlate = plate
@@ -613,17 +618,76 @@ private struct SceneCarView: UIViewRepresentable {
                                         appearance: ModelAppearance) -> Bool {
         mat.lightingModel = .physicallyBased
         let key = nodeName + "|" + (mat.name ?? "").lowercased()
-        // —— v175 艾瑞泽8 PRO 官方模型材质段（材质名小写全等
-        // 精确匹配，排在通用子串链之前）：PRO 材质名（M_Ext_* /
-        // Car_*）与艾瑞泽8 的材质名毫无交集，艾瑞泽8 材质一律
-        // 落到下方通用链、行为不变。各分支体与通用链同口径
-        // 复刻（paint 复用 paintSpec），保证双车型外观一致 ——
+        // —— v176 艾瑞泽8 PRO 官方模型材质段（包含匹配，排在
+        // 通用子串链之前）：v175 用材质名全等匹配，SceneKit
+        // 导入时材质名被加后缀就整片漏分类（漏掉的板件保留
+        // 源文件深蓝灰、命中的染成选色 = 颜色断层）；且 PRO
+        // 网格节点名是匿名编号、语义在祖先名上——rebuildAppearance
+        // 对 PRO 传入的 nodeName 已是祖先链全路径。故本段材质名
+        // 与路径键一律包含匹配，顺序经离线镜像全量核过（127
+        // 网格：漆 28 / 玻璃 11 / 轮胎 4 / 卡钳 4 / 内饰 19 /
+        // 灯贴图件 12 / 镀铬饰件 32 / 轮毂 6 / 牌照与灯组跳过
+        // 11，零漏网）。艾瑞泽8 的材质名与节点名经全模型核过、
+        // 不含本段任何特征子串（glass / tire 命中也与通用链
+        // 同参数），一律落到下方通用链、行为不变。各分支体
+        // 与通用链同口径复刻（paint 复用 paintSpec）——
         let matName = (mat.name ?? "").lowercased()
-        switch matName {
-        case "m_ext_plate":
-            // 牌照保持模型原样（PRO 不走艾瑞泽8 的图集牌照逻辑）
+        if matName.contains("m_ext_plate") {
+            // 牌照归 applyPlateTexturePro 整图替换，这里保持原样
             return false
-        case "m_ext_paint":
+        }
+        if nodeName.contains("mirrorglass") {
+            // 后视镜镜面：金属反光面（进玻璃分支会变半透、穿帮）
+            mat.diffuse.contents = appearance.rim.uiColor
+            mat.metalness.contents = 1.0
+            mat.roughness.contents = 0.30
+            mat.transparency = 1.0
+            return false
+        }
+        if matName.contains("m_ext_glass") || nodeName.contains("glass") {
+            mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
+            mat.metalness.contents = 0.2
+            mat.roughness.contents = 0.06
+            mat.transparency = CGFloat(min(max(appearance.glassTint, 0.55), 0.98))
+            mat.transparent.contents = nil
+            mat.transparencyMode = .aOne
+            mat.isDoubleSided = true
+            return false
+        }
+        if nodeName.contains("tire") {
+            if !hasTexture(mat) {
+                mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
+            }
+            mat.metalness.contents = 0.0
+            mat.roughness.contents = 0.95
+            mat.transparency = 1.0
+            return false
+        }
+        if nodeName.contains("steering") {
+            if hasTexture(mat) {
+                mat.multiply.contents = appearance.interior.uiColor
+            } else {
+                mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+            }
+            mat.metalness.contents = 0.0
+            mat.roughness.contents = 0.9
+            mat.transparency = 1.0
+            return false
+        }
+        if nodeName.contains("caliper") {
+            if hasTexture(mat) {
+                mat.multiply.contents = appearance.caliper.uiColor
+            } else if appearance.caliper != .original {
+                mat.diffuse.contents = appearance.caliper.uiColor
+            }
+            mat.metalness.contents = 0.35
+            mat.roughness.contents = 0.45
+            mat.transparency = 1.0
+            return false
+        }
+        if matName.contains("m_ext_paint") || nodeName.contains("_paint") {
+            // M_Ext_Paint 本无漫反射贴图：diffuse 直接写用户选色；
+            // 路径判漆是材质名被改时的兜底（*_Paint 组下的网格）
             if hasTexture(mat) {
                 mat.multiply.contents = paint
             } else {
@@ -636,31 +700,8 @@ private struct SceneCarView: UIViewRepresentable {
             mat.clearCoatRoughness.contents = spec.clearCoatRoughness
             mat.transparency = 1.0
             return true
-        case "m_ext_glass":
-            mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
-            mat.metalness.contents = 0.2
-            mat.roughness.contents = 0.06
-            mat.transparency = CGFloat(min(max(appearance.glassTint, 0.55), 0.98))
-            mat.transparent.contents = nil
-            mat.transparencyMode = .aOne
-            mat.isDoubleSided = true
-            return false
-        case "m_ext_wheel":
-            // 轮胎网格与轮毂共用此材质：先按节点名分流轮胎
-            if nodeName.contains("tire") {
-                if !hasTexture(mat) {
-                    mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
-                }
-                mat.metalness.contents = 0.0
-                mat.roughness.contents = 0.95
-            } else {
-                mat.diffuse.contents = appearance.rim.uiColor
-                mat.metalness.contents = 1.0
-                mat.roughness.contents = 0.30
-            }
-            mat.transparency = 1.0
-            return false
-        case "car_leather", "car_cloth", "car_int":
+        }
+        if matName.contains("car_leather") || matName.contains("car_cloth") || matName.contains("car_int") {
             if hasTexture(mat) {
                 mat.multiply.contents = appearance.interior.uiColor
             } else {
@@ -670,7 +711,15 @@ private struct SceneCarView: UIViewRepresentable {
             mat.roughness.contents = 0.9
             mat.transparency = 1.0
             return false
-        case "m_ext_chromeplastic", "car_chromeplastic_internal":
+        }
+        if matName.contains("m_ext_wheel") {
+            mat.diffuse.contents = appearance.rim.uiColor
+            mat.metalness.contents = 1.0
+            mat.roughness.contents = 0.30
+            mat.transparency = 1.0
+            return false
+        }
+        if matName.contains("chromeplastic") {
             if !hasTexture(mat) {
                 mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
             }
@@ -678,14 +727,13 @@ private struct SceneCarView: UIViewRepresentable {
             mat.roughness.contents = 0.55
             mat.transparency = 1.0
             return false
-        case "m_ext_image":
+        }
+        if matName.contains("m_ext_image") || nodeName.contains("lamp") {
             // 灯组发光件贴图：原样保留（发光由灯材质机制管）
             mat.metalness.contents = 0.1
             mat.roughness.contents = 0.4
             mat.transparency = 1.0
             return false
-        default:
-            break
         }
         // —— v175 节点名护栏（通用链之前、PRO 材质段之后）：
         // 方向盘按内饰处理；刹车卡钳按卡钳（break）处理。艾瑞
@@ -893,6 +941,47 @@ private struct SceneCarView: UIViewRepresentable {
             }
             geo.materials = cloned
             mats.append(contentsOf: cloned)
+        }
+        return mats
+    }
+
+    /// PRO 牌照图（v176）：512×512 黑底画布，在纹理实测的牌面带
+    /// （x 4–507、y 180–329，图像坐标）用 drawPlateDesign 画标准
+    /// 蓝牌 + 车主真实车牌号。原纹理整张是黄底广告牌，模型侧已
+    /// 重绘成无字蓝牌兜底；App 侧这里整图替换为带号版本。
+    /// 前后牌共用这一张纹理，UV 朝向未实测——先按图像坐标
+    /// 正向绘制，若真机某端镜像再按端翻转（首测检查项）。
+    private static func plateImagePro(_ text: String) -> UIImage? {
+        let size = CGSize(width: 512, height: 512)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            UIColor.black.setFill()
+            UIRectFill(CGRect(origin: .zero, size: size))
+            drawPlateDesign(in: CGRect(x: 4, y: 180, width: 504, height: 150), text: text)
+        }
+    }
+
+    /// PRO 牌照个性化（v176）：找到绑 M_Ext_Plate 材质的牌照网格
+    /// （USD 实测只有前后牌两块、单材质无 subset），把材质整体
+    /// 换成新建材质（diffuse = 画了真实车牌的 512 图）——新建
+    /// 材质替换，不原地改。返回换好的材质，供车牌号变更时
+    /// 重绘（与艾瑞泽8 的 applyPlateTexture 同口径）。
+    static func applyPlateTexturePro(to pivot: SCNNode, text: String) -> [SCNMaterial] {
+        guard let img = plateImagePro(text) else { return [] }
+        var mats: [SCNMaterial] = []
+        pivot.enumerateChildNodes { node, _ in
+            guard let geo = node.geometry,
+                  geo.materials.contains(where: { ($0.name ?? "").lowercased() == "m_ext_plate" }) else { return }
+            let m = SCNMaterial()
+            m.name = "M_Ext_Plate"
+            m.lightingModel = .physicallyBased
+            m.diffuse.contents = img
+            m.multiply.contents = UIColor.white // 牌照不随车漆染色
+            m.metalness.contents = 0.1
+            m.roughness.contents = 0.6
+            geo.materials = [m]
+            mats.append(m)
         }
         return mats
     }
@@ -1388,6 +1477,25 @@ private struct SceneCarView: UIViewRepresentable {
             return img
         }
 
+        /// 分类键（v176）：艾瑞泽8 用节点自身名（定版口径不动）；
+        /// PRO 的网格节点名是匿名编号（_______074 之类）、语义全在
+        /// 祖先 Xform 名上（Door_LF_Paint / Wheel_LF_Tire 等），故
+        /// 拼祖先链全路径（自身名 → 逐级父节点名，直到 root 为止，
+        /// 小写 "/" 拼接）作分类键。rebuildAppearance 的跳过判定与
+        /// applyAppearance 分类、setupLampMaterials 的灯 token
+        /// 判定共用这一把钥匙——v175 只按自身名判，PRO 的漆面 /
+        /// 灯组大面积漏分类（颜色断层、车灯不亮的共同根因）。
+        func classificationKey(for node: SCNNode, root: SCNNode) -> String {
+            guard modelKind == .arrizo8pro else { return (node.name ?? "").lowercased() }
+            var parts: [String] = []
+            var cur: SCNNode? = node
+            while let c = cur, c !== root {
+                parts.append((c.name ?? "").lowercased())
+                cur = c.parent
+            }
+            return parts.joined(separator: "/")
+        }
+
         /// 外观重建：遍历全部 geometry 节点（chepai 跳过——牌照材质归 applyPlateTexture 管），
         /// 每个 geometry 以 pristine 副本为底逐个再 copy 出新材质、按 applyAppearance 的
         /// 同一套分支规则写外观参数，最后 geo.materials 整体替换成新数组。
@@ -1404,16 +1512,22 @@ private struct SceneCarView: UIViewRepresentable {
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
-                let nodeName = (node.name ?? "").lowercased()
-                if nodeName.contains("chepai") { continue }
+                let ownName = (node.name ?? "").lowercased()
+                // v176：PRO 传祖先链全路径作分类键（见 classificationKey）；
+                // 艾瑞泽8 时 nodeName == ownName，下方全部判定口径不变
+                let nodeName = classificationKey(for: node, root: root)
+                if ownName.contains("chepai") { continue }
+                // PRO 牌照（v176）：绑 M_Ext_Plate 的网格归 applyPlateTexturePro
+                // 管，与 chepai 同等跳过（节点名是无语义编号，靠 pristine 材质名判）
+                if pristine.contains(where: { ($0.name ?? "").lowercased() == "m_ext_plate" }) { continue }
                 // 氛围灯光带（v73）：独立几何 + 专用材质，不走外观重建
                 //（光带建于 setupModelState，晚于 capturePristine，本就没有 pristine
                 // 副本会被上面的 guard 挡下；这里按名显式跳过做双保险）
-                if nodeName.hasPrefix("ambientstrip") { continue }
+                if ownName.hasPrefix("ambientstrip") { continue }
                 // 发动机舱盖板（v85）：代码自建几何 + 自建材质（setupEngineBay，
                 // 建于 setupModelState 的机盖 rig 之后、晚于 capturePristine，
                 // 同样没有 pristine 副本会被 guard 挡下，这里按名跳过做双保险）
-                if nodeName.hasPrefix("enginebay") { continue }
+                if ownName.hasPrefix("enginebay") { continue }
                 // 车灯（v78）：灯几何挂的是自建材质（setupLampMaterials），与光带
                 // 同等对待——按 token 跳过，重建永不碰（关灯外观由自建材质的
                 // pristine 搬运保证，发光只归 applyLampState）
@@ -1509,7 +1623,9 @@ private struct SceneCarView: UIViewRepresentable {
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
-                let nodeName = (node.name ?? "").lowercased()
+                // v176：灯 token 按分类键判（PRO = 祖先路径，语义在
+                // HeadLamp_Glass 等祖先组名上；艾瑞泽8 = 自身名不变）
+                let nodeName = classificationKey(for: node, root: root)
                 let isHead = Self.headlightTokens.contains(where: { nodeName.contains($0) })
                 let isTail = Self.taillightTokens.contains(where: { nodeName.contains($0) })
                 guard isHead || isTail else { continue }
@@ -3080,12 +3196,15 @@ enum WidgetCarRender {
         if kind == .arrizo8 {
             pivot.scale = SCNVector3(base, base * 0.93, base * 1.04)
         }
-        // v175：牌照贴图是艾瑞泽8 图集专用逻辑，PRO 跳过（rig
-        // 落位已在 prepareWidgetPivot → setupModelState 内按
-        // kind 分流完成，PRO 走 setupModelStatePro 等价路径；
-        // stance 低趴同为艾瑞泽8 实测修正，PRO 不套用）
+        // 牌照：艾瑞泽8 走图集逻辑；PRO 走单纹理整图替换（v176，
+        // applyPlateTexturePro）。rig 落位已在 prepareWidgetPivot
+        // → setupModelState 内按 kind 分流完成，PRO 走
+        // setupModelStatePro 等价路径；stance 低趴同为艾瑞泽8
+        // 实测修正，PRO 不套用
         if kind == .arrizo8 {
             _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
+        } else if kind == .arrizo8pro {
+            _ = SceneCarView.applyPlateTexturePro(to: pivot, text: plate)
         }
         scene.rootNode.addChildNode(pivot)
         let cam = SCNNode()
