@@ -356,12 +356,44 @@ final class AppStore: ObservableObject {
                 condition = try await CheryAPI.getCondition(sess)
             }
         } catch {
+            // v168 通道自愈：A 线回 620「请先进行车辆绑定」= 这辆车
+            // 不在 cloudrive 名下——登录时 platform 字段缺失/异型
+            // 导致通道误判的车会在这里探活 NTSP，通了就翻转会话
+            // 通道并落盘（含凭据镜像），用户无感、后续控制/行程/
+            // 组件全部走对线。探活节流 120 秒，免得真故障时每
+            // 3 秒轮询双倍打请求
+            if sess.channel == .cloudrive,
+               let ae = error as? APIError, ae.message.contains("resultCode=620"),
+               lastChannelProbeAt.map({ Date().timeIntervalSince($0) > 120 }) ?? true,
+               let healed = await probeAndFlipToASC(sess) {
+                condition = healed
+                return
+            }
             if let u = error as? UnauthorizedError {
                 noteUnauthorized(u.message, reason: u.reason)
             } else if !silent, !isCancellation(error) {
                 refreshError = (error as? APIError)?.message ?? error.localizedDescription
             }
         }
+    }
+
+    /// v168 通道探活节流戳（见 refresh 内自愈逻辑）
+    private var lastChannelProbeAt: Date?
+
+    /// v168：探活 NTSP 并翻转会话通道。通了才翻——改 channel /
+    /// platform、落盘（saveSession 连带刷新凭据镜像，小组件与
+    /// 控制中心跟着走对线）、补一次 wakeup，返回 NTSP 状态字典；
+    /// 探不通返回 nil，会话原样不动、原 620 照常呈现
+    private func probeAndFlipToASC(_ sess: Session) async -> [String: Any]? {
+        lastChannelProbeAt = Date()
+        var s2 = sess
+        s2.channel = .asc
+        s2.platform = 0
+        guard let c = try? await LionAPI.getCondition(s2) else { return nil }
+        session = s2
+        CheryAPI.saveSession(s2)
+        LionAPI.wakeupIfNeeded(s2)
+        return c
     }
 
     /// 取消类错误判定：连点、切页、视图重建、PIN 流程切换等让宿主 Task 被取消时，

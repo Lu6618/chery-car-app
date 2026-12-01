@@ -238,6 +238,12 @@ enum CheryAPI {
             if let p = v[K.platform] as? NSNumber {
                 platform = p.intValue
                 platformSeen = true
+            } else if let ps = v[K.platform] as? String, let pv = Int(ps) {
+                // v168：个别车型列表项的 platform 是字符串型
+                // （"0"/"1"），强转 NSNumber 失败会误判通道、
+                // 在 A 线吃 620——字符串一并认
+                platform = pv
+                platformSeen = true
             }
             iccid = stringify(v[K.iccid])
             sn = stringify(v[K.sn])
