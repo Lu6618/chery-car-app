@@ -63,8 +63,10 @@ struct UnauthorizedError: LocalizedError {
 
 /// 授权预检三态（v156）：服务不可达与明确拒绝必须分开——前者走
 /// 离线宽限，后者落未授权态，两者混同会把服务抖动误判成未授权
+/// v177：passed 携带服务端下发的到期时间（nil = 长期授权），
+/// 供到期自动提醒排期（AuthExpiryReminder）
 enum AuthCheckResult {
-    case passed
+    case passed(expiresAt: Date?)
     case denied(message: String, reason: String?)
     case unreachable
 }
@@ -537,7 +539,12 @@ enum CheryAPI {
         guard let r = try? await http("\(authService)\(K.authCheckPath)", method: "POST",
                                       headers: ["Content-Type": "application/json"], body: body)
         else { return .unreachable }
-        if r.status == 200 { return .passed }
+        if r.status == 200 {
+            // 到期时间：服务端回 epoch 毫秒（数值或数字字符串），
+            // null / 缺失 = 长期授权（v177 到期提醒的排期输入）
+            let ms = Double(stringify(r.json?[K.expiresAt]))
+            return .passed(expiresAt: ms.map { Date(timeIntervalSince1970: $0 / 1000) })
+        }
         if r.status == 403 {
             let msg = stringify(r.json?[K.message])
             let reason = stringify(r.json?[K.error])

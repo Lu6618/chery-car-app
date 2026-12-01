@@ -64,7 +64,8 @@ struct SettingsView: View {
     @AppStorage("app.widgetPoseYaw") private var poseYaw = 0.0
     @AppStorage("app.widgetPosePitch") private var posePitch = 0.0
     /// v175 展示车型手动覆盖："" = 自动识别 / "arrizo8" /
-    /// "arrizo8pro"（UserDefaults 键 app.displayModelOverride，
+    /// "arrizo8pro" / "tiggo8pro"（v177 追加瑞虎8 PRO；
+    /// UserDefaults 键 app.displayModelOverride，
     /// CarModelKind.displayKind 读取；只换展示模型，不影响车控）
     @AppStorage("app.displayModelOverride") private var displayModelOverride = ""
     @State private var poseDraftYaw = 0.0
@@ -239,6 +240,7 @@ struct SettingsView: View {
                     Text("自动").tag("")
                     Text("艾瑞泽8").tag("arrizo8")
                     Text("艾瑞泽8 PRO").tag("arrizo8pro")
+                    Text("瑞虎8 PRO").tag("tiggo8pro")
                 }
                 .pickerStyle(.segmented)
                 Text("自动按车辆识别，也可手动指定；只换展示模型，不影响车控。")
@@ -248,6 +250,7 @@ struct SettingsView: View {
             .padding(.vertical, 6)
             modelCacheRow(.arrizo8)
             modelCacheRow(.arrizo8pro)
+            modelCacheRow(.tiggo8pro)
             Text("模型文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
@@ -347,11 +350,12 @@ struct SettingsView: View {
     /// 的平实口吻
     private var licenseCard: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("App 里的 3D 车模：艾瑞泽8 来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用；艾瑞泽8 PRO 为奇瑞官方车模。出处和改动说明都列在这里。")
+            Text("App 里的 3D 车模：艾瑞泽8 来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用；艾瑞泽8 PRO 为奇瑞官方车模；瑞虎8 PRO 为 3D66 购置模型。出处和改动说明都列在这里。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
             modelLicenseSection(.arrizo8)
             modelLicenseSection(.arrizo8pro)
+            modelLicenseSection(.tiggo8pro)
         }
     }
 

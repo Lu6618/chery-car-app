@@ -315,11 +315,14 @@ final class AppStore: ObservableObject {
     func recheckAuthorization() async {
         guard let sess = session else { return }
         switch await CheryAPI.checkAuthorization(sess) {
-        case .passed:
+        case .passed(let expiresAt):
             recordAuthPass(phone: sess.phone)
             unauthorizedMessage = nil
             unauthorizedReason = nil
             authPassed = true
+            // v177：到期自动提醒按本次下发的到期时间重排
+            //（续期自动跟新日期；长期 / 关通知开关时内部收敛）
+            AuthExpiryReminder.reschedule(expiresAt: expiresAt)
         case .denied(let msg, let reason):
             noteUnauthorized(msg, reason: reason)
         case .unreachable:
