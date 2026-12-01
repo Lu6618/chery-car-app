@@ -16,7 +16,7 @@ import UserNotifications
 /// 里独立的「模型缓存」行进入。蓝牙钥匙入口与探针页一并移除。
 /// v138：「卡钳颜色」入口删除（app.caliperColor 已存值与上色代码保留、
 /// 继续生效，只删入口），原位换「灯光设置」——不是 sheet，点按直接循环
-/// 首页外观光照的灯数量（1/2/3 盏，存 app.lightCount，默认 2）。
+/// 首页外观光照的灯数量（1–5 盏，存 app.lightCount，默认 3）。
 struct SettingsView: View {
     @EnvironmentObject private var store: AppStore
     /// v154：车模下载/缓存状态（车型页的缓存管理行与姿态页下载提示订阅它）
@@ -34,7 +34,7 @@ struct SettingsView: View {
     /// 灯光设置（v138）：首页外观光照的灯数量 1/2/3（点按循环，默认 2 =
     /// 现状）；CarShowcase 同键订阅、即时生效。注：app.caliperColor 入口
     /// 已删，但已存值保留、上色照旧（本属性留作存储声明，不再有 UI 写它）
-    @AppStorage("app.lightCount") private var lightCount = 2
+    @AppStorage("app.lightCount") private var lightCount = 3
     @AppStorage("app.amapKey") private var amapKey = ""
     /// 自定义车名（v118）：非空时全 App 显示它（解析出口 CarNameDisplay）
     @AppStorage("app.customCarName") private var customCarName = ""
@@ -200,10 +200,11 @@ struct SettingsView: View {
                     activeSheet = .rim
                 }
                 // v138：原「卡钳颜色」位改「灯光设置」——不弹 sheet，点按
-                // 直接循环灯数量（1 仅环境光 → 2 加主方向光 → 3 再加顶部
-                // 聚光 → 回 1），摘要即当前盏数；卡钳已存颜色继续生效
+                // 直接循环灯数量（v164 扩到 5 盏：1 仅环境光 → 2 加主方向
+                // 光 → 3 再加顶部聚光 → 4 加辅光 → 5 加轮廓光 → 回 1），
+                // 摘要即当前盏数；卡钳已存颜色继续生效
                 menuButton("灯光设置", value: "\(lightCount) 盏") {
-                    lightCount = lightCount % 3 + 1
+                    lightCount = lightCount % 5 + 1
                 }
             }
         }

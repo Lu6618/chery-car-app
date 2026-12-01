@@ -200,7 +200,7 @@ enum PaintChoice: String, CaseIterable {
     var hex: UInt32 {
         switch self {
         case .silver: return 0xB3BAC4
-        case .pearlWhite: return 0xF6F1E7
+        case .pearlWhite: return 0xFAFAF8
         case .graphiteBlack: return 0x0F0F12
         case .crystalGrey: return 0x6B7078
         case .emerald: return 0x214C3D

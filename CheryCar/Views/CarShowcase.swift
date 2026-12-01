@@ -41,7 +41,7 @@ struct CarShowcase: View {
     /// 灯光设置（v138，设置页点按循环）：首页外观光照的灯数量 1/2/3，
     /// 默认 2 = 现状（环境光 + 主方向光）；经 SceneCarView 下发
     /// Coordinator.applyLightCount，即时生效；只管外观页，内饰页不走
-    @AppStorage("app.lightCount") private var lightCount = 2
+    @AppStorage("app.lightCount") private var lightCount = 3
     /// 组件车模姿态（v140，设置页「车模姿态」拖定）：方位 / 俯仰增量，
     /// 默认 (0, 0) = 组件车图出厂取景；经 SceneCarView 透传给离屏
     /// 渲染，首页展示相机不受影响
@@ -275,7 +275,7 @@ private struct SceneCarView: UIViewRepresentable {
     var appearance: ModelAppearance = ModelAppearance()
     /// 灯光设置（v138；app.lightCount，1/2/3，默认 2 = 现状）：updateUIView
     /// 下发 Coordinator.applyLightCount，即时切换外观光照的灯数量
-    var lightCount: Int = 2
+    var lightCount: Int = 3
     /// 组件车模姿态（v140；app.widgetPoseYaw / app.widgetPosePitch，
     /// 设置页「车模姿态」拖定）：只影响小组件车图的离屏渲染机位，
     /// 首页相机不走这里；updateUIView 透传渲染去重，角度变了才重渲
@@ -379,6 +379,30 @@ private struct SceneCarView: UIViewRepresentable {
         spot.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(spot)
         context.coordinator.spotNode = spot
+
+        // v164：灯光扩到 5 盏——4 盏档加辅光（主光对侧前方的弱方向光，
+        // 补暗部、不投阴影），5 盏档再加轮廓光（车尾后上方方向光，
+        // 给车顶/尾线勾边、把车从背景里分出来）。节点常驻、初始 0，
+        // applyLightCount 按档开关（量级：辅光 220 / 轮廓光 380）
+        let fill = SCNNode()
+        fill.light = SCNLight()
+        fill.light?.type = .directional
+        fill.light?.intensity = 0
+        fill.light?.castsShadow = false
+        fill.position = SCNVector3(-6, 5, 6)
+        fill.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(fill)
+        context.coordinator.fillNode = fill
+
+        let rim = SCNNode()
+        rim.light = SCNLight()
+        rim.light?.type = .directional
+        rim.light?.intensity = 0
+        rim.light?.castsShadow = false
+        rim.position = SCNVector3(-2, 7, -8)
+        rim.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(rim)
+        context.coordinator.rimNode = rim
         context.coordinator.applyLightCount(lightCount)
 
         // 镜面反射地面（Lu v33 要求，展厅倒影效果）：SCNFloor 实时反射车身，反射随距离衰减；
@@ -546,7 +570,7 @@ private struct SceneCarView: UIViewRepresentable {
             var pr: CGFloat = 0, pg: CGFloat = 0, pb: CGFloat = 0, pa: CGFloat = 0
             if PaintChoice.pearlWhite.uiColor.getRed(&pr, green: &pg, blue: &pb, alpha: &pa),
                abs(r - pr) < 0.004, abs(g - pg) < 0.004, abs(b - pb) < 0.004 {
-                return (metalness: 0.12, roughness: 0.24, clearCoat: 1.0, clearCoatRoughness: 0.05)
+                return (metalness: 0.08, roughness: 0.20, clearCoat: 1.0, clearCoatRoughness: 0.05)
             }
         }
         return (metalness: 0.85, roughness: 0.36, clearCoat: 0.0, clearCoatRoughness: 0.0)
@@ -640,11 +664,12 @@ private struct SceneCarView: UIViewRepresentable {
             } else {
                 mat.diffuse.contents = paint
             }
-            // 珍珠白单独一套漆面参数（v163）：原先与其它颜色共用金属度
-            // 0.85 / 粗糙度 0.36，近白色被压成灰金属感、看着像浅灰不像
-            // 珍珠白。珍珠漆本体是暖白珠光层 + 清漆层：基色改暖白
-            // （Theme 珍珠白 0xF6F1E7）、金属度压低保住暖白漫反射、
-            // 粗糙度降低、再加满清漆（clearCoat）出珠光深度与高光。
+            // 珍珠白单独一套漆面参数（v163；v164 按 Lu「不够白」再提白）：
+            // 原先与其它颜色共用金属度 0.85 / 粗糙度 0.36，近白色被压成
+            // 灰金属感、看着像浅灰不像珍珠白。珍珠漆本体是珠光层 +
+            // 清漆层：基色近纯白（Theme 珍珠白 0xFAFAF8）、金属度压低
+            // 保住白色漫反射、粗糙度降低、再加满清漆（clearCoat）
+            // 出珠光深度与高光。
             // 其余颜色参数一字不动（钻石银是 Lu 定版口径）。
             let spec = paintSpec(for: paint)
             mat.metalness.contents = spec.metalness
@@ -934,6 +959,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 强度由 applyLightCount 按档开关；已落地档位（-1 = 尚未落地）
         var keyLightNode: SCNNode?
         var spotNode: SCNNode?
+        var fillNode: SCNNode?
+        var rimNode: SCNNode?
         var appliedLightCount = -1
         private var yaw: Float = 0
         private var lastPanEnd: Date = .distantPast
@@ -1404,17 +1431,21 @@ private struct SceneCarView: UIViewRepresentable {
         /// 色 = 背景色，不拉地平线色块）
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
         /// 只遍历 carPivot，天然不碰
-        /// 灯光设置（v138）：首页外观光照的灯数量——1 = 仅环境光（环境反射
-        /// + 环境光节点），2 = 再加主方向光 600（= v117 起的现状，默认），
-        /// 3 = 再加回顶部聚光 400（v117 删除前的原量级）。设置页点按循环
-        /// 切换，经 updateUIView 下发、按值去重、即时生效；只管首页外观
-        /// 场景，内饰页（InteriorSceneView）光照不走这里。
+        /// 灯光设置（v138；v164 扩到 5 盏、默认 3）：首页外观光照的灯
+        /// 数量——1 = 仅环境光（环境反射 + 环境光节点），2 = 再加主方向
+        /// 光 600（= v117 起的现状），3 = 再加回顶部聚光 400（v117 删除
+        /// 前的原量级），4 = 再加辅光 220（对侧补暗部），5 = 再加轮廓
+        /// 光 380（后上勾边）。设置页点按循环切换，经 updateUIView
+        /// 下发、按值去重、即时生效；只管首页外观场景，内饰页
+        /// （InteriorSceneView）光照不走这里。
         func applyLightCount(_ n: Int) {
-            let count = min(max(n, 1), 3)
+            let count = min(max(n, 1), 5)
             guard count != appliedLightCount else { return }
             appliedLightCount = count
             keyLightNode?.light?.intensity = count >= 2 ? 600 : 0
             spotNode?.light?.intensity = count >= 3 ? 400 : 0
+            fillNode?.light?.intensity = count >= 4 ? 220 : 0
+            rimNode?.light?.intensity = count >= 5 ? 380 : 0
         }
 
         func applyBackground(bg: UIColor, view: SCNView) {
@@ -2613,6 +2644,24 @@ enum WidgetCarRender {
         spot.position = SCNVector3(0, 9, 2.5)
         spot.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(spot)
+        // v164：4/5 盏档与首页同口径（辅光 / 轮廓光，量级按组件主光
+        // 700 的比例略放大：260 / 440）
+        let fill = SCNNode()
+        fill.light = SCNLight()
+        fill.light?.type = .directional
+        fill.light?.intensity = lightCount >= 4 ? 260 : 0
+        fill.light?.castsShadow = false
+        fill.position = SCNVector3(-6, 5, 6)
+        fill.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(fill)
+        let rim = SCNNode()
+        rim.light = SCNLight()
+        rim.light?.type = .directional
+        rim.light?.intensity = lightCount >= 5 ? 440 : 0
+        rim.light?.castsShadow = false
+        rim.position = SCNVector3(-2, 7, -8)
+        rim.look(at: SCNVector3(0, 0, 0))
+        scene.rootNode.addChildNode(rim)
         let shadowMat = SCNMaterial()
         shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
         shadowMat.lightingModel = .constant
