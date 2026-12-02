@@ -189,7 +189,7 @@ struct SettingsView: View {
             sheetContent(kind)
         }
         .sheet(item: $diagShareItem) { item in
-            ModelShareSheet(url: item.url)
+            ModelShareSheet(urls: item.urls)
         }
         .alert("导出失败", isPresented: $diagErrorPresented) {
             Button("好", role: .cancel) {}
@@ -399,8 +399,8 @@ struct SettingsView: View {
         ModelDiagnostics.export(paint: paint, appearance: appearance) { result in
             diagExporting = false
             switch result {
-            case .success(let url):
-                diagShareItem = ModelDiagnostics.ShareItem(url: url)
+            case .success(let urls):
+                diagShareItem = ModelDiagnostics.ShareItem(urls: urls)
             case .failure(let err):
                 diagError = err.message
                 diagErrorPresented = true

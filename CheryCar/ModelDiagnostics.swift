@@ -1,12 +1,14 @@
 import SwiftUI
 import UIKit
 
-/// 车模诊断导出（v181）：设置页「模型缓存」里的「导出车模诊断」
-/// 入口驱动。把本机已下载的每个车模在后台队列逐个离屏加载、
-/// 按首页同管线重建外观（实现在 CarShowcase.diagnosticReport），
-/// 把每个 geometry 节点的「导入后节点名 / 分类键 / 原始材质名 /
-/// 命中分支 / 重建后材质参数」汇总成一份 txt，落临时目录后交
-/// 系统分享面板发回。
+/// 车模诊断导出（v181 建，v182 加渲染矩阵）：设置页「模型缓存」
+/// 里的「导出车模诊断」入口驱动。把本机已下载的每个车模在后
+/// 台队列逐个离屏加载、按首页同管线重建外观（实现在
+/// CarShowcase.diagnosticReport），把每个 geometry 节点的
+/// 「导入后节点名 / 分类键 / 原始材质名 / 命中分支 / 重建后材质
+/// 参数」汇总成一份 txt；v182 起再用同一份建场代码离屏渲染
+/// 一组对照图（CarShowcase.diagnosticRenderMatrix），txt 与
+/// PNG 落临时目录后一起交系统分享面板发回。
 ///
 /// 为什么要这份东西：PRO 的玻璃与内饰镀铬、虎八后玻璃在
 /// 178–180 三轮都是「离线镜像验过、真机落空」——离线只能看到
@@ -18,17 +20,18 @@ enum ModelDiagnostics {
         let message: String
     }
 
-    /// 分享面板的 Identifiable 载荷（.sheet(item:) 用）
+    /// 分享面板的 Identifiable 载荷（.sheet(item:) 用）：
+    /// v182 起 = 诊断 txt + 渲染矩阵 PNG 一组文件
     struct ShareItem: Identifiable {
         let id = UUID()
-        let url: URL
+        let urls: [URL]
     }
 
-    /// 后台生成诊断 txt；completion 恒在主队列回调。
+    /// 后台生成诊断 txt 与渲染矩阵图；completion 恒在主队列回调。
     /// 没有任何已下载车模 / 全部加载失败 / 写盘失败 → failure
     /// 带中文原因，设置页直接弹给用户
     static func export(paint: UIColor, appearance: ModelAppearance,
-                       completion: @escaping (Result<URL, ExportError>) -> Void) {
+                       completion: @escaping (Result<[URL], ExportError>) -> Void) {
         let kinds = CarModelKind.allCases.filter {
             ModelStore.cachedFileURL(for: $0) != nil
         }
@@ -40,6 +43,12 @@ enum ModelDiagnostics {
         DispatchQueue.global(qos: .userInitiated).async {
             var text = header(paint: paint, appearance: appearance)
             var okCount = 0
+            var imageURLs: [URL] = []
+            let stamp: String = {
+                let df = DateFormatter()
+                df.dateFormat = "yyyyMMdd-HHmmss"
+                return df.string(from: Date())
+            }()
             for kind in kinds {
                 guard let url = ModelStore.cachedFileURL(for: kind) else { continue }
                 do {
@@ -51,6 +60,24 @@ enum ModelDiagnostics {
                 } catch {
                     text += "\n============================================================\n"
                     text += "模型：\(kind.displayName)（kind=\(kind.rawValue)）——加载失败：\(error.localizedDescription)\n"
+                    continue
+                }
+                // v182 渲染矩阵：与 txt 同批产出、一起分享
+                let shots = CarShowcase.diagnosticRenderMatrix(
+                    kind: kind, fileURL: url, paint: paint,
+                    appearance: appearance)
+                if !shots.isEmpty {
+                    text += "渲染矩阵（\(kind.displayName)）："
+                        + shots.map { "\($0.name).png" }.joined(separator: "、")
+                        + "\n"
+                    for shot in shots {
+                        guard let data = shot.image.pngData() else { continue }
+                        let u = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("\(shot.name)-\(stamp).png")
+                        if (try? data.write(to: u)) != nil {
+                            imageURLs.append(u)
+                        }
+                    }
                 }
             }
             guard okCount > 0 else {
@@ -60,10 +87,8 @@ enum ModelDiagnostics {
                 }
                 return
             }
-            let df = DateFormatter()
-            df.dateFormat = "yyyyMMdd-HHmmss"
             let fileURL = FileManager.default.temporaryDirectory
-                .appendingPathComponent("车模诊断-\(df.string(from: Date())).txt")
+                .appendingPathComponent("车模诊断-\(stamp).txt")
             do {
                 try text.write(to: fileURL, atomically: true, encoding: .utf8)
             } catch {
@@ -73,7 +98,9 @@ enum ModelDiagnostics {
                 }
                 return
             }
-            DispatchQueue.main.async { completion(.success(fileURL)) }
+            DispatchQueue.main.async {
+                completion(.success([fileURL] + imageURLs))
+            }
         }
     }
 
@@ -88,21 +115,23 @@ enum ModelDiagnostics {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         paint.getRed(&r, green: &g, blue: &b, alpha: &a)
         return """
-        瑞云智行 · 车模诊断导出（v181）
+        瑞云智行 · 车模诊断导出（v182）
         App 版本：\(short) (\(build))
         导出时间：\(df.string(from: Date()))
         用户外观设置：车漆 color(\(String(format: "%.3f", r)),\(String(format: "%.3f", g)),\(String(format: "%.3f", b))) · 内饰=\(appearance.interior.rawValue) · 氛围灯=\(appearance.ambient.rawValue) · 轮毂=\(appearance.rim.rawValue) · 卡钳=\(appearance.caliper.rawValue)
         说明：每个已下载车模按首页同管线（归一化 → 捕获原始材质 → 外观重建）离屏跑一遍，逐几何节点记录 SceneKit 导入后的真实节点名、分类键、原始材质名、命中的分类分支与重建后的材质参数。
+        渲染矩阵（v182 新增，随本 txt 一起分享的 diag-*.png）：同一台手机上用与组件车图同一份建场代码离屏渲染，逐项开关渲染栈因素——A 原样复刻；B 关相机后期（HDR/曝光自适应/bloom）；C 玻璃去环境反射；D 玻璃不写深度；E 玻璃 transparency 强制 0.20。角度 top=俯视、rear=后 3/4。艾瑞泽8 只出 A（真机已验正常的对照基线）。
         """
     }
 }
 
-/// 系统分享面板（UIActivityViewController 的 SwiftUI 包装）
+/// 系统分享面板（UIActivityViewController 的 SwiftUI 包装）：
+/// v182 起分享一组文件（诊断 txt + 渲染矩阵 PNG）
 struct ModelShareSheet: UIViewControllerRepresentable {
-    let url: URL
+    let urls: [URL]
 
     func makeUIViewController(context: Context) -> UIActivityViewController {
-        UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        UIActivityViewController(activityItems: urls, applicationActivities: nil)
     }
 
     func updateUIViewController(_ controller: UIActivityViewController,

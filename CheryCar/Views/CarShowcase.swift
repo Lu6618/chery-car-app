@@ -4481,4 +4481,122 @@ extension CarShowcase {
         lines.append("（注：分支为「跳过-灯组」的节点，首页最终由 setupLampMaterials 以原始材质副本新建灯材质、参数照原始抄；上表「重建后」为外观重建阶段结束时的材质，关灯外观与原始材质一致。）")
         return lines.joined(separator: "\n")
     }
+
+    /// v182 渲染矩阵诊断：181 的材质级诊断已证明三车型分类与
+    /// 材质参数在真机全部正确（PRO 玻璃 transparency 0.450、
+    /// 内饰 lift 1.8、虎八 M094 命中玻璃拦截），但真机首页玻璃
+    /// 仍不透——断点只能在渲染层。本函数用与组件车图 / 姿态预览
+    /// 完全同一份建场代码（WidgetCarRender.buildScene：归一化 →
+    /// 外观重建 → rig 落位 → 同口径灯光 / 环境 / HDR 相机栈）在
+    /// 本机离屏渲染一组对照图，逐项开关渲染栈嫌疑因素：
+    ///   A 原样复刻（基线）
+    ///   B 关相机后期（HDR / 曝光自适应 / bloom 全关）
+    ///   C 玻璃去环境反射（reflective=nil、fresnel 回默认）
+    ///   D 玻璃不写深度（writesToDepthBuffer=false）
+    ///   E 玻璃 transparency 强制 0.20（透射下限探针）
+    /// 每变体两角度：top（俯视，PRO 真机结论角度）与 rear
+    /// （后 3/4，虎八后玻璃角度）。艾瑞泽8 玻璃在真机首页已验
+    /// 正常，只出 A 作对照基线。图随 txt 一起分享回传，对照
+    /// 哪一变体起效即可锁定渲染层断点。首页活场景代码不因此
+    /// 改动——先拿图定性，再定点修。
+    /// 在后台队列调用；返回 (文件名基, 图) 列表。
+    static func diagnosticRenderMatrix(kind: CarModelKind, fileURL: URL,
+                                       paint: UIColor,
+                                       appearance: ModelAppearance)
+        -> [(name: String, image: UIImage)] {
+        let closedState = CarModelState(
+            doors: [false, false, false, false],
+            windows: [0, 0, 0, 0], sunroof: 0, trunkOpen: false,
+            lightsOn: false, mirrorsFolded: false)
+        guard let built = WidgetCarRender.buildScene(
+            modelURL: fileURL, paint: paint, plate: "",
+            appearance: appearance, lightCount: 3,
+            state: closedState) else { return [] }
+        let scene = built.scene
+        // 背景换首页深底口径（buildScene 默认白底会冲淡玻璃对照）
+        scene.background.contents = UIColor(red: 0.137, green: 0.137,
+                                            blue: 0.153, alpha: 1)
+        // 玻璃材质集合：重建后全场只有玻璃分支材质 transparency<1
+        // 且走 PBR（灯组 / 牌照 / 光带均不满足），按此口径收集
+        var glass: [SCNMaterial] = []
+        var seen = Set<ObjectIdentifier>()
+        scene.rootNode.enumerateChildNodes { node, _ in
+            guard let geo = node.geometry else { return }
+            for m in geo.materials
+            where m.transparency < 0.99 && m.lightingModel == .physicallyBased {
+                if seen.insert(ObjectIdentifier(m)).inserted {
+                    glass.append(m)
+                }
+            }
+        }
+        guard !glass.isEmpty else { return [] }
+        let savedGlass: [(reflective: Any?, fresnel: CGFloat,
+                          depth: Bool, transparency: CGFloat)] =
+            glass.map { ($0.reflective.contents, $0.fresnelExponent,
+                        $0.writesToDepthBuffer, $0.transparency) }
+        let cam = built.cam
+        let camera = cam.camera
+        let savedCam: (hdr: Bool, adapt: Bool, bloom: CGFloat)? =
+            camera.map { ($0.wantsHDR, $0.wantsExposureAdaptation,
+                          $0.bloomIntensity) }
+        let renderer = SCNRenderer(device: nil, options: nil)
+        renderer.scene = scene
+        renderer.pointOfView = cam
+        let size = CGSize(width: 640, height: 640)
+        func snap() -> UIImage? {
+            _ = renderer.snapshot(atTime: 0, with: size,
+                                  antialiasingMode: .multisampling4X)
+            return renderer.snapshot(atTime: CACurrentMediaTime(),
+                                     with: size,
+                                     antialiasingMode: .multisampling4X)
+        }
+        let angles: [(String, SCNVector3, SCNVector3, SCNVector3)] = [
+            ("top", SCNVector3(1.2, 8.6, 1.6), SCNVector3(0, 0, 0),
+             SCNVector3(0, 0, 1)),
+            ("rear", SCNVector3(4.0, 2.4, -6.0), SCNVector3(0, 0.55, 0),
+             SCNVector3(0, 1, 0)),
+        ]
+        let variants: [String] = kind == .arrizo8
+            ? ["A"] : ["A", "B", "C", "D", "E"]
+        var out: [(name: String, image: UIImage)] = []
+        for v in variants {
+            switch v {
+            case "B":
+                camera?.wantsHDR = false
+                camera?.wantsExposureAdaptation = false
+                camera?.bloomIntensity = 0
+            case "C":
+                for m in glass {
+                    m.reflective.contents = nil
+                    m.fresnelExponent = 1.0
+                }
+            case "D":
+                for m in glass { m.writesToDepthBuffer = false }
+            case "E":
+                for m in glass { m.transparency = 0.20 }
+            default:
+                break
+            }
+            for (angleName, pos, target, up) in angles {
+                SceneCarView.Coordinator.setCamera(cam, position: pos,
+                                                   target: target, up: up)
+                if let img = snap() {
+                    out.append(("diag-\(kind.rawValue)-\(v)-\(angleName)", img))
+                }
+            }
+            // 还原基线，变体间互不污染
+            if let s = savedCam {
+                camera?.wantsHDR = s.hdr
+                camera?.wantsExposureAdaptation = s.adapt
+                camera?.bloomIntensity = s.bloom
+            }
+            for (i, m) in glass.enumerated() {
+                m.reflective.contents = savedGlass[i].reflective
+                m.fresnelExponent = savedGlass[i].fresnel
+                m.writesToDepthBuffer = savedGlass[i].depth
+                m.transparency = savedGlass[i].transparency
+            }
+        }
+        return out
+    }
 }
