@@ -270,6 +270,14 @@ extension CarModelState {
 /// 以原始材质副本为底新建材质对象整体替换 geo.materials，不再原地改已渲染材质）。
 struct ModelAppearance: Equatable {
     var glassTint: Double = 0.92     // 玻璃不透明度：v89 起固定此值（设置项已删）
+    /// 内饰亮度下限补偿（v180）：PRO / 虎八的座舱在玻璃后读作
+    /// 纯黑（Lu 验收标准 = 透过玻璃能看到内饰），单降玻璃
+    /// transparency 不够时靠它把内饰「送」出玻璃——带贴图件走
+    /// diffuse.intensity 放大、无贴图平色件按同倍数抬 0.07 基
+    /// 色。只由 rebuildAppearance 按车型注入（首页 / 组件场景），
+    /// 默认 1.0 = 不补偿；内饰页用默认外观 + 艾瑞泽8 口径，
+    /// 永远 1.0、其管线不受影响
+    var interiorLift: Double = 1.0
     var interior: InteriorTint = .original
     var ambient: AmbientColor = .off
     var rim: RimColor = .silver
@@ -344,6 +352,14 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
+        // v180 画质：HDR + 曝光自适应 + 保守 bloom——阈值 1.0 只
+        // 让超过亮度 1 的高光（车灯 / 漆面软箱高光点）溢出一点，
+        // 强度 0.35、模糊半径 8 保持克制，避免整体发灰
+        camNode.camera?.wantsHDR = true
+        camNode.camera?.wantsExposureAdaptation = true
+        camNode.camera?.bloomThreshold = 1.0
+        camNode.camera?.bloomIntensity = 0.35
+        camNode.camera?.bloomBlurRadius = 8.0
         // 初始 FOV 在创建时就按屏幕宽高比定死（与 updateUIView 里同一公式）：
         // 只靠 updateUIView 校正时，从子页返回会重建整个首页视图，可能等不到第二次
         // 更新，FOV 停在 SCNCamera 默认值上——默认模型大小就变了（Lu 报的 bug，v45 修）
@@ -607,9 +623,9 @@ private struct SceneCarView: UIViewRepresentable {
     /// v73 起氛围灯不在这里落地：真实艾瑞泽8 是环绕式细光带（仪表台贯穿四门），
     /// 不是整面内饰发光——光带是独立几何 + 专用材质，由 Coordinator 的
     /// setupAmbientStrips / updateAmbientStrips 驱动，本函数不碰任何 emission。
-    /// 车漆材质参数（v163）：按所选漆色查表——只有珍珠白是特例
-    /// （低金属 + 清漆层，见 paint 分支注释），其余颜色返回全 App
-    /// 一直在用的定版参数。按颜色分量比对（paint 一路传的都是
+    /// 车漆材质参数（v163）：按所选漆色查表——珍珠白是特例
+    /// （低金属 + 满清漆层，见 paint 分支注释），其余颜色用定版
+    /// 金属度 / 粗糙度 + v180 补的清漆层（见函数尾注）。按颜色分量比对（paint 一路传的都是
     /// PaintChoice.uiColor 的原值），不改任何调用链签名。
     private static func paintSpec(for paint: UIColor)
         -> (metalness: CGFloat, roughness: CGFloat, clearCoat: CGFloat, clearCoatRoughness: CGFloat) {
@@ -621,13 +637,18 @@ private struct SceneCarView: UIViewRepresentable {
                 return (metalness: 0.08, roughness: 0.20, clearCoat: 1.0, clearCoatRoughness: 0.05)
             }
         }
-        return (metalness: 0.85, roughness: 0.36, clearCoat: 0.0, clearCoatRoughness: 0.0)
+        // v180 反射调校：非珍珠白补一层清漆（0.6 / 粗糙 0.12）——
+        // 基色层金属度 / 粗糙度定版不动，清漆层负责把新环境图的
+        // 影棚长条软箱在车身上拉出长反射带（珍珠白仍走上方特例
+        // 的满清漆口径，互不影响）
+        return (metalness: 0.85, roughness: 0.36, clearCoat: 0.6, clearCoatRoughness: 0.12)
     }
 
     /// 玻璃材质统一构造（v177）：三款车型（艾瑞泽8 / 艾瑞泽8 PRO /
     /// 瑞虎8 PRO）的全部玻璃件共用这一份参数——艾瑞泽8 的玻璃
     /// 口径（v68 定版：太阳膜质感，近黑带蓝、不透明度钳制
-    /// [0.55, 0.98]、透明模式 .aOne、双面渲染防角度消失）。
+    /// [0.45, 0.98]（v180 下限 0.55 → 0.45，见函数内注）、透明
+    /// 模式 .aOne、双面渲染防角度消失）。
     /// 此前 PRO 材质段与通用链各有一份数值相同的手抄副本，Lu
     /// 要求三车型玻璃逐项一致，抽共用构造从源头杜绝再分叉：
     /// 玻璃分支只许调它，不许再在别处写玻璃参数字面量。
@@ -636,10 +657,20 @@ private struct SceneCarView: UIViewRepresentable {
         mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
         mat.metalness.contents = 0.2
         mat.roughness.contents = 0.06
-        mat.transparency = CGFloat(min(max(appearance.glassTint, 0.55), 0.98))
+        // v180：钳制下限 0.55 → 0.45——PRO 的 glassTint 本版定
+        // 0.45，下限不放行则被钳回、等于没降（艾瑞泽8 0.92 /
+        // 虎八定值均在原区间内，不受影响）
+        mat.transparency = CGFloat(min(max(appearance.glassTint, 0.45), 0.98))
         mat.transparent.contents = nil
         mat.transparencyMode = .aOne
         mat.isDoubleSided = true
+        // v180 玻璃反射质感（画质提升，三车型共用同一构造）：
+        // 此前玻璃只有漫反射 + IBL，斜射角读不出反光、像黑塑
+        // 料。reflective 挂与场景 lightingEnvironment 同一份影棚
+        // 环境图、fresnelExponent 1.6 让反光随视角增强——掠射角
+        // 映出软箱长带、读得出是玻璃。transparency 口径不动
+        mat.reflective.contents = Self.environmentImage()
+        mat.fresnelExponent = 1.6
     }
 
     private static func applyAppearance(to mat: SCNMaterial, nodeName: String, paint: UIColor,
@@ -662,6 +693,25 @@ private struct SceneCarView: UIViewRepresentable {
         let matName = (mat.name ?? "").lowercased()
         if matName.contains("m_ext_plate") {
             // 牌照归 applyPlateTexturePro 整图替换，这里保持原样
+            return false
+        }
+        if nodeName.contains("chromeplastic") && nodeName.contains("internal") {
+            // v180 内饰镀铬压暗改判路径：v179 判「材质名含
+            // internal」，真机零效果——SceneKit 导入后的 pristine
+            // 材质名与 USD 侧不一致（与虎八 M087 同一种导入漂移
+            // 病）。PRO 分类键本就是祖先链全路径，内饰镀铬件全在
+            // *_ChromePlastic_Internal 组下：路径同含 chromeplastic
+            // + internal 即压暗、不再依赖材质名，并抢在 steering
+            // 等节点名分支之前（_______050 在方向盘组下、v179 被
+            // steering 分支截走）。离线最坏情形模拟（材质名全部
+            // 丢失）差分：仅那 8 个 Car_ChromePlastic_Internal 件
+            // 翻暗，外饰镀铬（路径走 *_External 组）与其它分支零
+            // 变化；虎八 / 艾瑞泽8 分类键不含 chromeplastic，本
+            // 分支永不触发（同模拟核过）
+            mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
+            mat.metalness.contents = 0.1
+            mat.roughness.contents = 0.55
+            mat.transparency = 1.0
             return false
         }
         if nodeName.contains("mirrorglass") || nodeName.contains("mirrorlens") {
@@ -718,10 +768,12 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if nodeName.contains("steering") {
+            // v180 内饰提亮（interiorLift，默认 1.0 时与原口径逐值相同）
             if hasTexture(mat) {
                 mat.multiply.contents = appearance.interior.uiColor
+                mat.diffuse.intensity = CGFloat(appearance.interiorLift)
             } else {
-                mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+                mat.diffuse.contents = UIColor(white: CGFloat(min(0.07 * appearance.interiorLift, 1.0)), alpha: 1)
             }
             mat.metalness.contents = 0.0
             mat.roughness.contents = 0.9
@@ -752,6 +804,9 @@ private struct SceneCarView: UIViewRepresentable {
             mat.roughness.contents = spec.roughness
             mat.clearCoat.contents = spec.clearCoat
             mat.clearCoatRoughness.contents = spec.clearCoatRoughness
+            // v180 反射调校：reflective 挂共享影棚环境图（与玻璃
+            // 同源），配合清漆层让软箱长带在车身上成形
+            mat.reflective.contents = Self.environmentImage()
             mat.transparency = 1.0
             return true
         }
@@ -760,10 +815,12 @@ private struct SceneCarView: UIViewRepresentable {
             // m_int = 瑞虎8 PRO 的内饰材质名（v177 追加）：虎八
             // 全部内饰件统一绑 M_Int，按名截入内饰组；艾瑞泽8 /
             // PRO 的材质名均不含此子串（离线镜像核过）
+            // v180 内饰提亮（interiorLift，口径同 steering 分支）
             if hasTexture(mat) {
                 mat.multiply.contents = appearance.interior.uiColor
+                mat.diffuse.intensity = CGFloat(appearance.interiorLift)
             } else {
-                mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+                mat.diffuse.contents = UIColor(white: CGFloat(min(0.07 * appearance.interiorLift, 1.0)), alpha: 1)
             }
             mat.metalness.contents = 0.0
             mat.roughness.contents = 0.9
@@ -807,10 +864,12 @@ private struct SceneCarView: UIViewRepresentable {
         // 泽8 节点名经全模型核过、无 steering / caliper 子串
         //（其卡钳件名是 hub_Brake_Disc），不影响现有行为 ——
         if nodeName.contains("steering") {
+            // v180 内饰提亮（interiorLift，口径同 PRO 段 steering 分支）
             if hasTexture(mat) {
                 mat.multiply.contents = appearance.interior.uiColor
+                mat.diffuse.intensity = CGFloat(appearance.interiorLift)
             } else {
-                mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+                mat.diffuse.contents = UIColor(white: CGFloat(min(0.07 * appearance.interiorLift, 1.0)), alpha: 1)
             }
             mat.metalness.contents = 0.0
             mat.roughness.contents = 0.9
@@ -884,9 +943,12 @@ private struct SceneCarView: UIViewRepresentable {
                 // 内饰染色（v70）：multiply 染色，原色 = 白（不变）；
                 // multiply 只能压暗/染色，深色内饰效果更明显。
                 // 预染色贴图缺失/加载失败时 Interior_Map_1 也兜底回这条路，不崩。
+                // v180 内饰提亮（interiorLift）：上方的 Interior_Map_1
+                // 预染色特殊路不叠加（那是艾瑞泽8 口径、lift 恒 1.0）
                 mat.multiply.contents = appearance.interior.uiColor
+                mat.diffuse.intensity = CGFloat(appearance.interiorLift)
             } else {
-                mat.diffuse.contents = UIColor(white: 0.07, alpha: 1)
+                mat.diffuse.contents = UIColor(white: CGFloat(min(0.07 * appearance.interiorLift, 1.0)), alpha: 1)
             }
             // 氛围灯不在此发光（v73）：v72 曾把 emission 写在 Interior_Map_1 整张
             // 座舱贴图上，实机整舱红彤彤一片——真实艾瑞泽8 是环绕细光带，
@@ -912,12 +974,17 @@ private struct SceneCarView: UIViewRepresentable {
             // 清漆层：基色近纯白（Theme 珍珠白 0xFAFAF8）、金属度压低
             // 保住白色漫反射、粗糙度降低、再加满清漆（clearCoat）
             // 出珠光深度与高光。
-            // 其余颜色参数一字不动（钻石银是 Lu 定版口径）。
+            // 其余颜色的金属度 / 粗糙度仍是定版口径（钻石银 Lu
+            // 定版）；v180 仅在 paintSpec 里给它们补了清漆层做
+            // 反射调校，基色层参数不动。
             let spec = paintSpec(for: paint)
             mat.metalness.contents = spec.metalness
             mat.roughness.contents = spec.roughness
             mat.clearCoat.contents = spec.clearCoat
             mat.clearCoatRoughness.contents = spec.clearCoatRoughness
+            // v180 反射调校：reflective 挂共享影棚环境图（与玻璃
+            // 同源），配合清漆层让软箱长带在车身上成形
+            mat.reflective.contents = Self.environmentImage()
             mat.transparency = 1.0
             return true
         }
@@ -1061,50 +1128,82 @@ private struct SceneCarView: UIViewRepresentable {
         }
     }
 
+    /// 环境图缓存（v180）：2048×1024 绘制不便宜，且首页 /
+    /// WidgetCarRender / 玻璃与漆面的 reflective 共用同一份，
+    /// 生成一次后全程复用同一实例
+    private static var environmentImageCache: UIImage?
+
     static func environmentImage() -> UIImage {
-        // v173 三面柔光环境（Lu 定：车身只反射光线、不反射灯盏）：
-        // 旧版是暗底 + 一条窄亮带，亮带会在车顶/引擎盖上映出一条
-        // 明确的「灯带」形状。新版 1024×512 等距圆柱图：暗色影棚
-        // 底 + 正/左/右三个大面积径向柔光团（约 120° 方位间隔、
-        // 边缘全羽化、彼此交叠）+ 顶部一团宽 glow——漆面只留下
-        // 宽而软的光泽起伏，没有任何灯具形状。柔光团横向按周期
-        // 各画三份，保证等距图接缝处连续
-        let size = CGSize(width: 1024, height: 512)
+        if let cached = environmentImageCache { return cached }
+        let img = makeEnvironmentImage()
+        environmentImageCache = img
+        return img
+    }
+
+    private static func makeEnvironmentImage() -> UIImage {
+        // v180 影棚布光重做（Lu 点单的画质提升，最大杠杆；推翻
+        // v173「只反射光线、不反射灯盏」的柔光团口径）：汽车影棚
+        // 经典布光的等距圆柱图 2048×1024——深色影棚底 + 顶部一
+        // 条全宽长条软箱（车顶 / 引擎盖 / 车身侧面拉出长反射带）
+        // + 左右两条竖软箱（侧围与玻璃的掠射反光）+ 正前方宽柔
+        // 光 + 地面反弹微光。软箱全部用 CTM 拉伸的径向渐变画：
+        // 外层大羽化 + 内核亮带，边缘全软、没有灯具硬边形状。
+        // 首页 lightingEnvironment 与 WidgetCarRender 建场共用
+        // 本函数（同源同步）；玻璃 / 漆面的 reflective 亦挂它
+        let size = CGSize(width: 2048, height: 1024)
         let renderer = UIGraphicsImageRenderer(size: size)
         return renderer.image { ctx in
             let cg = ctx.cgContext
             let space = CGColorSpaceCreateDeviceRGB()
+            // 深色影棚底：天顶略亮 → 地平线压暗 → 地面近黑
             let baseColors = [
-                UIColor(red: 0.10, green: 0.11, blue: 0.13, alpha: 1).cgColor,
-                UIColor(red: 0.13, green: 0.15, blue: 0.18, alpha: 1).cgColor,
-                UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1).cgColor,
-                UIColor(white: 0.02, alpha: 1).cgColor,
+                UIColor(red: 0.16, green: 0.17, blue: 0.20, alpha: 1).cgColor,
+                UIColor(red: 0.11, green: 0.12, blue: 0.14, alpha: 1).cgColor,
+                UIColor(red: 0.06, green: 0.06, blue: 0.07, alpha: 1).cgColor,
+                UIColor(white: 0.015, alpha: 1).cgColor,
             ] as CFArray
             if let base = CGGradient(colorsSpace: space, colors: baseColors,
-                                     locations: [0.0, 0.45, 0.68, 1.0]) {
+                                     locations: [0.0, 0.42, 0.62, 1.0]) {
                 cg.drawLinearGradient(base, start: CGPoint(x: 0, y: 0),
                                       end: CGPoint(x: 0, y: size.height), options: [])
             }
-            func softGlow(center: CGPoint, radius: CGFloat, alpha: CGFloat) {
+            // 椭圆柔光：径向渐变经 CTM 拉成 (rx, ry) 半径的椭圆，
+            // 中心 alpha 峰值、边缘全羽化到 0
+            func softBox(center: CGPoint, rx: CGFloat, ry: CGFloat, alpha: CGFloat) {
                 let colors = [
-                    UIColor(red: 0.93, green: 0.96, blue: 1.0, alpha: alpha).cgColor,
-                    UIColor(red: 0.93, green: 0.96, blue: 1.0, alpha: 0).cgColor,
+                    UIColor(red: 0.96, green: 0.98, blue: 1.0, alpha: alpha).cgColor,
+                    UIColor(red: 0.96, green: 0.98, blue: 1.0, alpha: 0).cgColor,
                 ] as CFArray
                 guard let grad = CGGradient(colorsSpace: space, colors: colors,
                                             locations: [0.0, 1.0]) else { return }
-                cg.drawRadialGradient(grad, startCenter: center, startRadius: 0,
-                                      endCenter: center, endRadius: radius,
+                cg.saveGState()
+                cg.translateBy(x: center.x, y: center.y)
+                cg.scaleBy(x: rx, y: ry)
+                cg.drawRadialGradient(grad, startCenter: .zero, startRadius: 0,
+                                      endCenter: .zero, endRadius: 1,
                                       options: [.drawsAfterEndLocation])
+                cg.restoreGState()
             }
-            // 顶部宽 glow（漫射天光感）
-            softGlow(center: CGPoint(x: 512, y: -80), radius: 470, alpha: 0.30)
-            // 正 / 左 / 右三团柔光（高度约在地平线之上 35°）
-            for cx in [170.0, 512.0, 854.0] as [CGFloat] {
-                for dx in [-1024.0, 0.0, 1024.0] as [CGFloat] {
-                    softGlow(center: CGPoint(x: cx + dx, y: 150),
-                             radius: 330, alpha: 0.50)
+            // 横向按周期画三份，保证等距图接缝处连续
+            func wrapped(cx: CGFloat, cy: CGFloat, rx: CGFloat, ry: CGFloat, alpha: CGFloat) {
+                for dx in [-2048.0, 0.0, 2048.0] as [CGFloat] {
+                    softBox(center: CGPoint(x: cx + dx, y: cy), rx: rx, ry: ry, alpha: alpha)
                 }
             }
+            // 顶部长条软箱：三段交叠成全宽一条（外层羽化 + 内核亮带）
+            for cx in [341.0, 1024.0, 1707.0] as [CGFloat] {
+                wrapped(cx: cx, cy: 175, rx: 760, ry: 150, alpha: 0.55)
+                wrapped(cx: cx, cy: 175, rx: 700, ry: 62, alpha: 0.75)
+            }
+            // 两侧竖软箱（u = 0.25 / 0.75，方位相隔 180°，略高于地平线）
+            for cx in [512.0, 1536.0] as [CGFloat] {
+                wrapped(cx: cx, cy: 430, rx: 120, ry: 330, alpha: 0.55)
+                wrapped(cx: cx, cy: 430, rx: 48, ry: 300, alpha: 0.70)
+            }
+            // 正前方宽柔光（引擎盖 / 前挡风的面光泽）
+            wrapped(cx: 1024, cy: 400, rx: 560, ry: 210, alpha: 0.32)
+            // 地面反弹微光（车底与轮拱下沿的回光）
+            wrapped(cx: 1024, cy: 905, rx: 900, ry: 130, alpha: 0.10)
         }
     }
 
@@ -1588,13 +1687,30 @@ private struct SceneCarView: UIViewRepresentable {
             // 不同——艾瑞泽8 是浅色带纹理内饰，PRO / 虎八是深色
             // 平色件；同为 glassTint 0.92 时透过玻璃的内饰亮度差
             // 一截，真机上 PRO / 虎八呈「全黑不透」（Lu v178 反
-            // 馈）。其余玻璃参数一律不动，只把这两款的 glassTint
-            // 降到 0.80（透光 8% → 20%），让内饰可见度对齐艾瑞
-            // 泽8 的真机观感。艾瑞泽8 恒用原 appearance，不受影响
+            // 馈）。v180 起按 Lu 验收标准（透过玻璃能看到内饰）
+            // 两条腿一起调：glassTint 往下调 + interiorLift 把
+            // 内饰提亮（v178 0.80 → v179 0.65 → v180 定版见下方
+            // 赋值处注），让内饰可见度对齐艾瑞泽8 的真机观感。
+            // 艾瑞泽8 恒用原 appearance，不受影响
             var effectiveAppearance = appearance
-            if modelKind == .arrizo8pro || modelKind == .tiggo8pro {
-                // v179：0.80 仍被 Lu 判「全车玻璃不透」，一步到位 0.65
-                effectiveAppearance.glassTint = 0.65
+            if modelKind == .arrizo8pro {
+                // v180 定版（Lu 验收标准 = 透过玻璃能看到内饰，
+                // 离线渲染迭代定值）：transparency 0.45 + 内饰提亮
+                // 1.8 两条腿一起上——0.65 真机纯黑、0.50 单腿在
+                // 渲染里刚过线，叠提亮后座椅 / 中控轮廓清楚可读
+                //（v180_pro_top_g45_lift / f34 两张离线图为据）。
+                // 与虎八分开定值是内饰深浅的物理差异，沿用本补偿
+                // 框架（钳制下限已同步放到 0.45）
+                effectiveAppearance.glassTint = 0.45
+                effectiveAppearance.interiorLift = 1.8
+            } else if modelKind == .tiggo8pro {
+                // v180 定版（同 Lu 验收标准，离线渲染迭代）：虎八
+                // 内饰在 App 里是无贴图的平色 0.07（线性空间近黑），
+                // 0.65 / 无提亮时渲染里座椅只剩 faint 轮廓——
+                // transparency 0.55 + 内饰提亮 6.0 后俯视里两排
+                // 座椅 / 方向盘清楚可读（v180_tiggo_top_t2 为据）
+                effectiveAppearance.glassTint = 0.55
+                effectiveAppearance.interiorLift = 6.0
             }
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
@@ -1615,6 +1731,27 @@ private struct SceneCarView: UIViewRepresentable {
                 // 建于 setupModelState 的机盖 rig 之后、晚于 capturePristine，
                 // 同样没有 pristine 副本会被 guard 挡下，这里按名跳过做双保险）
                 if ownName.hasPrefix("enginebay") { continue }
+                // ★ 虎八后风挡整片（v180 整链复核查实）：M094_SpoilerTrim
+                // 名字叫扰流板饰件、绑的又是 M_Ext_Light，却是后风挡
+                // 整片玻璃本体（离线隔离渲染验过：单件即整片曲面；
+                // M087_RearGlass 只是它的框 + 雨刮）——它被
+                // spoilertrim 尾灯 token 误收进灯组：setupLampMaterials
+                // 给它套了灯材质（搬运 pristine 的浅灰漫反射、不透
+                // 明），重建又按灯跳过，玻璃参数对它永远无效——这
+                // 就是 179 改名修「后玻璃」真机无变化的真因（修到
+                // 了框、没修到片）。在此按路径名截住、直接走共享
+                // 玻璃口径；setupLampMaterials 侧有同名拦截防它再
+                // 被收进灯组。判定挂节点名（在祖先链路径里），不
+                // 依赖材质名，导入漂移不影响；此名仅虎八模型有，
+                // 艾瑞泽8 / PRO 无此节点、零影响
+                if nodeName.contains("m094_spoilertrim") {
+                    geo.materials = pristine.map { src in
+                        let m = src.copy() as! SCNMaterial
+                        SceneCarView.applyGlassAppearance(to: m, appearance: effectiveAppearance)
+                        return m
+                    }
+                    continue
+                }
                 // 车灯（v78）：灯几何挂的是自建材质（setupLampMaterials），与光带
                 // 同等对待——按 token 跳过，重建永不碰（关灯外观由自建材质的
                 // pristine 搬运保证，发光只归 applyLampState）
@@ -1713,6 +1850,10 @@ private struct SceneCarView: UIViewRepresentable {
                 // v176：灯 token 按分类键判（PRO = 祖先路径，语义在
                 // HeadLamp_Glass 等祖先组名上；艾瑞泽8 = 自身名不变）
                 let nodeName = classificationKey(for: node, root: root)
+                // 虎八后风挡整片 M094_SpoilerTrim 不是灯（v180 查实，
+                // 详见 rebuildAppearance 侧同名拦截）：不收进灯组，
+                // 免得 applyLampState 把整片后玻璃当尾灯点亮 / 染色
+                if nodeName.contains("m094_spoilertrim") { continue }
                 let isHead = Self.headlightTokens.contains(where: { nodeName.contains($0) })
                 let isTail = Self.taillightTokens.contains(where: { nodeName.contains($0) })
                 guard isHead || isTail else { continue }
@@ -3456,6 +3597,12 @@ enum WidgetCarRender {
         cam.camera = SCNCamera()
         cam.camera?.fieldOfView = 38
         cam.camera?.zFar = 100
+        // v180 画质：与首页相机同口径的 HDR / 曝光 / 保守 bloom
+        cam.camera?.wantsHDR = true
+        cam.camera?.wantsExposureAdaptation = true
+        cam.camera?.bloomThreshold = 1.0
+        cam.camera?.bloomIntensity = 0.35
+        cam.camera?.bloomBlurRadius = 8.0
         scene.rootNode.addChildNode(cam)
         return (scene, cam, worldBounds(of: pivot))
     }
