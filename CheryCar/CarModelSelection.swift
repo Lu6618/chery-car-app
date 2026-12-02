@@ -35,7 +35,7 @@ enum CarModelKind: String, CaseIterable {
         switch self {
         case .arrizo8: return 10_991_055
         case .arrizo8pro: return 15_989_166
-        case .tiggo8pro: return 7_747_969
+        case .tiggo8pro: return 7_746_201
         }
     }
 

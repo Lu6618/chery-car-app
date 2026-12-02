@@ -690,7 +690,8 @@ private struct SceneCarView: UIViewRepresentable {
             mat.transparency = 1.0
             return false
         }
-        if matName.contains("m_ext_glass") || nodeName.contains("glass") || nodeName.contains("windshield") {
+        if matName.contains("m_ext_glass") || nodeName.contains("glass") || nodeName.contains("windshield")
+            || nodeName.contains("rearwindshield") || nodeName.contains("rearglass") || nodeName.contains("rear_glass") {
             // 玻璃：与艾瑞泽8 共用同一构造（v177 抽共用，参数
             // 逐项一致——见 applyGlassAppearance）
             // v178 加固：虎八 M087_RearWindshield 的名字里没有
@@ -699,6 +700,11 @@ private struct SceneCarView: UIViewRepresentable {
             // 让分类不单吊在 SceneKit 导入材质名上（v175 材质
             // 名漂移的教训）。三车型全量离线镜像核过：新增口径
             // 只多命中各车型的风挡件本身，分类计数其余不变
+            // v179 双保险：虎八后风挡模型侧已改名 M087_RearGlass
+            //（自带 "glass" 口径，与其余 11 件玻璃同口径）；代码
+            // 侧再补 "rearwindshield"/"rearglass"/"rear_glass"
+            // 三个显式兜底——最坏情形（导入后材质名丢失）下仅靠
+            // 节点名也必须命中本分支
             applyGlassAppearance(to: mat, appearance: appearance)
             return false
         }
@@ -774,7 +780,14 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if matName.contains("chromeplastic") {
-            if !hasTexture(mat) {
+            // v179：内饰镀铬塑料（Car_ChromePlastic_Internal —— PRO
+            // 车顶控制台 / 内后视镜座 / 出风口饰件等）带浅色源贴图，
+            // 此前「有贴图就原样保留」使它透过前挡风玻璃显成灰色
+            // 碎片（Lu 实报「挡风玻璃上有杂物」，离线分类着色渲染
+            // 已定位：碎片即该件在玻璃上缘的组件）。内饰件一律压
+            // 暗到与无贴图同口径；外饰镀铬（M_Ext_ChromePlastic，
+            // 不带 "internal"）口径不变
+            if !hasTexture(mat) || matName.contains("internal") {
                 mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
             }
             mat.metalness.contents = 0.1
@@ -1580,7 +1593,8 @@ private struct SceneCarView: UIViewRepresentable {
             // 泽8 的真机观感。艾瑞泽8 恒用原 appearance，不受影响
             var effectiveAppearance = appearance
             if modelKind == .arrizo8pro || modelKind == .tiggo8pro {
-                effectiveAppearance.glassTint = 0.80
+                // v179：0.80 仍被 Lu 判「全车玻璃不透」，一步到位 0.65
+                effectiveAppearance.glassTint = 0.65
             }
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
@@ -2761,12 +2775,26 @@ private struct SceneCarView: UIViewRepresentable {
         /// 左 +65° / 右 −65°（离线渲染验证：镜头整体向后折
         /// 平贴门、无黑环、高度不变）
         private func makeMirrorRigTiggoPro(doorPivot: SCNNode, left: Bool) -> MirrorRig? {
-            let parts = geometryNodes(doorPivot).filter {
+            // v179：折叠集加镜框（MirrorFrame）——镜座网格里与
+            // 镜面同心的 5 层框环分量（LF/RF 各 ~257 面）原被当作
+            // 固定镜座留在原位，折叠后在 A 柱旁形成空黑框（Lu
+            // 实报）；v179 模型侧已把它们从 MirrorBase 拆成独立
+            // prim M072_MirrorFrameLF / M111_MirrorFrameRF 并入
+            // 折叠集。框环 bbox 落在镜头两件并集之内，铰链点不变
+            let allParts = geometryNodes(doorPivot).filter {
+                let n = ($0.name ?? "").lowercased()
+                return n.contains("mirrorlens") || n.contains("mirrorhousing") || n.contains("mirrorframe")
+            }
+            guard !allParts.isEmpty else { return nil }
+            // 铰链仍只按镜面 + 镜壳两件的并集求（v178 实证口径）：
+            // 镜框 bbox 比镜壳更靠内 / 更低，全集求铰链会把转轴
+            // 拽偏、改变已验证的折叠落点；镜框只随转、不参与求铰链
+            let hingeParts = allParts.filter {
                 let n = ($0.name ?? "").lowercased()
                 return n.contains("mirrorlens") || n.contains("mirrorhousing")
             }
-            guard !parts.isEmpty else { return nil }
-            let bb = unionBBox(parts, in: doorPivot)
+            let parts = allParts
+            let bb = unionBBox(hingeParts.isEmpty ? parts : hingeParts, in: doorPivot)
             let hinge = SCNVector3(left ? bb.min.x : bb.max.x,
                                    bb.min.y,
                                    bb.max.z - 0.05)
