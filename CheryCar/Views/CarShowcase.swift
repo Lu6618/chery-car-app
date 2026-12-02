@@ -690,9 +690,15 @@ private struct SceneCarView: UIViewRepresentable {
             mat.transparency = 1.0
             return false
         }
-        if matName.contains("m_ext_glass") || nodeName.contains("glass") {
+        if matName.contains("m_ext_glass") || nodeName.contains("glass") || nodeName.contains("windshield") {
             // 玻璃：与艾瑞泽8 共用同一构造（v177 抽共用，参数
             // 逐项一致——见 applyGlassAppearance）
+            // v178 加固：虎八 M087_RearWindshield 的名字里没有
+            // "glass"，此前它进玻璃分支全靠导入材质名
+            // m_ext_glass 一条路——名字口径补上 "windshield"，
+            // 让分类不单吊在 SceneKit 导入材质名上（v175 材质
+            // 名漂移的教训）。三车型全量离线镜像核过：新增口径
+            // 只多命中各车型的风挡件本身，分类计数其余不变
             applyGlassAppearance(to: mat, appearance: appearance)
             return false
         }
@@ -1564,6 +1570,18 @@ private struct SceneCarView: UIViewRepresentable {
         func rebuildAppearance(_ root: SCNNode, paint: UIColor,
                                appearance: ModelAppearance) -> [SCNMaterial] {
             var paintMats: [SCNMaterial] = []
+            // v178 玻璃透光补偿（仅 PRO / 虎八）：三车型玻璃材质
+            // 参数逐项同口径（applyGlassAppearance），但座舱内饰
+            // 不同——艾瑞泽8 是浅色带纹理内饰，PRO / 虎八是深色
+            // 平色件；同为 glassTint 0.92 时透过玻璃的内饰亮度差
+            // 一截，真机上 PRO / 虎八呈「全黑不透」（Lu v178 反
+            // 馈）。其余玻璃参数一律不动，只把这两款的 glassTint
+            // 降到 0.80（透光 8% → 20%），让内饰可见度对齐艾瑞
+            // 泽8 的真机观感。艾瑞泽8 恒用原 appearance，不受影响
+            var effectiveAppearance = appearance
+            if modelKind == .arrizo8pro || modelKind == .tiggo8pro {
+                effectiveAppearance.glassTint = 0.80
+            }
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
@@ -1591,7 +1609,7 @@ private struct SceneCarView: UIViewRepresentable {
                 let fresh = pristine.map { src -> SCNMaterial in
                     let m = src.copy() as! SCNMaterial
                     if SceneCarView.applyAppearance(to: m, nodeName: nodeName,
-                                                    paint: paint, appearance: appearance) {
+                                                    paint: paint, appearance: effectiveAppearance) {
                         paintMats.append(m)
                     }
                     return m
@@ -2604,24 +2622,31 @@ private struct SceneCarView: UIViewRepresentable {
 
         /// PRO 后视镜 rig：前门 pivot 内的 RearviewMirror 节点，
         /// 照 makeMirrorRig 的铰链算法（其几何并集 bbox 的内侧
-        /// 下缘前点）在其父节点下建子 pivot，随门联动；折叠角
-        /// 左 +65° / 右 −65°（同口径）。
+        /// 下缘前点）建子 pivot，随门联动；折叠角左 +65° /
+        /// 右 −65°（艾瑞泽8 标准帧口径）。
+        /// v178 轴修正（真因，离线复刻实证）：v175–v177 的子
+        /// pivot 挂在镜子自己的父节点 Door_XX_External 下——
+        /// 那是官方 GLB 的门组局部帧（Z-up 源帧），它的本地
+        /// Y 在车空间里是纵向轴，绕它转是「翻卷」不是「折
+        /// 叠」：离线按 v177 构造复刻，左镜被卷进车门内、右
+        /// 镜被甩出车外半米——真机两版翻符号都治不好正是轴
+        /// 歪的指纹（同 v75 给艾瑞泽8 镜 pivot 纠轴的教训）。
+        /// 改挂门 pivot（标准帧，与艾瑞泽8 的 makeMirrorRig
+        /// 同构），铰链在门 pivot 空间求；符号随之回到标准
+        /// 口径（左 +65° / 右 −65°，离线渲染验证两镜均向后
+        /// 折平贴门、高度不变）
         private func makeMirrorRigPro(doorPivot: SCNNode, left: Bool) -> MirrorRig? {
-            guard let mirror = firstNode(doorPivot, nameContains: "rearviewmirror"),
-                  let parent = mirror.parent else { return nil }
+            guard let mirror = firstNode(doorPivot, nameContains: "rearviewmirror")
+            else { return nil }
             let geos = geometryNodes(mirror)
             guard !geos.isEmpty else { return nil }
-            let bb = unionBBox(geos, in: parent)
+            let bb = unionBBox(geos, in: doorPivot)
             let hinge = SCNVector3(left ? bb.min.x : bb.max.x,
                                    bb.min.y,
                                    bb.max.z - 0.05)
-            let pivot = makePivot(parent: parent, at: hinge, nodes: [mirror])
-            // v177 方向修正（Lu 176 真机实测：PRO 后视镜折叠
-            // 方向反了）：左右符号整体取反——改前 左 +65° /
-            // 右 −65°，改后 左 −65° / 右 +65°。只改 PRO 的
-            // makeMirrorRigPro，艾瑞泽8 的 makeMirrorRig 不动
+            let pivot = makePivot(parent: doorPivot, at: hinge, nodes: [mirror])
             return MirrorRig(pivot: pivot,
-                             foldedAngle: (left ? Float(-65) : Float(65)) * .pi / 180)
+                             foldedAngle: (left ? Float(65) : Float(-65)) * .pi / 180)
         }
 
         /// 瑞虎8 PRO 语义 rig（v177）：USDZ 的分组与艾瑞泽8 PRO
@@ -2633,11 +2658,13 @@ private struct SceneCarView: UIViewRepresentable {
         /// 套那个公式）。与 PRO 的结构差异只有三处：① 门玻璃
         /// 是门组内的独立网格件（名含 doorglass），不是
         /// WindowGlass 子组；② 后视镜没有 RearviewMirror 总成
-        /// 组，由 MirrorLens + MirrorBase 两件拼 rig；③ 车轮
+        /// 组，由 MirrorLens + MirrorBase 两件拼 rig（v178：
+        /// 镜壳已从混合件拆出为 MirrorHousing，折叠集改
+        /// 为镜头两件、子 pivot 改挂门 pivot 标准帧、符号
+        /// 回标准口径，详见 makeMirrorRigTiggoPro）；③ 车轮
         /// 无独立卡钳件（轮胎 / 轮毂 / 饰圈全在 Roll 组内，
-        /// 随滚）。玻璃升降与后视镜折叠的符号跟随 PRO 的
-        /// v177 修正后惯例（同为根 rotateX 烘焙的转换帧；
-        /// 首测检查项，若真机反了各翻一处符号即可）。引擎盖 /
+        /// 随滚）。玻璃升降符号跟随 PRO 的 v177 修正后惯例
+        ///（同为根 rotateX 烘焙的转换帧）。引擎盖 /
         /// 发动机舱 / 氛围光带是艾瑞泽8 专属，不建
         private func setupModelStateTiggoPro(_ carRoot: SCNNode) {
             // 车灯自建材质（同 PRO：装在 rig 之前；token 表已
@@ -2650,7 +2677,7 @@ private struct SceneCarView: UIViewRepresentable {
             }
 
             // —— 后视镜 pivot（前门 pivot 内拼 MirrorLens +
-            // MirrorBase 两件）——
+            // MirrorHousing 镜头两件，v178）——
             mirrorRigs = []
             for (index, left) in [(0, true), (1, false)] {
                 guard doorRigs.indices.contains(index),
@@ -2714,27 +2741,38 @@ private struct SceneCarView: UIViewRepresentable {
                            glassHeight: glassHeight)
         }
 
-        /// 虎八后视镜 rig：前门组内没有镜总成组，镜面
-        ///（MirrorLens）与镜座（MirrorBase）是两块独立网格，
-        /// 同挂一个子 pivot 折叠（把手 / 镜盖与下饰条是同一块
-        /// 混合件 DoorExteriorTrim，不可拆分、不随折）。铰链
-        /// 算法同 makeMirrorRigPro（两件几何并集 bbox 的内侧
-        /// 下缘前点）；折叠角跟随 PRO v177 修正后符号
-        ///（左 −65° / 右 +65°，首测检查项）
+        /// 虎八后视镜 rig（v178 重做）：折叠集 = 镜头两件——
+        /// 镜面（MirrorLens）+ 镜壳（MirrorHousing）。镜壳
+        /// 原是混合件 DoorExteriorTrim 里与把手 / 下饰条同
+        /// 网格的一块，v177 只折镜面 + 镜座、镜壳留原地，
+        /// 真机呈「黑环外露」（Lu 反馈）；v178 转换管线按
+        /// loose parts 把镜壳分量（LF 212 面 / RF 210 面，
+        /// 空间独立）拆成独立 prim M070_MirrorHousingLF /
+        /// M110_MirrorHousingRF，与镜面同挂一个子 pivot 整
+        /// 体折。镜座（MirrorBase，951 面）不随折：它是含
+        /// A 柱角窗三角板的固定安装结构（实车折叠也只有镜
+        /// 头转、安装座不动）；离线试过三件同折——并集 bbox
+        /// 的前铰链点离镜头太远，65° 摆幅把镜头整颗甩进车
+        /// 门里（渲染实证），故折叠集只取镜头两件，铰链按
+        /// 两件并集 bbox 求（镜头内侧根部）。
+        /// 子 pivot 挂门 pivot（标准帧）而非门组节点——同
+        /// makeMirrorRigPro 的 v178 轴修正：门组是 Z-up 源
+        /// 帧，绕其本地 Y 是翻卷不是折叠。折叠角标准口径
+        /// 左 +65° / 右 −65°（离线渲染验证：镜头整体向后折
+        /// 平贴门、无黑环、高度不变）
         private func makeMirrorRigTiggoPro(doorPivot: SCNNode, left: Bool) -> MirrorRig? {
             let parts = geometryNodes(doorPivot).filter {
                 let n = ($0.name ?? "").lowercased()
-                return n.contains("mirrorlens") || n.contains("mirrorbase")
+                return n.contains("mirrorlens") || n.contains("mirrorhousing")
             }
-            guard let parent = parts.first?.parent,
-                  parts.allSatisfy({ $0.parent === parent }) else { return nil }
-            let bb = unionBBox(parts, in: parent)
+            guard !parts.isEmpty else { return nil }
+            let bb = unionBBox(parts, in: doorPivot)
             let hinge = SCNVector3(left ? bb.min.x : bb.max.x,
                                    bb.min.y,
                                    bb.max.z - 0.05)
-            let pivot = makePivot(parent: parent, at: hinge, nodes: parts)
+            let pivot = makePivot(parent: doorPivot, at: hinge, nodes: parts)
             return MirrorRig(pivot: pivot,
-                             foldedAngle: (left ? Float(-65) : Float(65)) * .pi / 180)
+                             foldedAngle: (left ? Float(65) : Float(-65)) * .pi / 180)
         }
 
         /// 氛围灯光带几何（v73）：真实艾瑞泽8 的氛围灯是一条细光带从仪表台贯穿到
