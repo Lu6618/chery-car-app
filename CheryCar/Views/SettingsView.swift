@@ -78,6 +78,11 @@ struct SettingsView: View {
     /// v141：拖动中切回实时预览，松手直渲完成后切回成品图
     @State private var poseDragging = false
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
+    /// v181 车模诊断导出：生成中 / 待分享文件 / 失败提示
+    @State private var diagExporting = false
+    @State private var diagShareItem: ModelDiagnostics.ShareItem?
+    @State private var diagError: String?
+    @State private var diagErrorPresented = false
 
     /// 结果通知开关的 App Group 落点（与扩展 ControlClient 同组同键）
     private static let notifyGroupID = "group.8c6ed0795f944b89.5"
@@ -183,6 +188,14 @@ struct SettingsView: View {
         .sheet(item: $activeSheet) { kind in
             sheetContent(kind)
         }
+        .sheet(item: $diagShareItem) { item in
+            ModelShareSheet(url: item.url)
+        }
+        .alert("导出失败", isPresented: $diagErrorPresented) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(diagError ?? "")
+        }
     }
 
     // MARK: 车模设置（六个按钮，一行三个）
@@ -255,6 +268,36 @@ struct SettingsView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
                 .padding(.top, 4)
+            // v181 车模诊断导出：车模显示问题（玻璃不透、零件
+            // 发白之类）排查用——把每个已下载车模按首页同管线
+            // 离屏重建，逐零件的分类与材质参数导出成 txt
+            Button {
+                startModelDiagnosticExport()
+            } label: {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("导出车模诊断")
+                            .font(.system(size: 15, weight: .medium))
+                            .foregroundStyle(Color.softWhite)
+                        Text("排查车模显示问题用：导出各零件的分类与材质参数文件，导出后请把文件发回。")
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.dimText)
+                    }
+                    Spacer()
+                    if diagExporting {
+                        ProgressView()
+                            .tint(Color.dimText)
+                    } else {
+                        Image(systemName: "square.and.arrow.up")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(Color.dimText)
+                    }
+                }
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+            .disabled(diagExporting)
             // 素材授权入口（CC BY 4.0 署名页）
             Button {
                 activeSheet = .license
@@ -340,6 +383,29 @@ struct SettingsView: View {
                 .background(Capsule().fill(Color.softWhite.opacity(0.12)))
         }
         .buttonStyle(PressableButtonStyle())
+    }
+
+    /// v181 车模诊断导出启动：外观参数与首页同源（同一批
+    /// @AppStorage 设置），后台生成、完成回主线程弹分享面板；
+    /// 失败原因直接弹给用户，不静默
+    private func startModelDiagnosticExport() {
+        diagExporting = true
+        let paint = (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor
+        let appearance = ModelAppearance(
+            interior: InteriorTint(rawValue: interiorTint) ?? .original,
+            ambient: AmbientColor(rawValue: ambientColor) ?? .off,
+            rim: RimColor(rawValue: rimColor) ?? .silver,
+            caliper: CaliperColor(rawValue: caliperColor) ?? .original)
+        ModelDiagnostics.export(paint: paint, appearance: appearance) { result in
+            diagExporting = false
+            switch result {
+            case .success(let url):
+                diagShareItem = ModelDiagnostics.ShareItem(url: url)
+            case .failure(let err):
+                diagError = err.message
+                diagErrorPresented = true
+            }
+        }
     }
 
     // MARK: 素材授权（v154：CC BY 4.0 署名页）

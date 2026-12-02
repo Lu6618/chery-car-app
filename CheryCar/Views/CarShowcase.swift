@@ -284,6 +284,26 @@ struct ModelAppearance: Equatable {
     var caliper: CaliperColor = .original
 }
 
+/// 车模诊断收集器（v181）：rebuildAppearance 带它跑时逐 geometry
+/// 节点记账——导入后节点名 / 祖先链分类键 / pristine 材质名 /
+/// 命中的分类分支 / 重建后每个材质的关键参数摘要。用途见
+/// ModelDiagnostics（设置页「导出车模诊断」）：PRO 玻璃与内饰
+/// 镀铬在离线镜像里三轮验过、真机三轮落空，本版起改由 App 在
+/// 真机上按首页同管线自查、把 SceneKit 导入后的真实名字与参数
+/// 导出成 txt 回传。不带收集器时（全部现行调用）零行为差。
+final class ModelDiagnosticCollector {
+    struct Entry {
+        var nodeName: String
+        var classKey: String
+        var pristineNames: [String]
+        /// 与 finalSummary 一一对应（逐材质一条）
+        var branches: [String]
+        var finalSummary: [String]
+    }
+    private(set) var entries: [Entry] = []
+    func add(_ e: Entry) { entries.append(e) }
+}
+
 private struct SceneCarView: UIViewRepresentable {
     let modelURL: URL
     let bg: UIColor
@@ -355,10 +375,19 @@ private struct SceneCarView: UIViewRepresentable {
         // v180 画质：HDR + 曝光自适应 + 保守 bloom——阈值 1.0 只
         // 让超过亮度 1 的高光（车灯 / 漆面软箱高光点）溢出一点，
         // 强度 0.35、模糊半径 8 保持克制，避免整体发灰
+        // v181 曝光收敛（虎八整车过曝，Lu 180 真机报）：自动曝光
+        // 在深色页面底上按全帧均值测光、会把曝光大幅上调，与
+        // v180 新环境图的峰值叠加后整车冲白。本版给自适应装上
+        // 限：maximumExposure +0.3 / minimumExposure −0.5（EV），
+        // 只许小幅补偿、不许整档顶亮；bloom 阈值 1.0 → 1.25、
+        // 强度 0.35 → 0.30，只让点亮的车灯与最强高光泛光，
+        // 关灯的灯带与漆面不再泛白。HDR 与自适应本身保留
         camNode.camera?.wantsHDR = true
         camNode.camera?.wantsExposureAdaptation = true
-        camNode.camera?.bloomThreshold = 1.0
-        camNode.camera?.bloomIntensity = 0.35
+        camNode.camera?.minimumExposure = -0.5
+        camNode.camera?.maximumExposure = 0.3
+        camNode.camera?.bloomThreshold = 1.25
+        camNode.camera?.bloomIntensity = 0.30
         camNode.camera?.bloomBlurRadius = 8.0
         // 初始 FOV 在创建时就按屏幕宽高比定死（与 updateUIView 里同一公式）：
         // 只靠 updateUIView 校正时，从子页返回会重建整个首页视图，可能等不到第二次
@@ -673,9 +702,44 @@ private struct SceneCarView: UIViewRepresentable {
         mat.fresnelExponent = 1.6
     }
 
+    /// 诊断导出用（v181）：把一个材质的关键参数压成一行文本——
+    /// 材质名 / transparency / diffuse（颜色分量或贴图尺寸）/
+    /// diffuse.intensity / multiply / metalness / roughness /
+    /// reflective 有无 / clearCoat。真机导出的 txt 靠它逐材质
+    /// 对照离线镜像，定位「离线验过、真机落空」的漂移点
+    static func diagnosticMaterialSummary(_ mat: SCNMaterial) -> String {
+        func fmt(_ v: CGFloat) -> String { String(format: "%.3f", v) }
+        func propText(_ contents: Any?) -> String {
+            guard let contents else { return "nil" }
+            if let color = contents as? UIColor {
+                var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+                if color.getRed(&r, green: &g, blue: &b, alpha: &a) {
+                    return "color(\(fmt(r)),\(fmt(g)),\(fmt(b)),\(fmt(a)))"
+                }
+                return "color(不可解析)"
+            }
+            if let num = contents as? NSNumber { return fmt(num.doubleValue) }
+            if let img = contents as? UIImage {
+                return "贴图(\(Int(img.size.width))x\(Int(img.size.height)))"
+            }
+            return "其他(\(type(of: contents)))"
+        }
+        return "name=\(mat.name ?? "(无名)")"
+            + " transparency=\(fmt(mat.transparency))"
+            + " diffuse=\(propText(mat.diffuse.contents))"
+            + " diffuse.intensity=\(fmt(mat.diffuse.intensity))"
+            + " multiply=\(propText(mat.multiply.contents))"
+            + " metalness=\(propText(mat.metalness.contents))"
+            + " roughness=\(propText(mat.roughness.contents))"
+            + " reflective=\(mat.reflective.contents == nil ? "无" : "有")"
+            + " clearCoat=\(propText(mat.clearCoat.contents))"
+    }
+
     private static func applyAppearance(to mat: SCNMaterial, nodeName: String, paint: UIColor,
-                                        appearance: ModelAppearance) -> Bool {
+                                        appearance: ModelAppearance,
+                                        branch: inout String?) -> Bool {
         mat.lightingModel = .physicallyBased
+        branch = "未命中-保留原样"
         let key = nodeName + "|" + (mat.name ?? "").lowercased()
         // —— v176 艾瑞泽8 PRO 官方模型材质段（包含匹配，排在
         // 通用子串链之前）：v175 用材质名全等匹配，SceneKit
@@ -693,9 +757,11 @@ private struct SceneCarView: UIViewRepresentable {
         let matName = (mat.name ?? "").lowercased()
         if matName.contains("m_ext_plate") {
             // 牌照归 applyPlateTexturePro 整图替换，这里保持原样
+            branch = "牌照材质-保持原样"
             return false
         }
         if nodeName.contains("chromeplastic") && nodeName.contains("internal") {
+            branch = "内饰镀铬压暗(路径)"
             // v180 内饰镀铬压暗改判路径：v179 判「材质名含
             // internal」，真机零效果——SceneKit 导入后的 pristine
             // 材质名与 USD 侧不一致（与虎八 M087 同一种导入漂移
@@ -715,6 +781,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if nodeName.contains("mirrorglass") || nodeName.contains("mirrorlens") {
+            branch = "后视镜镜面"
             // 后视镜镜面：金属反光面（进玻璃分支会变半透、穿帮）。
             // mirrorglass = 艾瑞泽8 PRO 的镜面件名，mirrorlens =
             // 瑞虎8 PRO 的镜面件名（同为镜面、非窗玻璃，同口径）
@@ -725,6 +792,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if matName.contains("m_ext_plastic") {
+            branch = "黑塑料(M_Ext_Plastic)"
             // v177 瑞虎8 PRO 的黑塑料件（绑 M_Ext_Plastic）：必须
             // 在玻璃分支之前按材质截住——其部分件名含 glass
             //（M091_RearGlassTrimBits 是后窗饰条、实为塑料）或
@@ -742,6 +810,7 @@ private struct SceneCarView: UIViewRepresentable {
         }
         if matName.contains("m_ext_glass") || nodeName.contains("glass") || nodeName.contains("windshield")
             || nodeName.contains("rearwindshield") || nodeName.contains("rearglass") || nodeName.contains("rear_glass") {
+            branch = "玻璃"
             // 玻璃：与艾瑞泽8 共用同一构造（v177 抽共用，参数
             // 逐项一致——见 applyGlassAppearance）
             // v178 加固：虎八 M087_RearWindshield 的名字里没有
@@ -759,6 +828,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if nodeName.contains("tire") {
+            branch = "轮胎(路径)"
             if !hasTexture(mat) {
                 mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
             }
@@ -768,6 +838,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if nodeName.contains("steering") {
+            branch = "内饰-方向盘(路径)"
             // v180 内饰提亮（interiorLift，默认 1.0 时与原口径逐值相同）
             if hasTexture(mat) {
                 mat.multiply.contents = appearance.interior.uiColor
@@ -781,6 +852,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if nodeName.contains("caliper") {
+            branch = "卡钳(路径)"
             if hasTexture(mat) {
                 mat.multiply.contents = appearance.caliper.uiColor
             } else if appearance.caliper != .original {
@@ -792,6 +864,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if matName.contains("m_ext_paint") || nodeName.contains("_paint") {
+            branch = "车漆"
             // M_Ext_Paint 本无漫反射贴图：diffuse 直接写用户选色；
             // 路径判漆是材质名被改时的兜底（*_Paint 组下的网格）
             if hasTexture(mat) {
@@ -812,6 +885,7 @@ private struct SceneCarView: UIViewRepresentable {
         }
         if matName.contains("car_leather") || matName.contains("car_cloth") || matName.contains("car_int")
             || matName.contains("m_int") {
+            branch = "内饰(材质名)"
             // m_int = 瑞虎8 PRO 的内饰材质名（v177 追加）：虎八
             // 全部内饰件统一绑 M_Int，按名截入内饰组；艾瑞泽8 /
             // PRO 的材质名均不含此子串（离线镜像核过）
@@ -828,6 +902,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if matName.contains("m_ext_wheel") || matName.contains("m_ext_rim") {
+            branch = "轮毂(材质名)"
             // m_ext_rim = 瑞虎8 PRO 的轮毂材质名（v177 追加），
             // 与 PRO 的 m_ext_wheel 同分支同参数
             mat.diffuse.contents = appearance.rim.uiColor
@@ -837,6 +912,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if matName.contains("chromeplastic") {
+            branch = "镀铬塑料(材质名)"
             // v179：内饰镀铬塑料（Car_ChromePlastic_Internal —— PRO
             // 车顶控制台 / 内后视镜座 / 出风口饰件等）带浅色源贴图，
             // 此前「有贴图就原样保留」使它透过前挡风玻璃显成灰色
@@ -853,6 +929,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if matName.contains("m_ext_image") || nodeName.contains("lamp") {
+            branch = "灯贴图-保持"
             // 灯组发光件贴图：原样保留（发光由灯材质机制管）
             mat.metalness.contents = 0.1
             mat.roughness.contents = 0.4
@@ -864,6 +941,7 @@ private struct SceneCarView: UIViewRepresentable {
         // 泽8 节点名经全模型核过、无 steering / caliper 子串
         //（其卡钳件名是 hub_Brake_Disc），不影响现有行为 ——
         if nodeName.contains("steering") {
+            branch = "内饰-方向盘(节点名护栏)"
             // v180 内饰提亮（interiorLift，口径同 PRO 段 steering 分支）
             if hasTexture(mat) {
                 mat.multiply.contents = appearance.interior.uiColor
@@ -877,6 +955,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if nodeName.contains("caliper") {
+            branch = "卡钳(节点名护栏)"
             if hasTexture(mat) {
                 mat.multiply.contents = appearance.caliper.uiColor
             } else if appearance.caliper != .original {
@@ -888,6 +967,7 @@ private struct SceneCarView: UIViewRepresentable {
             return false
         }
         if key.contains("glass") || key.contains("window") {
+            branch = "玻璃(通用)"
             // 太阳膜质感（Lu v68 定）：近黑、低金属——像贴了深色膜，
             // 不再是 0.25 的淡透光（实机看像没玻璃）。不透明度固定 0.92
             //（v89 删「玻璃膜深浅」设置项；appearance.glassTint 恒为默认值）。
@@ -896,6 +976,7 @@ private struct SceneCarView: UIViewRepresentable {
             // 逐项一致，不再各抄一份字面量）。
             applyGlassAppearance(to: mat, appearance: appearance)
         } else if key.contains("break") {
+            branch = "刹车卡钳(通用)"
             // 刹车卡钳（v70）：breaks 材质（带刹车盘贴图），multiply 染色（原色 = 白不变）。
             // 必须排在 rim/hub 分支之前——卡钳节点名带 hub（hub_Brake_Disc_*），否则会被轮毂分支抢走
             if hasTexture(mat) {
@@ -907,6 +988,7 @@ private struct SceneCarView: UIViewRepresentable {
             mat.roughness.contents = 0.45
             mat.transparency = 1.0
         } else if key.contains("tire") || key.contains("tyre") {
+            branch = "轮胎(通用)"
             if !hasTexture(mat) {
                 mat.diffuse.contents = UIColor(white: 0.02, alpha: 1)
             }
@@ -914,12 +996,14 @@ private struct SceneCarView: UIViewRepresentable {
             mat.roughness.contents = 0.95
             mat.transparency = 1.0
         } else if key.contains("rim") || key.contains("wheel") || key.contains("hub") {
+            branch = "轮毂(通用)"
             // 轮毂金属件（hub_metal / hub_black_metal）：颜色 = 车模设置「轮毂颜色」
             mat.diffuse.contents = appearance.rim.uiColor
             mat.metalness.contents = 1.0
             mat.roughness.contents = 0.30
             mat.transparency = 1.0
         } else if key.contains("plastic") || key.contains("trim") || key.contains("black") {
+            branch = "塑料饰件(通用)"
             if !hasTexture(mat) {
                 mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
             }
@@ -927,6 +1011,7 @@ private struct SceneCarView: UIViewRepresentable {
             mat.roughness.contents = 0.55
             mat.transparency = 1.0
         } else if key.contains("seat") || key.contains("interior") || key.contains("door_map") {
+            branch = "内饰(通用)"
             // 内饰组（v74）：座椅 seats_map、座舱 Interior_Map_1、车门内板 door_Map 同归内饰色。
             // door_Map 整张贴图都是门内板件（内饰板/扶手/音响罩/按键区，已离线核过，无外皮），
             // 此前被 paint 分支的 "door" 子串抢走，本版在 paint 之前截住、整张染内饰色。
@@ -957,11 +1042,13 @@ private struct SceneCarView: UIViewRepresentable {
             mat.roughness.contents = 0.9
             mat.transparency = 1.0
         } else if key.contains("light") || key.contains("lamp") || key.contains("led") {
+            branch = "灯组-保留(通用)"
             // 灯组：原样保留贴图与颜色（发光分色由 rebuild 按节点名 token 另行写入，见 B）
             mat.metalness.contents = 0.1
             mat.roughness.contents = 0.4
             mat.transparency = 1.0
         } else if key.contains("paint") || key.contains("body") || key.contains("door") || key.contains("car") || key.contains("texture") {
+            branch = "车漆(通用)"
             // 车漆：有贴图用 multiply 染色保细节，无贴图直接给漆色（paint 由用户所选官方色决定）
             if hasTexture(mat) {
                 mat.multiply.contents = paint
@@ -1191,17 +1278,25 @@ private struct SceneCarView: UIViewRepresentable {
                 }
             }
             // 顶部长条软箱：三段交叠成全宽一条（外层羽化 + 内核亮带）
+            // v181 峰值收敛（虎八整车过曝，Lu 180 真机报）：v180 的
+            // 软箱峰值（内核 0.75）+ 相机自动曝光上调叠加，把虎八
+            // 这类无贴图平色材质整车顶亮发白（贯穿尾灯带 / 尾门 /
+            // 车顶尤甚）。本版只压峰值与均值、布光结构不动：顶部
+            // 内核 0.75 → 0.58、外层 0.55 → 0.46；侧箱内核
+            // 0.70 → 0.56、外层 0.55 → 0.46；前方柔光 0.32 →
+            // 0.25。影棚长反射带的形状保留，亮度回到不过曝区间
+            //（离线三方对照渲染 v181_tiggo_* / v181_arrizo_* 为据）
             for cx in [341.0, 1024.0, 1707.0] as [CGFloat] {
-                wrapped(cx: cx, cy: 175, rx: 760, ry: 150, alpha: 0.55)
-                wrapped(cx: cx, cy: 175, rx: 700, ry: 62, alpha: 0.75)
+                wrapped(cx: cx, cy: 175, rx: 760, ry: 150, alpha: 0.46)
+                wrapped(cx: cx, cy: 175, rx: 700, ry: 62, alpha: 0.58)
             }
             // 两侧竖软箱（u = 0.25 / 0.75，方位相隔 180°，略高于地平线）
             for cx in [512.0, 1536.0] as [CGFloat] {
-                wrapped(cx: cx, cy: 430, rx: 120, ry: 330, alpha: 0.55)
-                wrapped(cx: cx, cy: 430, rx: 48, ry: 300, alpha: 0.70)
+                wrapped(cx: cx, cy: 430, rx: 120, ry: 330, alpha: 0.46)
+                wrapped(cx: cx, cy: 430, rx: 48, ry: 300, alpha: 0.56)
             }
             // 正前方宽柔光（引擎盖 / 前挡风的面光泽）
-            wrapped(cx: 1024, cy: 400, rx: 560, ry: 210, alpha: 0.32)
+            wrapped(cx: 1024, cy: 400, rx: 560, ry: 210, alpha: 0.25)
             // 地面反弹微光（车底与轮拱下沿的回光）
             wrapped(cx: 1024, cy: 905, rx: 900, ry: 130, alpha: 0.10)
         }
@@ -1577,6 +1672,12 @@ private struct SceneCarView: UIViewRepresentable {
         var appliedPaint: UIColor?
         var appliedAppearance: ModelAppearance?
 
+        /// v181 诊断导出：最近一次 rebuildAppearance 实际生效的
+        /// 外观（按车型注入 glassTint / interiorLift 覆盖之后），
+        /// 诊断 txt 的文件头从这里取——记录的是真机真跑的值，
+        /// 不是离线推算
+        private(set) var lastEffectiveAppearance: ModelAppearance?
+
         // MARK: 外观材质重建（v72）
 
         /// 每个 geometry 的原始材质副本（makeUIView 里任何材质处理之前捕获，重建以它为底）。
@@ -1680,7 +1781,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 返回收集到的车漆材质（同步 paintMaterials）。
         @discardableResult
         func rebuildAppearance(_ root: SCNNode, paint: UIColor,
-                               appearance: ModelAppearance) -> [SCNMaterial] {
+                               appearance: ModelAppearance,
+                               diagnostics: ModelDiagnosticCollector? = nil) -> [SCNMaterial] {
             var paintMats: [SCNMaterial] = []
             // v178 玻璃透光补偿（仅 PRO / 虎八）：三车型玻璃材质
             // 参数逐项同口径（applyGlassAppearance），但座舱内饰
@@ -1712,6 +1814,21 @@ private struct SceneCarView: UIViewRepresentable {
                 effectiveAppearance.glassTint = 0.55
                 effectiveAppearance.interiorLift = 6.0
             }
+            lastEffectiveAppearance = effectiveAppearance
+            // v181 诊断记账助手：被跳过的节点也入账（分支 = 跳过
+            // 原因，重建后参数 = 几何上现存的导入材质摘要）——
+            // 诊断要看的恰恰是「哪些件没被重建碰到」
+            func diagSkip(_ node: SCNNode, _ geo: SCNGeometry, _ key: String,
+                          _ pristine: [SCNMaterial], _ branch: String) {
+                guard let diagnostics else { return }
+                diagnostics.add(.init(
+                    nodeName: node.name ?? "(无名)",
+                    classKey: key,
+                    pristineNames: pristine.map { $0.name ?? "(无名)" },
+                    branches: geo.materials.map { _ in branch },
+                    finalSummary: geo.materials.map {
+                        SceneCarView.diagnosticMaterialSummary($0) }))
+            }
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
@@ -1719,18 +1836,30 @@ private struct SceneCarView: UIViewRepresentable {
                 // v176：PRO 传祖先链全路径作分类键（见 classificationKey）；
                 // 艾瑞泽8 时 nodeName == ownName，下方全部判定口径不变
                 let nodeName = classificationKey(for: node, root: root)
-                if ownName.contains("chepai") { continue }
+                if ownName.contains("chepai") {
+                    diagSkip(node, geo, nodeName, pristine, "跳过-牌照框(chepai)")
+                    continue
+                }
                 // PRO 牌照（v176）：绑 M_Ext_Plate 的网格归 applyPlateTexturePro
                 // 管，与 chepai 同等跳过（节点名是无语义编号，靠 pristine 材质名判）
-                if pristine.contains(where: { ($0.name ?? "").lowercased() == "m_ext_plate" }) { continue }
+                if pristine.contains(where: { ($0.name ?? "").lowercased() == "m_ext_plate" }) {
+                    diagSkip(node, geo, nodeName, pristine, "跳过-牌照(applyPlateTexturePro 接管)")
+                    continue
+                }
                 // 氛围灯光带（v73）：独立几何 + 专用材质，不走外观重建
                 //（光带建于 setupModelState，晚于 capturePristine，本就没有 pristine
                 // 副本会被上面的 guard 挡下；这里按名显式跳过做双保险）
-                if ownName.hasPrefix("ambientstrip") { continue }
+                if ownName.hasPrefix("ambientstrip") {
+                    diagSkip(node, geo, nodeName, pristine, "跳过-氛围灯光带(自建几何)")
+                    continue
+                }
                 // 发动机舱盖板（v85）：代码自建几何 + 自建材质（setupEngineBay，
                 // 建于 setupModelState 的机盖 rig 之后、晚于 capturePristine，
                 // 同样没有 pristine 副本会被 guard 挡下，这里按名跳过做双保险）
-                if ownName.hasPrefix("enginebay") { continue }
+                if ownName.hasPrefix("enginebay") {
+                    diagSkip(node, geo, nodeName, pristine, "跳过-发动机舱盖板(自建几何)")
+                    continue
+                }
                 // ★ 虎八后风挡整片（v180 整链复核查实）：M094_SpoilerTrim
                 // 名字叫扰流板饰件、绑的又是 M_Ext_Light，却是后风挡
                 // 整片玻璃本体（离线隔离渲染验过：单件即整片曲面；
@@ -1750,22 +1879,47 @@ private struct SceneCarView: UIViewRepresentable {
                         SceneCarView.applyGlassAppearance(to: m, appearance: effectiveAppearance)
                         return m
                     }
+                    if let diagnostics {
+                        diagnostics.add(.init(
+                            nodeName: node.name ?? "(无名)",
+                            classKey: nodeName,
+                            pristineNames: pristine.map { $0.name ?? "(无名)" },
+                            branches: geo.materials.map { _ in "玻璃(M094 后风挡拦截)" },
+                            finalSummary: geo.materials.map {
+                                SceneCarView.diagnosticMaterialSummary($0) }))
+                    }
                     continue
                 }
                 // 车灯（v78）：灯几何挂的是自建材质（setupLampMaterials），与光带
                 // 同等对待——按 token 跳过，重建永不碰（关灯外观由自建材质的
                 // pristine 搬运保证，发光只归 applyLampState）
                 if Self.headlightTokens.contains(where: { nodeName.contains($0) }) ||
-                    Self.taillightTokens.contains(where: { nodeName.contains($0) }) { continue }
+                    Self.taillightTokens.contains(where: { nodeName.contains($0) }) {
+                    diagSkip(node, geo, nodeName, pristine, "跳过-灯组(setupLampMaterials 接管)")
+                    continue
+                }
+                var diagBranches: [String] = []
                 let fresh = pristine.map { src -> SCNMaterial in
                     let m = src.copy() as! SCNMaterial
+                    var b: String? = nil
                     if SceneCarView.applyAppearance(to: m, nodeName: nodeName,
-                                                    paint: paint, appearance: effectiveAppearance) {
+                                                    paint: paint, appearance: effectiveAppearance,
+                                                    branch: &b) {
                         paintMats.append(m)
                     }
+                    diagBranches.append(b ?? "未命中-保留原样")
                     return m
                 }
                 geo.materials = fresh
+                if let diagnostics {
+                    diagnostics.add(.init(
+                        nodeName: node.name ?? "(无名)",
+                        classKey: nodeName,
+                        pristineNames: pristine.map { $0.name ?? "(无名)" },
+                        branches: diagBranches,
+                        finalSummary: fresh.map {
+                            SceneCarView.diagnosticMaterialSummary($0) }))
+                }
             }
             // 氛围灯光带跟随最新外观/覆盖状态收尾（光带未建时内部 no-op）
             updateAmbientStrips()
@@ -3598,10 +3752,13 @@ enum WidgetCarRender {
         cam.camera?.fieldOfView = 38
         cam.camera?.zFar = 100
         // v180 画质：与首页相机同口径的 HDR / 曝光 / 保守 bloom
+        // v181：曝光自适应限幅与 bloom 阈值同首页（见 makeUIView 注）
         cam.camera?.wantsHDR = true
         cam.camera?.wantsExposureAdaptation = true
-        cam.camera?.bloomThreshold = 1.0
-        cam.camera?.bloomIntensity = 0.35
+        cam.camera?.minimumExposure = -0.5
+        cam.camera?.maximumExposure = 0.3
+        cam.camera?.bloomThreshold = 1.25
+        cam.camera?.bloomIntensity = 0.30
         cam.camera?.bloomBlurRadius = 8.0
         scene.rootNode.addChildNode(cam)
         return (scene, cam, worldBounds(of: pivot))
@@ -4263,5 +4420,65 @@ final class InteriorCoordinator: NSObject, SCNSceneRendererDelegate {
                                                  end: CGPoint(x: 0, y: 24), options: [])
             }
         }
+    }
+}
+
+// MARK: - 车模诊断导出（v181）
+
+/// 诊断加载失败（模型文件损坏 / SceneKit 拒绝加载时抛出，
+/// ModelDiagnostics 捕获后把失败原因记进 txt、不中断其余车型）
+struct ModelDiagnosticLoadError: Error, LocalizedError {
+    let message: String
+    var errorDescription: String? { message }
+}
+
+extension CarShowcase {
+    /// 单个已下载车模的诊断文本：离屏加载模型文件，走与首页
+    /// 完全相同的管线（normalize → capturePristine →
+    /// rebuildAppearance；车型按文件名判定、外观用当前用户
+    /// 设置），把 Coordinator 记账的逐节点结果拼成文本。
+    /// 在后台队列调用（SCNScene 加载与材质重建都不碰 UI）。
+    static func diagnosticReport(kind: CarModelKind, fileURL: URL,
+                                 paint: UIColor,
+                                 appearance: ModelAppearance) throws -> String {
+        guard let carScene = try? SCNScene(url: fileURL, options: nil) else {
+            throw ModelDiagnosticLoadError(message: "SceneKit 无法加载模型文件 \(fileURL.lastPathComponent)")
+        }
+        let pivot = SCNNode()
+        for child in carScene.rootNode.childNodes {
+            child.removeFromParentNode()
+            pivot.addChildNode(child)
+        }
+        SceneCarView.normalize(pivot)
+        let c = SceneCarView.Coordinator()
+        c.modelKind = kind
+        c.capturePristine(pivot)
+        c.appliedAppearance = appearance
+        let collector = ModelDiagnosticCollector()
+        c.rebuildAppearance(pivot, paint: paint, appearance: appearance,
+                            diagnostics: collector)
+        let eff = c.lastEffectiveAppearance ?? appearance
+        let fileBytes = (try? FileManager.default.attributesOfItem(atPath: fileURL.path))?[.size] as? NSNumber
+        var lines: [String] = []
+        lines.append("")
+        lines.append("============================================================")
+        lines.append("模型：\(kind.displayName)（kind=\(kind.rawValue)）")
+        lines.append("文件：\(fileURL.lastPathComponent) · \(fileBytes?.intValue ?? -1) 字节（期望 \(kind.expectedBytes) 字节）")
+        lines.append(String(format: "本次重建 effective：glassTint=%.3f · interiorLift=%.2f",
+                            eff.glassTint, eff.interiorLift))
+        lines.append("几何节点数：\(collector.entries.count)")
+        lines.append("------------------------------------------------------------")
+        for (i, e) in collector.entries.enumerated() {
+            lines.append(String(format: "[%03d] 节点名（导入后）: %@", i + 1, e.nodeName))
+            lines.append("    分类键: \(e.classKey)")
+            lines.append("    原始材质: \(e.pristineNames.joined(separator: ", "))")
+            for (j, summary) in e.finalSummary.enumerated() {
+                let branch = j < e.branches.count ? e.branches[j] : "?"
+                lines.append("    材质[\(j)] 分支: \(branch)")
+                lines.append("            重建后: \(summary)")
+            }
+        }
+        lines.append("（注：分支为「跳过-灯组」的节点，首页最终由 setupLampMaterials 以原始材质副本新建灯材质、参数照原始抄；上表「重建后」为外观重建阶段结束时的材质，关灯外观与原始材质一致。）")
+        return lines.joined(separator: "\n")
     }
 }
