@@ -6,6 +6,9 @@ import Foundation
 /// v123 再补官方同名的 6 个诚实占位（尾门开/关、方向盘加热开/关、
 /// 一键升温开/关——协议未抓包，perform 只回「参数待抓包，暂不可用」，
 /// 不发任何命令），共 22 个。
+/// v183：尾门开/关、方向盘加热开/关的 A 线参数由 hajirui 1.0.4
+/// 未混淆版反编译确证转正（见 CheryAPI.liftgateCommand /
+/// steeringWheelCommand），A 线只剩一键升温开/关仍是占位。
 /// 在 App 进程内独立于 UI 执行——读钥匙串会话 → PIN 静默验证
 /// （PinVault 预存 PIN → 公钥接口 + 车控密码校验路径）→ CheryAPI 发命令 →
 /// 结果查询接口 轮询确认（寻车不轮询，同官方 App 口径，v96 实证）。
@@ -103,9 +106,10 @@ enum CarControlExecutor {
         try await body(sess)
     }
 
-    /// 占位 6 指令的 ASC 专用入口（v165）：A 线仍无参数——
+    /// 一键升温的 ASC 专用入口（v165）：A 线仍无参数——
     /// 返回 false 让 Intent 照旧回占位 dialog；ASC 线有参数
-    /// （尾门 / 方向盘加热 / 一键升温）→ 真执行后返回 true
+    /// → 真执行后返回 true。（v183 前尾门 / 方向盘加热也走
+    /// 这里，A 线参数确证后已转正到下方双线入口）
     private static func ascOnly(_ body: (Session, String) async throws -> Void) async throws -> Bool {
         let sess = try requireSession()
         guard sess.channel == .asc else { return false }
@@ -115,15 +119,27 @@ enum CarControlExecutor {
         return true
     }
 
-    static func tailgate(open: Bool) async throws -> Bool {
-        try await ascOnly { sess, token in
+    /// 电动尾门开/关（v183 A 线转正）：A 线走真实 vehicleCommand
+    /// + 结果轮询确认（参数见 CheryAPI.liftgateCommand 注释，
+    /// 方向待 Lu 实车核对）；ASC 线仍走 NTSP tailgateControl
+    static func tailgate(open: Bool) async throws {
+        try await run(asc: { sess, token in
             try await LionAPI.tailgate(sess, open: open, jtwToken: token)
+        }) { sess in
+            let seq = try await CheryAPI.liftgateCommand(sess, open: open)
+            try await confirm(sess, seq: seq)
         }
     }
 
-    static func steeringWheel(on: Bool) async throws -> Bool {
-        try await ascOnly { sess, token in
+    /// 方向盘加热开/关（v183 A 线转正）：A 线无已知状态字段，
+    /// 确认走结果轮询（result=0 成功、终局失败原样抛，同其他
+    /// 命令口径）；ASC 线仍走 NTSP steeringWheelControl
+    static func steeringWheel(on: Bool) async throws {
+        try await run(asc: { sess, token in
             try await LionAPI.steeringWheel(sess, on: on, jtwToken: token)
+        }) { sess in
+            let seq = try await CheryAPI.steeringWheelCommand(sess, on: on)
+            try await confirm(sess, seq: seq)
         }
     }
 
@@ -462,23 +478,21 @@ struct DriverSeatHeatOffIntent: AppIntent {
     }
 }
 
-// MARK: - 双线 Intents（6 个，v123 占位 → v165 ASC 接真协议）
+// MARK: - 双线 Intents（6 个，v123 占位 → v165 ASC 接真协议 → v183 A 线尾门/方向盘转正）
 
-/// 尾门开/关、方向盘加热开/关、一键升温开/关：A 线命令参数
-/// 从未抓包，A 线会话照旧只回未开放 dialog（诚实占位不变）；
-/// v165 起 ASC 线有 NTSP 参数（tailgateControl /
-/// steeringWheelControl / airControl.rapidHeat），经执行器
-/// ascOnly 真执行、成功回成功 dialog。
+/// 尾门开/关、方向盘加热开/关：v165 起 ASC 线有 NTSP 参数；
+/// v183 起 A 线参数亦确证（hajirui 1.0.4 反编译），双线都经
+/// 执行器真执行、成功回成功 dialog、失败抛错原样呈现。
+/// 一键升温开/关：A 线参数仍未确证，A 线会话照旧只回未开放
+/// dialog（诚实占位不变），ASC 线经执行器 ascOnly 真执行。
 
 struct OpenTailgateIntent: AppIntent {
     static var title: LocalizedStringResource = "打开尾门"
     static var description = IntentDescription("打开电动尾门")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        if try await CarControlExecutor.tailgate(open: true) {
-            return .result(dialog: "尾门已打开")
-        }
-        return .result(dialog: "打开尾门参数待抓包，暂不可用")
+        try await CarControlExecutor.tailgate(open: true)
+        return .result(dialog: "尾门已打开")
     }
 }
 
@@ -487,10 +501,8 @@ struct CloseTailgateIntent: AppIntent {
     static var description = IntentDescription("关闭电动尾门")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        if try await CarControlExecutor.tailgate(open: false) {
-            return .result(dialog: "尾门已关闭")
-        }
-        return .result(dialog: "关闭尾门参数待抓包，暂不可用")
+        try await CarControlExecutor.tailgate(open: false)
+        return .result(dialog: "尾门已关闭")
     }
 }
 
@@ -499,10 +511,8 @@ struct SteeringWheelHeatOnIntent: AppIntent {
     static var description = IntentDescription("开启方向盘加热")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        if try await CarControlExecutor.steeringWheel(on: true) {
-            return .result(dialog: "方向盘加热已开启")
-        }
-        return .result(dialog: "打开方向盘加热参数待抓包，暂不可用")
+        try await CarControlExecutor.steeringWheel(on: true)
+        return .result(dialog: "方向盘加热已开启")
     }
 }
 
@@ -511,10 +521,8 @@ struct SteeringWheelHeatOffIntent: AppIntent {
     static var description = IntentDescription("关闭方向盘加热")
     static var openAppWhenRun = false
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        if try await CarControlExecutor.steeringWheel(on: false) {
-            return .result(dialog: "方向盘加热已关闭")
-        }
-        return .result(dialog: "关闭方向盘加热参数待抓包，暂不可用")
+        try await CarControlExecutor.steeringWheel(on: false)
+        return .result(dialog: "方向盘加热已关闭")
     }
 }
 

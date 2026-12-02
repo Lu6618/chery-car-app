@@ -89,6 +89,9 @@ enum CheryAPI {
     private static let pAir = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x93, 0xFD, 0x5E, 0x0C, 0x4C, 0x29, 0x3D, 0x29])
     private static let pSunroof = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x81, 0xE1, 0x42, 0x2D, 0x57, 0x27, 0x2F, 0x03, 0x82, 0xF1, 0x5E, 0x3E, 0x4C, 0x2D, 0x1A, 0x38, 0x93, 0xE0, 0x49])
     private static let pResult = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4A, 0x2D, 0x24, 0x23, 0x86, 0xF1, 0x7E, 0x3A, 0x4B, 0x3D, 0x25, 0x38, 0xDD, 0xF2, 0x45, 0x31, 0x5C])
+    // v183 转正命令路径（尾门 / 方向盘加热，参数来源见对应命令函数注释）
+    private static let pLiftgate = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x9E, 0xFD, 0x4A, 0x2B, 0x5F, 0x29, 0x3D, 0x29, 0xBD, 0xE4, 0x49, 0x2D, 0x59, 0x3C, 0x2C, 0x1F, 0x86, 0xF5, 0x58, 0x3A])
+    private static let pSteering = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x81, 0xE0, 0x49, 0x3A, 0x4A, 0x21, 0x27, 0x2B, 0xA5, 0xFC, 0x49, 0x3A, 0x54, 0x00, 0x2C, 0x2D, 0x86])
     private static let sessionAccount = "chery.session.v1"
 
     // MARK: - 会话持久化（Keychain；PIN 永不落盘）
@@ -109,6 +112,7 @@ enum CheryAPI {
     }
 
     static func clearSession() {
+        renewedRelay = nil
         Keychain.delete(account: sessionAccount)
         // v97：退出登录必须清镜像，扩展侧不再持有任何凭据
         SharedCreds.clearAll()
@@ -246,17 +250,7 @@ enum CheryAPI {
         let refreshToken = stringify(data[K.refreshToken])
 
         // 换车控 SDK token（明文通道，与官方 App 请求一致）
-        let t = try await http(
-            "\(consumer)\(K.tspPath)\(accessToken.urlEncoded)",
-            method: "POST",
-            headers: ["Content-Type": "application/json; charset=UTF-8",
-                      "User-Agent": "Dart/3.10 (dart:io)"],
-            body: "{}")
-        guard let tjson = t.json, is200(tjson[K.status]),
-              let td = tjson[K.dataKey] as? [String: Any],
-              !stringify(td[K.sdkTokenField]).isEmpty else {
-            throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
-        }
+        let tsp = try await exchangeSdkToken(accessToken: accessToken)
 
         // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
         var vin = "", carName = "", plate = "", modelLine = ""
@@ -305,16 +299,17 @@ enum CheryAPI {
         let sess = Session(phone: phone,
                            accessToken: accessToken,
                            refreshToken: refreshToken,
-                           sdkToken: stringify(td[K.sdkTokenField]),
-                           sdkExpire: stringify(td[K.sdkTokenExpire]),
-                           asdId: stringify(td[K.userId]),
-                           dtspId: stringify(td[K.dtspUserId]),
+                           sdkToken: tsp.sdkToken,
+                           sdkExpire: tsp.sdkExpire,
+                           asdId: tsp.asdId,
+                           dtspId: tsp.dtspId,
                            vin: vin, carName: carName, plate: plate,
                            modelLine: modelLine.isEmpty ? nil : modelLine,
                            channel: channel, platform: platform,
                            iccid: iccid, sn: sn)
         if sess.vin.isEmpty { throw APIError(message: "车辆列表里没拿到 VIN") }
         if sess.dtspId.isEmpty { throw APIError(message: "SDK 令牌响应缺车控用户标识") }
+        renewedRelay = nil
         saveSession(sess)
         // ASC 会话补一次 lioncloud 侧的令牌核验（官方 App 登录后
         // 同样先行一步）：失败不阻塞登录，状态/控制请求各自还会
@@ -323,6 +318,60 @@ enum CheryAPI {
             await LionAPI.verifyToken(sess)
         }
         return sess
+    }
+
+    /// 消费端 accessToken → 车控 SDK 令牌全套（登录链与 refresh
+    /// 续期共用同一份交换请求：请求形状与登录时逐字一致——路径
+    /// 尾随 accessToken、体 "{}"、Dart UA）
+    private static func exchangeSdkToken(accessToken: String) async throws
+        -> (sdkToken: String, sdkExpire: String, asdId: String, dtspId: String) {
+        let t = try await http(
+            "\(consumer)\(K.tspPath)\(accessToken.urlEncoded)",
+            method: "POST",
+            headers: ["Content-Type": "application/json; charset=UTF-8",
+                      "User-Agent": "Dart/3.10 (dart:io)"],
+            body: "{}")
+        guard let tjson = t.json, is200(tjson[K.status]),
+              let td = tjson[K.dataKey] as? [String: Any],
+              !stringify(td[K.sdkTokenField]).isEmpty else {
+            throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
+        }
+        return (stringify(td[K.sdkTokenField]), stringify(td[K.sdkTokenExpire]),
+                stringify(td[K.userId]), stringify(td[K.dtspUserId]))
+    }
+
+    /// refresh-token 静默续期（v183）：向 UAA 刷新端点以
+    /// grant_type=refresh_token 换新 accessToken（响应带新
+    /// refreshToken 则轮换、不带则沿用旧的），再重跑 SDK 令牌
+    /// 交换（renewThenDerive 同构）；手机号 / 车辆 / 通道字段
+    /// 沿用旧会话，落盘（saveSession 连带刷新凭据镜像）后返回
+    /// 新会话。流程与参数源自 hajirui 1.0.4 未混淆版反编译确证
+    /// （AuthApi.refreshAccessToken + SessionRepository
+    /// .renewThenDerive）。任一步失败返回 nil——调用方回落
+    /// 现行行为（999 照旧呈现、用户重新登录），不硬接
+    static func refreshSession(_ sess: Session) async -> Session? {
+        guard !sess.refreshToken.isEmpty,
+              let r = try? await http("\(uaa)\(K.refreshPath)",
+                                      method: "POST",
+                                      headers: ["Content-Type": "application/json",
+                                                "accept-language": "zh-CN,zh"],
+                                      body: orderedJSON([(K.grantType, K.grantTypeValue),
+                                                         (K.refreshToken, sess.refreshToken)])),
+              let json = r.json, is200(json[K.status]),
+              let data = json[K.dataKey] as? [String: Any] else { return nil }
+        let newAccessToken = stringify(data[K.accessToken])
+        guard !newAccessToken.isEmpty,
+              let tsp = try? await exchangeSdkToken(accessToken: newAccessToken) else { return nil }
+        var renewed = sess
+        renewed.accessToken = newAccessToken
+        let rotated = stringify(data[K.refreshToken])
+        if !rotated.isEmpty { renewed.refreshToken = rotated }
+        renewed.sdkToken = tsp.sdkToken
+        renewed.sdkExpire = tsp.sdkExpire
+        renewed.asdId = tsp.asdId
+        renewed.dtspId = tsp.dtspId
+        saveSession(renewed)
+        return renewed
     }
 
     // MARK: - 每日签到（消费端任务中心，v149）
@@ -621,10 +670,37 @@ enum CheryAPI {
 
     // MARK: - cloudrive（状态 / 控制）
 
+    /// v183 续期接力：续期发生在 cloudrive 内部，调用方（Store /
+    /// 快捷指令执行器）手里仍是旧会话对象——按旧 sdkToken 记住
+    /// 续期后的新会话，后续同进程调用在信封入口自动换用，避免
+    /// 拿旧 refreshToken 反复续期（轮换型服务端可能吊销整条
+    /// 令牌族）；重新登录与退出登录时清除（loginAndBootstrap /
+    /// clearSession 各置空一次）
+    private static var renewedRelay: (staleSdkToken: String, session: Session)?
+
+    private static func relayedSession(_ sess: Session) -> Session {
+        if let r = renewedRelay, r.staleSdkToken == sess.sdkToken { return r.session }
+        return sess
+    }
+
     /// cloudrive 原始信封请求：拼信封 / 向授权服务换签名 / 发请求 / 解析 JSON 信封为止，
     /// 结果码 校验与 载荷解析留给调用方（cloudrive 与 findCarCommand 共用）。
+    /// v183：resultCode=999（SDK 令牌失效，Lu 2026-12-02 实遇）时
+    /// 先走 refreshSession 静默续期，成功用新会话把本请求原样
+    /// 重发一次；续期失败则原样返回 999 响应，由 cloudrive()
+    /// 照旧抛拒绝（回落现行重新登录行为）。只重发一次，不递归
     private static func cloudriveEnvelope(_ sess: Session, path: String,
                                           dataPairs: [(String, Any)]) async throws -> [String: Any] {
+        let sess = relayedSession(sess)
+        let json = try await cloudriveEnvelopeOnce(sess, path: path, dataPairs: dataPairs)
+        guard stringify(json[K.resultCode]) == "999",
+              let renewed = await refreshSession(sess) else { return json }
+        renewedRelay = (staleSdkToken: sess.sdkToken, session: renewed)
+        return try await cloudriveEnvelopeOnce(renewed, path: path, dataPairs: dataPairs)
+    }
+
+    private static func cloudriveEnvelopeOnce(_ sess: Session, path: String,
+                                              dataPairs: [(String, Any)]) async throws -> [String: Any] {
         let data = orderedJSON(dataPairs)
         let requestId = Crypto.randomHex(32)
         let sign = try await fetchSign(sess, data: data, requestId: requestId)
@@ -803,6 +879,41 @@ enum CheryAPI {
                                                 (K.sunroofState, "11"),
                                                 (K.sunroofType, "0"),
                                                 (K.userId, sess.dtspId), (K.vin, sess.vin)])
+        let seq = stringify(d[K.seq])
+        if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
+        return seq
+    }
+
+    /// 电动尾门开 / 关（v183 转正）。参数源自 hajirui 1.0.4 未混淆版
+    /// 反编译确证：其经典通道命令计划与本线同构（同一信封 / 同一
+    /// 签名构造），且其门 / 窗 / 发动机枚举与本 App 抓包实证逐项
+    /// 吻合，故其尾门参数可信度同级。端点路径尾段与命令字段同名，
+    /// 取值字符串 "1"=开 / "0"=关；载荷顺序 {userId, vin, 命令
+    /// 字段}（其构造器先放 userId/vin 再放动作字段）。走同一
+    /// vehicleCommand + 结果查询轮询口径。注意：方向未经 Lu 实车
+    /// 抓包，属「代码确证、待实车核对」一级——核对项见交付清单
+    static func liftgateCommand(_ sess: Session, open: Bool) async throws -> String {
+        let d = try await cloudrive(sess,
+                                    path: pLiftgate,
+                                    dataPairs: [(K.userId, sess.dtspId), (K.vin, sess.vin),
+                                                (K.liftgateOperateState, open ? "1" : "0")])
+        let seq = stringify(d[K.seq])
+        if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
+        return seq
+    }
+
+    /// 方向盘加热开 / 关（v183 转正）。参数来源同上：三字段均为
+    /// 整数——开关字段与档位字段同值（开 1 / 关 0）、持续时长字段
+    /// 恒 4；载荷顺序 {userId, vin, 三字段}。A 线无已知方向盘
+    /// 状态字段，确认走结果查询轮询（与执行器 confirm 同口径）。
+    /// 方向待实车核对（同 liftgateCommand 注释）
+    static func steeringWheelCommand(_ sess: Session, on: Bool) async throws -> String {
+        let d = try await cloudrive(sess,
+                                    path: pSteering,
+                                    dataPairs: [(K.userId, sess.dtspId), (K.vin, sess.vin),
+                                                (K.switchState, on ? 1 : 0),
+                                                (K.gearState, on ? 1 : 0),
+                                                (K.continuedTime, 4)])
         let seq = stringify(d[K.seq])
         if seq.isEmpty { throw APIError(message: "指令没返回 seq: \(short(String(describing: d)))") }
         return seq

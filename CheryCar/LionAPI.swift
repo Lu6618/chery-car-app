@@ -402,6 +402,22 @@ enum LionAPI {
         }
     }
 
+    /// 最近一趟行程详情（v183）：载荷只有 vin（hajirui 1.0.4 未混淆
+    /// 版反编译确证，其 LionClient.driveRecordLastDetail 的请求体
+    /// 即 vinOnly）。响应 body 里其映射器实际读取的字段只有
+    /// mileage 与 points（轨迹点），另以 distance / consumeTime
+    /// 兜底时长与里程——**不读任何车速字段**，故本接口补不了
+    /// 最高车速，只用于给按日记录补轨迹点（见 Store.loadTrips
+    /// 的里程同一性合并）。补数性质：任何失败返回 nil，不挡
+    /// 按日行程主流程
+    static func fetchLastTripDetail(_ sess: Session) async -> [String: Any]? {
+        guard let json = try? await request(sess, path: K.asdDriveRecordLastDetailPath) { _ in
+            [(K.vin, sess.vin)]
+        }, stringify(json[K.code]) == "000000",
+        let body = json[K.body] as? [String: Any] else { return nil }
+        return body
+    }
+
     /// 速度归一化后的显示串（一位小数，整数去掉 .0，与 A 线原始
     /// 串风格一致，如 "24" / "35.5"）
     private static func fmtSpeed(_ v: Double) -> String {

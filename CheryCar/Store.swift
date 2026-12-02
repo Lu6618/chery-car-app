@@ -461,7 +461,7 @@ final class AppStore: ObservableObject {
         do {
             let raw = try await Self.fetchTrips(sess: sess, date: f.string(from: day))
             // 无行程的日子官方返回占位（轨迹点为空对象、无开始时间），过滤掉
-            trips = raw.compactMap { t in
+            var built: [TripRecord] = raw.compactMap { t in
                 let start = tripStr(t[K.startTime])
                 guard !start.isEmpty else { return nil }
                 let pts: [TripPoint] = (t[K.points] as? [[String: Any]] ?? []).compactMap { p in
@@ -487,6 +487,31 @@ final class AppStore: ObservableObject {
                                   maxSpeed: tripStr(t[K.maxSpeed]),
                                   points: pts)
             }
+            // v183：ASC 线用最近一趟行程详情补轨迹点（按日记录的
+            // points 可能为空，详情接口有完整轨迹）。详情响应没有
+            // 时间字段，同一性只能靠里程核对：仅当查看的是今天、
+            // 最新一趟轨迹为空、且详情里程与该趟里程差 ≤0.15 km
+            // 时才补，对不上宁可不补；详情无车速字段，速度一概
+            // 不动（见 LionAPI.fetchLastTripDetail 注释）
+            if sess.channel == .asc, Calendar.current.isDateInToday(day), !built.isEmpty,
+               let detail = await LionAPI.fetchLastTripDetail(sess),
+               let detailKm = Double(tripStr(detail[K.mileage])),
+               let idx = built.indices.max(by: { built[$0].startTime < built[$1].startTime }),
+               built[idx].points.isEmpty,
+               abs(built[idx].mileageKm - detailKm) <= 0.15 {
+                let detailPts: [TripPoint] = (detail[K.points] as? [[String: Any]] ?? []).compactMap { p in
+                    guard let lat = Double(tripStr(p[K.lat])),
+                          let lon = Double(tripStr(p[K.lon])) else { return nil }
+                    return TripPoint(lat: lat, lon: lon)
+                }
+                if !detailPts.isEmpty {
+                    let t = built[idx]
+                    built[idx] = TripRecord(id: t.id, startTime: t.startTime, endTime: t.endTime,
+                                            mileageKm: t.mileageKm, fuelL: t.fuelL, elecKwh: t.elecKwh,
+                                            avgSpeed: t.avgSpeed, maxSpeed: t.maxSpeed, points: detailPts)
+                }
+            }
+            trips = built
             tripDayMarks[f.string(from: day)] = !trips.isEmpty
         } catch {
             tripsError = (error as? APIError)?.message ?? error.localizedDescription
