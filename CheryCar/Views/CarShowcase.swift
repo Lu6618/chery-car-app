@@ -2902,9 +2902,9 @@ private struct SceneCarView: UIViewRepresentable {
         /// 缘），整组保世界变换挂到以组原点（carRoot 空间）为
         /// position 的 pivot 下即可，不需要艾瑞泽8 的 bbox 推
         /// 铰链。开角同口径（左 −55° / 右 +55°，绕 Y）。玻璃 =
-        /// 组内 WindowGlass 节点，glassHeight 按其在 pivot 空间
-        /// 的 bbox 高度算（照 makeDoorRig 算法）；找不到玻璃就
-        /// glass = nil，不崩。
+        /// 组内 WindowGlass 节点，换挂到门 pivot（标准帧）下
+        /// 后按其在 pivot 空间的 bbox 高度算 glassHeight（照
+        /// makeDoorRig 算法）；找不到玻璃就 glass = nil，不崩。
         private func makeDoorRigPro(_ carRoot: SCNNode, doorName: String) -> DoorRig? {
             guard let door = findNode(carRoot, named: doorName) else { return nil }
             let left = doorName.contains("_L")   // Door_LF / Door_LB 为左
@@ -2912,20 +2912,37 @@ private struct SceneCarView: UIViewRepresentable {
             let pivot = makePivot(parent: carRoot, at: hinge, nodes: [door])
             let glass = firstNode(door, nameContains: "windowglass")
             var glassHeight: Float = 0
+            var glassHomeY: Float = 0
             if let g = glass {
+                // v187 帧修正（pxr 对出货 USDZ 离线实测 + Lu
+                // 截图定论）：玻璃原先留在门组里，动画写它的
+                // local y——其父帧（根 rotateX −90° 之下的源
+                // 帧）+Y 在世界里是 −Z（朝车尾），+Z 才是竖直。
+                // 所谓「升降」实际是把整块玻璃沿车纵向横滑约
+                // 0.45 m 出框（四门同病，父帧 +Y 世界向均为
+                // (0,0,−1)）；v177 的「方向反了」翻符号只是把
+                // 横滑从朝车头改成朝车尾，轴一直是错的。改法
+                // 对齐艾瑞泽8 makeDoorRig：玻璃保世界变换换挂
+                // 到门 pivot（标准帧）下（与 makePivot 内部同
+                // 一套 convertTransform 手续），local y 即竖
+                // 直，升降回归纯平移；glassHeight 恢复正值，
+                // v177 的取负一并撤销。玻璃分类靠祖先路径含
+                // "glass"（WindowGlass 段仍在）与材质名双路，
+                // 换挂不影响分类
+                if let oldParent = g.parent {
+                    let t = pivot.convertTransform(g.transform, from: oldParent)
+                    g.removeFromParentNode()
+                    pivot.addChildNode(g)
+                    g.transform = t
+                }
                 let gb = unionBBox(geometryNodes(g), in: pivot)
-                // v177 方向修正（Lu 176 真机实测：PRO 车窗升降
-                // 方向反了）：幅度不变、符号取反——改前
-                // +(gb.max.y − gb.min.y)，改后取负。应用层公式
-                //（glassHomeY − 比例 × glassHeight）是三车型
-                // 共用的，只在本 PRO 建 rig 处翻符号，艾瑞泽8
-                // 的 makeDoorRig 不动
-                glassHeight = -(gb.max.y - gb.min.y)
+                glassHeight = gb.max.y - gb.min.y
+                glassHomeY = g.position.y
             }
             return DoorRig(pivot: pivot,
                            openAngle: (left ? Float(-55) : Float(55)) * .pi / 180,
                            glass: glass,
-                           glassHomeY: glass?.position.y ?? 0,
+                           glassHomeY: glassHomeY,
                            glassHeight: glassHeight)
         }
 
@@ -2972,8 +2989,9 @@ private struct SceneCarView: UIViewRepresentable {
         /// 为镜头两件、子 pivot 改挂门 pivot 标准帧、符号
         /// 回标准口径，详见 makeMirrorRigTiggoPro）；③ 车轮
         /// 无独立卡钳件（轮胎 / 轮毂 / 饰圈全在 Roll 组内，
-        /// 随滚）。玻璃升降符号跟随 PRO 的 v177 修正后惯例
-        ///（同为根 rotateX 烘焙的转换帧）。引擎盖 /
+        /// 随滚）。玻璃升降 v187 起与 PRO 同修：换挂门 pivot
+        /// 标准帧（此前同为根 rotateX 烘焙的源帧 local y 横
+        /// 滑，见 makeDoorRigPro 的 v187 注）。引擎盖 /
         /// 发动机舱 / 氛围光带是艾瑞泽8 专属，不建
         private func setupModelStateTiggoPro(_ carRoot: SCNNode) {
             // 车灯自建材质（同 PRO：装在 rig 之前；token 表已
@@ -3029,9 +3047,10 @@ private struct SceneCarView: UIViewRepresentable {
 
         /// 虎八单门 rig：与 makeDoorRigPro 同构（组原点即铰链、
         /// 开角左 −55° / 右 +55°），差异只在玻璃：虎八的门玻璃
-        /// 是门组内的独立网格（名含 doorglass），glassHeight
-        /// 的符号跟随 PRO v177 修正后惯例（取负，见
-        /// setupModelStateTiggoPro 头注）
+        /// 是门组内的独立网格（名含 doorglass）。玻璃同样换挂
+        /// 门 pivot 标准帧（v187 帧修正，pxr 实测虎八四门玻璃
+        /// 父帧 +Y 在世界里同为 (0,0,−1)——与 PRO 同一轴错，
+        /// 修法一致，见 makeDoorRigPro 的 v187 注）
         private func makeDoorRigTiggoPro(_ carRoot: SCNNode, doorName: String) -> DoorRig? {
             guard let door = findNode(carRoot, named: doorName) else { return nil }
             let left = doorName.contains("_L")
@@ -3039,14 +3058,22 @@ private struct SceneCarView: UIViewRepresentable {
             let pivot = makePivot(parent: carRoot, at: hinge, nodes: [door])
             let glass = firstNode(door, nameContains: "doorglass")
             var glassHeight: Float = 0
+            var glassHomeY: Float = 0
             if let g = glass {
+                if let oldParent = g.parent {
+                    let t = pivot.convertTransform(g.transform, from: oldParent)
+                    g.removeFromParentNode()
+                    pivot.addChildNode(g)
+                    g.transform = t
+                }
                 let gb = unionBBox(geometryNodes(g), in: pivot)
-                glassHeight = -(gb.max.y - gb.min.y)
+                glassHeight = gb.max.y - gb.min.y
+                glassHomeY = g.position.y
             }
             return DoorRig(pivot: pivot,
                            openAngle: (left ? Float(-55) : Float(55)) * .pi / 180,
                            glass: glass,
-                           glassHomeY: glass?.position.y ?? 0,
+                           glassHomeY: glassHomeY,
                            glassHeight: glassHeight)
         }
 
