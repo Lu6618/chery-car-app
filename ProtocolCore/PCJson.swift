@@ -17,6 +17,17 @@ struct PCSessionExpired: Error {
 /// 保序序列化（命令体字段顺序照协议构造顺序）、宽松取值（他的
 /// text()/number() 同口径：字符串/数字互认）。
 enum PCJson {
+    /// 保序对象包装：作为 ordered()/serialize() 的值嵌入时按
+    /// pairs 顺序输出（字典本身无序，Zhiyun 信封的 data 与
+    /// 970 的 paras 需要保序嵌套）
+    struct OrderedObject {
+        let pairs: [(String, Any)]
+    }
+
+    static func orderedObject(_ pairs: [(String, Any)]) -> OrderedObject {
+        OrderedObject(pairs: pairs)
+    }
+
     /// 保序 JSON：pairs 顺序即输出顺序；值支持 String / NSNumber /
     /// Bool / [String: Any] / [Any] / NSNull
     static func ordered(_ pairs: [(String, Any)]) -> Data {
@@ -37,6 +48,9 @@ enum PCJson {
             return n.stringValue
         case let d as [String: Any]:
             let parts = d.map { "\(quote($0.key)):\(serialize($0.value))" }
+            return "{\(parts.joined(separator: ","))}"
+        case let o as OrderedObject:
+            let parts = o.pairs.map { "\(quote($0.0)):\(serialize($0.1))" }
             return "{\(parts.joined(separator: ","))}"
         case let a as [Any]:
             return "[\(a.map { serialize($0) }.joined(separator: ","))]"

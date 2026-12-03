@@ -20,6 +20,10 @@ struct PCSharedMirror: Codable, Equatable {
     var zhiyunGlobalId: String = ""
     var zhiyunDeviceId: String = ""
     var qqDeviceId: String = ""
+    /// 当前车空调/天窗类型（v190 补：Zhiyun Plan 在扩展侧拼
+    /// 970 paras 时要读，旧镜像缺这两键时按空串解码兼容）
+    var airType: String = ""
+    var sunroofType: String = ""
     var pin: String? = nil
     /// 能力集（nil = 没拉到表，键整体缺失；扩展执行前据它做
     /// fail-closed 预检，读不到即按「未知 = 不支持」处理）
@@ -39,6 +43,8 @@ struct PCSharedMirror: Codable, Equatable {
         zhiyunGlobalId = creds.zhiyunGlobalId
         zhiyunDeviceId = creds.zhiyunDeviceId
         qqDeviceId = creds.qqDeviceId
+        airType = creds.currentVehicle?.airType ?? ""
+        sunroofType = creds.currentVehicle?.sunroofType ?? ""
         self.pin = pin
         capabilities = creds.capabilities
     }
@@ -64,6 +70,8 @@ struct PCSharedMirror: Codable, Equatable {
         var v = StoredVehicle()
         v.vin = vin
         v.platform = platform
+        v.airType = airType
+        v.sunroofType = sunroofType
         c.vehicles = [v]
         return c
     }

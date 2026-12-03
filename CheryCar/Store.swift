@@ -182,6 +182,52 @@ final class AppStore: ObservableObject {
         }
     }
 
+    // MARK: - 智云登录（v190 第二步：T15 独立登录分支）
+
+    /// 智云发短信（920 服务码）：成功返回「验证码已发送」，
+    /// 失败返回错误文案（与 sendSms 同口径，视图层共用）
+    func sendZhiyunSms(phone: String) async -> String? {
+        do {
+            return try await PCZhiyunAuth.sendSms(phone: phone)
+        } catch {
+            return errText(error)
+        }
+    }
+
+    /// 智云短信登录（921+105 两段 → 900 拉车组装凭据），
+    /// 后续与主登录同流（授权硬门 → 车况 → 签到）
+    func loginZhiyun(phone: String, code: String) async {
+        isLoggingIn = true
+        loginError = nil
+        defer { isLoggingIn = false }
+        do {
+            let newCreds = try await PCZhiyunAuth.login(phone: phone, code: code)
+            await finishLogin(newCreds)
+        } catch {
+            loginError = errText(error)
+        }
+    }
+
+    /// 智云设备验证码（107 请求）：新设备首次登录被要求
+    /// 设备校验时用；成功返回「设备验证码已发送」
+    func sendZhiyunDeviceCode(phone: String) async -> String? {
+        do {
+            return try await PCZhiyunAuth.sendDeviceCode(phone: phone)
+        } catch {
+            return errText(error)
+        }
+    }
+
+    /// 智云设备校验（108）：成功返回「设备已验证」，之后仍
+    /// 走短信验证码登录主链
+    func verifyZhiyunDevice(phone: String, code: String) async -> String? {
+        do {
+            return try await PCZhiyunAuth.verifyDevice(phone: phone, code: code)
+        } catch {
+            return errText(error)
+        }
+    }
+
     /// 登录成功后的共同收尾：落盘 → 授权预检（硬门）→ 放行才
     /// 拉车况 + 自动签到
     private func finishLogin(_ newCreds: StoredCredentials) async {
@@ -195,6 +241,7 @@ final class AppStore: ObservableObject {
     func logout() {
         let oldVin = creds?.vin
         if let phone = creds?.phone { PCTicketStore.shared.clear(phone: phone) }
+        PCZhiyunTicketStore.clear()
         PCSessionStore.clear()
         SharedCreds.clearAll()
         PinVault.delete()
@@ -408,6 +455,16 @@ final class AppStore: ObservableObject {
                 let body = try await client.getCondition()
                 snap = PCMapper.snapshot(from: body, channel: .vck,
                                          vehicleId: current.vehicleId)
+            case .zhiyun:
+                // v190 第二步：智云 911 车况 → 专属映射（子集
+                // 字段，他的 ZhiyunConditionMapper 口径）
+                let client = PCZhiyunClient(session: PCZhiyunSession(creds: current))
+                let reply = await client.vehicleState(vin: current.vin)
+                guard reply.ok, let data = reply.dataObject else {
+                    throw PCError(message: reply.displayMessage)
+                }
+                snap = PCZhiyunMapper.snapshot(from: data,
+                                               vehicleId: current.vehicleId)
             default:
                 throw PCError(message: PCGuard.unsupportedText)
             }
@@ -522,6 +579,24 @@ final class AppStore: ObservableObject {
         case .vck:
             result = await PCVckClient(creds: current)
                 .permissions(vehicleId: current.vehicleId, roleTypes: roles)
+        case .zhiyun:
+            // v190：智云 972 权限 → 同一递归收集 + 27 键矩阵
+            // 派生（他的 derive 分发里 platform=3 落 Lion 表）
+            let client = PCZhiyunClient(session: PCZhiyunSession(creds: current))
+            let reply = await client.permissions(vin: current.vin)
+            if reply.ok {
+                let ids = PCCapabilities.collectPermissionIds(from: reply.json)
+                if ids.count >= PCCapabilities.minPlausibleEntries {
+                    result = PCPermissionFetchResult(
+                        ids: ids, summary: "Zhiyun 成功：resultCode=\(reply.resultCode)，条目 \(ids.count)")
+                } else {
+                    result = PCPermissionFetchResult(
+                        ids: nil, summary: "Zhiyun 失败：条目 \(ids.count) 不足可信下限")
+                }
+            } else {
+                result = PCPermissionFetchResult(
+                    ids: nil, summary: "Zhiyun 失败：\(reply.displayMessage)")
+            }
         default:
             recordCapSummary("通道未接入，无权限表")
             capFetchState = .failed

@@ -55,6 +55,12 @@ final class PCControlEngine {
     private(set) var creds: StoredCredentials
     private let pinProvider: () async -> String?
 
+    /// Zhiyun PIN 进程缓存（v190）：validPin 暂存、executeZhiyun
+    /// 在 pinProvider（预存 PIN）之外兜底取用；智云无服务端
+    /// 票据，PIN 只以哈希形式随 970 提交出现，不落盘
+    private static var zhiyunPins: [String: String] = [:]
+    private static let zhiyunPinLock = NSLock()
+
     init(creds: StoredCredentials, pinProvider: @escaping () async -> String?) {
         self.creds = creds
         self.pinProvider = pinProvider
@@ -63,8 +69,25 @@ final class PCControlEngine {
     // MARK: - PIN
 
     /// 手动 PIN 校验（设置页/输入 sheet 用）：校验通过即存
-    /// 票据；格式/服务端拒绝按 PCControlPassword 口径抛
+    /// 票据；格式/服务端拒绝按 PCControlPassword 口径抛。
+    /// Zhiyun 例外（v190）：智云没有 ASD 票据链，PIN 在每次
+    /// 970 提交时以 SHA-256 哈希现验——这里只验格式（纯数字，
+    /// 他的口径）并暂存进程内 + 合成一张进程票据让上层
+    /// ticketValid 放行，真伪由首次提交的服务端响应判定
     func validPin(_ pin: String) async throws -> PCTicket {
+        if creds.channel == .zhiyun {
+            guard !pin.isEmpty, pin.allSatisfy({ $0.isNumber }) else {
+                throw PCError(message: "车控密码需为数字")
+            }
+            Self.zhiyunPinLock.lock()
+            Self.zhiyunPins[creds.phone] = pin
+            Self.zhiyunPinLock.unlock()
+            let ticket = PCTicket(
+                token: "zhiyun-pin",
+                expiresAtMs: Int64(Date().timeIntervalSince1970 * 1000) + 10 * 60 * 1000)
+            PCTicketStore.shared.store(ticket, phone: creds.phone)
+            return ticket
+        }
         let fresh = try await PCAuth.ensureFresh(creds)
         creds = fresh
         do {
@@ -116,9 +139,14 @@ final class PCControlEngine {
                                          powerType: creds.powerType, action: action) {
             throw PCError(message: refusal)
         }
-        // 2. 会话主动续期（他的 renewThenDerive 在检查时触发）
+        // 2. 会话主动续期（他的 renewThenDerive 在检查时触发；
+        //    Zhiyun 凭据无消费端令牌、到期字段恒 0，此步恒直通）
         creds = try await PCAuth.ensureFresh(creds)
-        // 3. PIN 票据
+        // 3. 通道分发：Zhiyun 不走 ASD 票据（PIN 在 970 提交
+        //    里以 SHA-256 哈希现验），其余通道先备票据
+        if creds.channel == .zhiyun {
+            return try await executeZhiyun(action)
+        }
         try await ensureTicket()
         // 4. 通道 Plan + 发送 + 确认
         switch creds.channel {
@@ -129,6 +157,23 @@ final class PCControlEngine {
         default:
             throw PCError(message: "暂不支持该平台车型，车控尚未接入")
         }
+    }
+
+    // MARK: - Zhiyun
+
+    /// Zhiyun 执行：PIN 来源 = 预存 PIN（pinProvider）优先、
+    /// validPin 暂存的进程缓存兜底；都没有 → PCNeedsPinError
+    /// （上层弹 PIN sheet，输完经 validPin 暂存后重走）
+    private func executeZhiyun(_ action: HjAction) async throws -> PCSnapshot? {
+        var pin = await pinProvider()
+        if pin == nil || pin?.isEmpty == true {
+            Self.zhiyunPinLock.lock()
+            pin = Self.zhiyunPins[creds.phone]
+            Self.zhiyunPinLock.unlock()
+        }
+        guard let pin, !pin.isEmpty else { throw PCNeedsPinError() }
+        let channel = PCZhiyunChannel(creds: creds, pin: pin)
+        return try await channel.execute(action)
     }
 
     // MARK: - Lion
