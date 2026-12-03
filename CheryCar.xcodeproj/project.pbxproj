@@ -65,12 +65,16 @@
 				PCMapper.swift,
 				PCMirror.swift,
 				PCPlans.swift,
+				PCQq.swift,
 				PCServerSign.swift,
 				PCSession.swift,
 				PCSnapshot.swift,
+				PCStsp.swift,
 				PCTboxError.swift,
 				PCTrips.swift,
 				PCVck.swift,
+				PCZhiyun.swift,
+				PCZhiyunPlan.swift,
 			);
 			target = BB00000000000000000000C1 /* CheryCarWidgets */;
 		};
