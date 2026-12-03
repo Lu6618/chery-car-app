@@ -152,12 +152,23 @@ final class PCControlEngine {
             return try await executeZhiyun(action)
         }
         if creds.channel == .stsp {
-            let channel = PCStspChannel(creds: creds)
+            let config = PCStspSecretSource.current ?? PCStspCredentials()
+            let session = PCStspSession(userId: creds.userId,
+                                        deviceId: creds.deviceId, config: config)
+            let channel = PCStspChannel(client: PCStspClient(session: session),
+                                        vin: creds.vin)
             return try await channel.execute(action)
         }
         if creds.channel == .qq {
-            let channel = PCQqChannel(creds: creds)
-            return try await channel.execute(action)
+            let session = PCQqSession(
+                mobile: creds.phone,
+                deviceId: creds.qqDeviceId.isEmpty ? "hajirui-android" : creds.qqDeviceId,
+                accessToken: creds.accessToken)
+            let client = PCQqClient(session: session,
+                                    config: PCQqSecretSource.current ?? PCQqConfig())
+            let channel = PCQqChannel(client: client, vin: creds.vin)
+            try await channel.execute(action)
+            return nil
         }
         try await ensureTicket()
         // 4. 通道 Plan + 发送 + 确认
