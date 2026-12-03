@@ -141,6 +141,21 @@ let deviceId: String
 let config: PCStspCredentials
 }
 
+/// STSP 设备标识（sdkAuth 的 phoneSn）：账号级持久 UUID
+/// （与 Zhiyun deviceId 同策：UserDefaults 按手机号落盘
+/// 复用，保证服务端设备绑定稳定）
+enum PCStspSessionSupport {
+static func phoneSn(for phone: String) -> String {
+let key = "stsp.phoneSn.\(phone)"
+if let existing = UserDefaults.standard.string(forKey: key), !existing.isEmpty {
+return existing
+}
+let fresh = UUID().uuidString
+UserDefaults.standard.set(fresh, forKey: key)
+return fresh
+}
+}
+
 /// STSP 响应（hajirui StspReply）：ok 以 status/errorCode ∈
 /// {"SUCCEED","200"} 判定；失败 kind 只有 NETWORK / PROTOCOL
 struct PCStspReply {

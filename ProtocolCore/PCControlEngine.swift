@@ -153,8 +153,10 @@ final class PCControlEngine {
         }
         if creds.channel == .stsp {
             let config = PCStspSecretSource.current ?? PCStspCredentials()
-            let session = PCStspSession(userId: creds.userId,
-                                        deviceId: creds.deviceId, config: config)
+            let session = PCStspSession(
+                userId: creds.stspUserId.isEmpty ? creds.userId : creds.stspUserId,
+                deviceId: PCStspSessionSupport.phoneSn(for: creds.phone),
+                config: config)
             let channel = PCStspChannel(client: PCStspClient(session: session),
                                         vin: creds.vin)
             return try await channel.execute(action)

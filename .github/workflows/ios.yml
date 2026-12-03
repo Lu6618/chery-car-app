@@ -28,7 +28,7 @@ jobs:
             -sdk iphoneos \
             -derivedDataPath build/DD \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            | tail -600
+            | tail -40
 
       - name: Strip symbols (release hardening)
         run: |
