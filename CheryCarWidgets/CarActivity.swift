@@ -113,8 +113,8 @@ enum CarActivityManager {
     /// 缺失就只用另一个，都缺失返回空串（呈现层整行隐藏）。
     private static func currentVehicleContext() -> String {
         var obj: [String: Any]?
-        if let defaults = UserDefaults(suiteName: WidgetCarClient.groupID),
-           let data = defaults.data(forKey: WidgetCarClient.snapshotKey) {
+        if let defaults = UserDefaults(suiteName: AppexExecutor.groupID),
+           let data = defaults.data(forKey: AppexExecutor.snapshotKey) {
             obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         }
         // v160 兜底：组读不到 → 钥匙串快照副本（与 Provider.load 同口径）
@@ -139,20 +139,20 @@ enum CarActivityManager {
 }
 
 /// 小组件 Intent 的灵动岛包装：起活动（执行中）→ 跑原命令体 →
-/// 按 WidgetCarClient.lastOutcome（run() 登记的成败原文）把
+/// 按 AppexExecutor.lastOutcome（run() 登记的成败原文）把
 /// 活动推到终态。命令体抛错时活动先落失败态、错误原样继续抛
 /// （Intent 的失败行为与 v149 一致，不因包装吞错）。
 enum CarActivityRunner {
     static func run(title: String, icon: String,
                     _ body: () async throws -> Void) async throws {
-        WidgetCarClient.resetOutcome()
+        AppexExecutor.resetOutcome()
         let activity = await CarActivityManager.begin(actionTitle: title, actionIcon: icon)
         do {
             try await body()
-            let message = WidgetCarClient.lastOutcome?.message ?? "\(title)完成"
+            let message = AppexExecutor.lastOutcome?.message ?? "\(title)完成"
             await CarActivityManager.finish(activity, success: true, message: message)
         } catch {
-            let raw = WidgetCarClient.lastOutcome?.message ?? error.localizedDescription
+            let raw = AppexExecutor.lastOutcome?.message ?? error.localizedDescription
             await CarActivityManager.finish(activity, success: false,
                                             message: CarActivityManager.summarize(raw))
             throw error

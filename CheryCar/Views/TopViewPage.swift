@@ -110,16 +110,16 @@ struct ControlPanelView: View {
     /// 任一座有加热权限即显示
     private func tileVisible(_ id: String) -> Bool {
         switch id {
-        case "ac": return store.capabilityOK([Capabilities.climateOn, Capabilities.climateOff])
-        case "find": return store.capabilityOK([Capabilities.findCar])
-        case "trunk": return store.capabilityOK([Capabilities.trunkOpen])
-        case "vent": return store.capabilityOK([Capabilities.windowVent])
-        case "window": return store.capabilityOK([Capabilities.windowOpen, Capabilities.windowClose])
-        case "sunroof": return store.capabilityOK([Capabilities.sunroofOpen, Capabilities.sunroofClose])
-        case "sunroofTilt": return store.capabilityOK([Capabilities.sunroofTilt])
-        case "seatHeat": return store.capabilityOK([Capabilities.seatHeatDriver, Capabilities.seatHeatPassenger])
-        case "seatVent": return store.capabilityOK([Capabilities.seatVentDriver])
-        case "sentinel": return store.capabilityOK([Capabilities.sentinelOn, Capabilities.sentinelOff])
+        case "ac": return store.capabilityOK([PCCapabilities.climateOn, PCCapabilities.climateOff])
+        case "find": return store.capabilityOK([PCCapabilities.findCar])
+        case "trunk": return store.capabilityOK([PCCapabilities.trunkOpen])
+        case "vent": return store.capabilityOK([PCCapabilities.windowVent])
+        case "window": return store.capabilityOK([PCCapabilities.windowOpen, PCCapabilities.windowClose])
+        case "sunroof": return store.capabilityOK([PCCapabilities.sunroofOpen, PCCapabilities.sunroofClose])
+        case "sunroofTilt": return store.capabilityOK([PCCapabilities.sunroofTilt])
+        case "seatHeat": return store.capabilityOK([PCCapabilities.seatHeatDriver, PCCapabilities.seatHeatPassenger])
+        case "seatVent": return store.capabilityOK([PCCapabilities.seatVentDriver])
+        case "sentinel": return store.capabilityOK([PCCapabilities.sentinelOn, PCCapabilities.sentinelOff])
         default: return store.unmappedFeatureVisible
         }
     }

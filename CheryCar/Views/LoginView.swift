@@ -6,6 +6,10 @@ struct LoginView: View {
     @EnvironmentObject private var store: AppStore
     @State private var phone = ""
     @State private var code = ""
+    /// 登录方式（v189：他的第二档密码登录——secret 协商 +
+    /// AES 加密换令牌，FULL-DIG §5.3）；缺省短信验证码档
+    @State private var usePassword = false
+    @State private var password = ""
     @State private var smsHint: String?
     @State private var smsError: String?
     @State private var countdown = 0
@@ -81,6 +85,21 @@ struct LoginView: View {
             }
             Divider().overlay(Color.hairline)
                 .padding(.vertical, 8)
+            // 登录方式切换（短信验证码 / 账号密码）
+            HStack(spacing: 18) {
+                modeTab("短信验证码", active: !usePassword) { usePassword = false }
+                modeTab("账号密码", active: usePassword) { usePassword = true }
+                Spacer()
+            }
+            .padding(.bottom, 2)
+            if usePassword {
+                field(label: "账号密码") {
+                    SecureField("请输入密码", text: $password)
+                        .textContentType(.password)
+                        .font(.system(size: 17))
+                        .foregroundStyle(Color.softWhite)
+                }
+            } else {
             field(label: "短信验证码") {
                 HStack(spacing: 12) {
                     TextField("请输入验证码", text: $code)
@@ -98,6 +117,7 @@ struct LoginView: View {
                     .disabled(countdown > 0 || sending)
                     .buttonStyle(PressableButtonStyle())
                 }
+            }
             }
             Divider().overlay(Color.hairline)
                 .padding(.vertical, 8)
@@ -130,7 +150,11 @@ struct LoginView: View {
                 smsHint = nil
                 return
             }
-            Task { await store.login(phone: phone, code: code) }
+            if usePassword {
+                Task { await store.loginWithPassword(phone: phone, password: password) }
+            } else {
+                Task { await store.login(phone: phone, code: code) }
+            }
         } label: {
             HStack(spacing: 8) {
                 if store.isLoggingIn { ProgressView().tint(Color.bg0) }
@@ -144,6 +168,21 @@ struct LoginView: View {
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(store.isLoggingIn)
+    }
+
+    private func modeTab(_ title: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: active ? .semibold : .regular))
+                .foregroundStyle(active ? Color.softWhite : Color.dimText)
+                .padding(.vertical, 4)
+                .overlay(alignment: .bottom) {
+                    if active {
+                        Capsule().fill(Color.softWhite).frame(height: 2)
+                    }
+                }
+        }
+        .buttonStyle(PressableButtonStyle())
     }
 
     private func field<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {

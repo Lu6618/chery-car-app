@@ -59,23 +59,38 @@ enum BackgroundRefresh {
         }
     }
 
-    /// 实际刷新：读持久化会话 → 前台同链拉车况 → 写小组件快照。
+    /// 实际刷新：读持久化会话 → 通道客户端拉车况 → 写小组件快照。
     /// 全程无 UI、无弹窗；任何失败（含任务被取消）返回 false 安静结束。
+    /// v189：会话与拉取链换 ProtocolCore（PCSessionStore +
+    /// 通道 Client + Mapper），与前台 refresh 同口径；会话过期
+    /// 先走主动续期，续好的凭据落盘 + 同步镜像，前台下次打开
+    /// 直接用新令牌
     @MainActor
     private static func perform() async -> Bool {
-        guard let sess = CheryAPI.loadSession() else { return false }
+        guard var creds = PCSessionStore.load() else { return false }
         do {
-            let cond = try await CheryAPI.getCondition(sess)
+            if creds.needsRenewal {
+                creds = try await PCAuth.ensureFresh(creds)
+                PCSessionStore.save(creds)
+                SharedCreds.syncSession(creds)
+            }
+            let snap: PCSnapshot
+            switch creds.channel {
+            case .lion:
+                let body = try await PCLionClient(session: PCLionSession(creds: creds))
+                    .realtimeData()
+                snap = PCMapper.snapshot(from: body, channel: .lion,
+                                         vehicleId: creds.vehicleId)
+            case .vck:
+                let body = try await PCVckClient(creds: creds).getCondition()
+                snap = PCMapper.snapshot(from: body, channel: .vck,
+                                         vehicleId: creds.vehicleId)
+            default:
+                return false
+            }
             if Task.isCancelled { return false }
-            // WidgetBridge.write 只吃 AppStore：临时拼一个仅承载
-            // session/condition 的实例，复用它的快照拼装与 v82 防空写
-            // 逻辑（condition 为空不落盘，后台失败不会污染好快照）。
-            // 注意 AppStore.init 会顺手起一个前台同款 refresh Task——它
-            // 只写这个临时实例自身的 condition，不碰 UI 与快照，无害。
-            let store = AppStore()
-            store.session = sess
-            store.condition = cond
-            WidgetBridge.write(app: store)
+            PCConditionCache.shared.store(snap, vin: creds.vin)
+            WidgetBridge.write(snapshot: snap, creds: creds)
             return true
         } catch {
             return false

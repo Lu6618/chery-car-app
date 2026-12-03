@@ -43,7 +43,7 @@ final class UpdateChecker: ObservableObject {
         defer { checking = false }
         UserDefaults.standard.set(Date().timeIntervalSince1970,
                                   forKey: Self.lastCheckKey)
-        guard let info = await CheryAPI.fetchVersionInfo() else { return .failed }
+        guard let info = await AccountServices.fetchVersionInfo() else { return .failed }
         if info.latest > Self.currentBuild {
             let i = Info(latest: info.latest, notes: info.notes, url: info.url)
             available = i
@@ -61,7 +61,7 @@ final class UpdateChecker: ObservableObject {
         UserDefaults.standard.set(Date().timeIntervalSince1970,
                                   forKey: Self.lastCheckKey)
         Task {
-            guard let info = await CheryAPI.fetchVersionInfo() else { return }
+            guard let info = await AccountServices.fetchVersionInfo() else { return }
             if info.latest > Self.currentBuild {
                 available = Info(latest: info.latest, notes: info.notes, url: info.url)
             } else {

@@ -16,46 +16,74 @@ enum WidgetBridge {
 
     @MainActor
     static func write(app: AppStore) {
-        // 空快照不落盘（v82 修复）：condition 还没回来时 condStr 全返 "-"，
+        // 空快照不落盘（v82 修复）：车况还没回来时 condStr 全返 "-"，
         // 启动瞬间 .task 抢先写的那份空快照会把小组件钉在全 "-" 上（Lu 实测
         // 组件架子/车图/车名都正常、数值全是 "-"）。没数据就直接不写——
         // 旧的好快照留着，组件继续显示上次的值。
-        guard app.condition != nil else { return }
+        guard let snapshot = app.snapshot else { return }
+        write(snapshot: snapshot, creds: app.creds)
+    }
+
+    /// 裸快照入口（v189）：后台刷新没有 AppStore 实例，直接凭
+    /// 会话 + Snapshot 写盘，拼装口径与前台完全一致
+    @MainActor
+    static func write(snapshot: PCSnapshot, creds: StoredCredentials?) {
         // v160：组容器拿不到（自签证书的描述文件里没这个组）时不再
         // 整体放弃——快照照样构建，落盘至少走钥匙串兜底（见下方双写）
         let defaults = UserDefaults(suiteName: groupID)
-        func s(_ key: String) -> String { app.condStr(key) }
+        func s(_ key: String) -> String {
+            let v = snapshot.rawFields[key] ?? "-"
+            return v.isEmpty ? "-" : v
+        }
+        // v189：取值改走 Snapshot 语义字段（他的 Mapper 已把两通道
+        // 归一），语义缺失时回退原始字段串——快照 JSON 的字段集与
+        // v188 保持一致，扩展侧 Snapshot 结构不用改
+        func num(_ v: Double?, fallback key: String) -> String {
+            guard let v else { return s(key) }
+            return v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
+        }
+        func boolStr(_ v: Bool?, on: String, off: String, fallback key: String) -> String {
+            guard let v else { return s(key) }
+            return v ? on : off
+        }
         let windowKeys = [K.frontLeftWindowState, K.frontRightWindowState,
                           K.backLeftWindowState, K.backRightWindowState]
-        // v171：全关判定改跨车型四态（关值 {0,2,8,255}，与主 App
-        // windowPose 同口径——旧实现只认 "2"，异值车型组件恒显未关）
-        let windowsClosed = windowKeys.allSatisfy { AppStore.windowPose(app.condStr($0)) == .closed }
+        // 全关判定：Snapshot 聚合优先，缺失回退跨车型四态（v171 口径）
+        let windowsClosed = snapshot.windowsClosed
+            ?? windowKeys.allSatisfy { AppStore.windowPose(s($0)) == .closed }
+        let sunroofOperate: String
+        switch snapshot.sunroof {
+        case .closed: sunroofOperate = "2"
+        case .tilted: sunroofOperate = "1"
+        case .open: sunroofOperate = "7"
+        case .unknown: sunroofOperate = s(K.sunroofOperateState)
+        }
         let snap: [String: Any] = [
             // v118：快照车名走统一展示名出口（自定义车名优先，与首页/
             // 详情页同口径）；@AppStorage 与 UserDefaults.standard 同步
             "carName": CarNameDisplay.resolve(
                 custom: UserDefaults.standard.string(forKey: "app.customCarName") ?? "",
-                real: app.session?.carName),
-            "plate": app.session?.plate ?? "",
-            K.oilSurplus: s(K.oilSurplus),
-            K.averageFuel: s(K.averageFuel),
-            K.mileageSurplus: s(K.mileageSurplus),
-            K.odometer: s(K.odometer),
-            K.airState: s(K.airState),
-            K.doorLock: s(K.doorLock),
+                real: creds?.carName),
+            "plate": creds?.plate ?? "",
+            K.oilSurplus: num(snapshot.fuelPercent, fallback: K.oilSurplus),
+            K.averageFuel: num(snapshot.averageFuel, fallback: K.averageFuel),
+            K.mileageSurplus: num(snapshot.rangeTotal, fallback: K.mileageSurplus),
+            K.odometer: num(snapshot.odometerKm, fallback: K.odometer),
+            K.airState: boolStr(snapshot.climateOn, on: "0", off: "1", fallback: K.airState),
+            K.doorLock: boolStr(snapshot.doorsLocked, on: "0", off: "1", fallback: K.doorLock),
             // v141：成对动作合并成开关后，组件格与控制中心 Toggle 要按
             // 当前状态显示对应面，快照补齐这三个状态字段（与扩展侧
             // refreshSnapshot 同字段集，两边写的快照结构一致）
-            K.engineState: s(K.engineState),
-            K.sunroofOperateState: s(K.sunroofOperateState),
+            K.engineState: boolStr(snapshot.engineOn, on: "1", off: "0", fallback: K.engineState),
+            K.sunroofOperateState: sunroofOperate,
             // v171：天窗跨车型判定要 operate + state 两字段合判，
             // 快照补 state（旧快照无此键、扩展侧按可选字段兼容）
             K.sunroofState: s(K.sunroofState),
-            K.dSeatHeatingState: s(K.dSeatHeatingState),
+            K.dSeatHeatingState: snapshot.seatHeat[.driver].map { String($0) } ?? s(K.dSeatHeatingState),
             // v184：哨兵模式开关面判定字段（与扩展侧 storeSnapshot 同字段集）
-            K.sentinelMode: s(K.sentinelMode),
+            K.sentinelMode: boolStr(snapshot.sentinelOn, on: "1", off: "0", fallback: K.sentinelMode),
             "windowsClosed": windowsClosed,
-            K.online: app.isOnline,
+            K.online: snapshot.rawFields[K.online].map { $0 == "1" } ?? true,
             "updatedAt": Date().timeIntervalSince1970,
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: snap) else { return }
@@ -134,17 +162,17 @@ enum WidgetButtonsConfig {
     /// 支持（与瓷砖同口径）；扩展侧 Provider 有同一份映射
     /// （渲染剔除用，两边口径一致）
     static let capabilityKeys: [String: [String]] = [
-        "lock": [Capabilities.lock, Capabilities.unlock],
-        "air": [Capabilities.climateOn, Capabilities.climateOff],
-        "engine": [Capabilities.engineStart, Capabilities.engineStop],
-        "find": [Capabilities.findCar],
-        "windows": [Capabilities.windowOpen, Capabilities.windowClose],
-        "windowVentilate": [Capabilities.windowVent],
-        "sunroof": [Capabilities.sunroofOpen, Capabilities.sunroofClose],
-        "sunroofTilt": [Capabilities.sunroofTilt],
-        "trunk": [Capabilities.trunkOpen],
-        "seatHeat": [Capabilities.seatHeatDriver],
-        "sentinel": [Capabilities.sentinelOn, Capabilities.sentinelOff],
+        "lock": [PCCapabilities.lock, PCCapabilities.unlock],
+        "air": [PCCapabilities.climateOn, PCCapabilities.climateOff],
+        "engine": [PCCapabilities.engineStart, PCCapabilities.engineStop],
+        "find": [PCCapabilities.findCar],
+        "windows": [PCCapabilities.windowOpen, PCCapabilities.windowClose],
+        "windowVentilate": [PCCapabilities.windowVent],
+        "sunroof": [PCCapabilities.sunroofOpen, PCCapabilities.sunroofClose],
+        "sunroofTilt": [PCCapabilities.sunroofTilt],
+        "trunk": [PCCapabilities.trunkOpen],
+        "seatHeat": [PCCapabilities.seatHeatDriver],
+        "sentinel": [PCCapabilities.sentinelOn, PCCapabilities.sentinelOff],
     ]
 
     /// 该按钮在本车是否受支持（caps = 会话能力集，nil = 无
@@ -152,7 +180,7 @@ enum WidgetButtonsConfig {
     /// 万一冒出无映射 id，按无背书处理（不支持）
     static func isSupported(_ id: String, caps: Set<String>?) -> Bool {
         guard let keys = capabilityKeys[id] else { return false }
-        return Capabilities.supported(caps, anyOf: keys)
+        return PCCapabilities.supported(caps, anyOf: keys)
     }
 
     /// v141 旧 ID → 新开关 ID（v140 及更早的已存选择迁移用；

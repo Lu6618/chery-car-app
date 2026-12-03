@@ -2,7 +2,7 @@ import SwiftUI
 
 /// 车辆详情页（入口 = 首页点头部车名）。
 /// v43 美化：车型头（蓝牌样式车牌片）+ 关键指标瓷砖（油量带油量条 /
-/// 续航 / 总里程 / 平均油耗）+ 胎压四角格（气压 + 胎温）+
+/// 续航 / 总里程 / 平均油耗）+ 胎压四角格（气压；v189 起无胎温）+
 /// v44：车辆控制板块按 Lu 要求移除（控制在首页与俯视面板）。
 /// v89：车身状态改六模块网格（一行三个：车门 / 车窗 / 天窗 / 后备箱 /
 /// 车锁 / 车灯，四门四窗的细项并进车门 / 车窗模块的副文案；引擎盖 /
@@ -127,18 +127,15 @@ struct DetailView: View {
             let v = bp == bp.rounded() ? String(Int(bp)) : String(format: "%.1f", bp)
             out.append(Metric(label: "电量", value: v, unit: unit))
         }
-        if let ct = en.chargeText {
-            out.append(Metric(label: "充电状态", value: ct, unit: ""))
-        }
+        // v189 收口：充电状态不在他的 Snapshot 模型里，瓷砖删除
+        //（蓝图已定，Lu 拍板全换；电量瓷砖保留——电量在他模型内）
         let range = store.condStr(K.mileageSurplus)
         if range != "-" { out.append(Metric(label: "续航里程", value: range, unit: "km")) }
         let odo = store.condStr(K.odometer)
         if odo != "-" { out.append(Metric(label: "总里程", value: odo, unit: "km")) }
         let fuel = store.condStr(K.averageFuel)
         if fuel != "-" { out.append(Metric(label: "平均油耗", value: fuel, unit: "L/100km")) }
-        if let ae = en.avgElectricity {
-            out.append(Metric(label: "平均电耗", value: String(format: "%.1f", ae), unit: "kWh/100km"))
-        }
+        // v189 收口：平均电耗同上删除（他的 Trip/Snapshot 均无此字段）
         return out
     }
 
@@ -183,13 +180,13 @@ struct DetailView: View {
         }
     }
 
-    // MARK: 胎压四角格（气压 + 胎温，按车轮方位排布）
+    // MARK: 胎压四角格（气压，按车轮方位排布）
 
     @ViewBuilder
     private var tyreCard: some View {
         let p = [(K.leftFrontTyrekPa, K.lFrontTyre), (K.rightFrontTyrekPa, K.rFrontTyre), (K.leftRearTyrekPa, K.lRearTyre), (K.rightRearTyrekPa, K.rRearTyre)].map { store.tyreKPaText(kpaKey: $0.0, barKey: $0.1) }
         if p.contains(where: { $0 != "-" }) {
-            let t = [K.lFrontTyreTemp, K.rFrontTyreTemp, K.lRearTyreTemp, K.rRearTyreTemp].map { store.condStr($0) }
+            // v189 收口：胎温不在他的 Snapshot 模型里，四角格只显气压
             VStack(alignment: .leading, spacing: 10) {
                 Text("胎压")
                     .font(.system(size: 12, weight: .medium))
@@ -197,12 +194,12 @@ struct DetailView: View {
                     .tracking(1.2)
                 VStack(spacing: 8) {
                     HStack(spacing: 8) {
-                        tyreCell("左前", p[0], t[0])
-                        tyreCell("右前", p[1], t[1])
+                        tyreCell("左前", p[0])
+                        tyreCell("右前", p[1])
                     }
                     HStack(spacing: 8) {
-                        tyreCell("左后", p[2], t[2])
-                        tyreCell("右后", p[3], t[3])
+                        tyreCell("左后", p[2])
+                        tyreCell("右后", p[3])
                     }
                 }
             }
@@ -210,7 +207,7 @@ struct DetailView: View {
         }
     }
 
-    private func tyreCell(_ pos: String, _ kpa: String, _ temp: String) -> some View {
+    private func tyreCell(_ pos: String, _ kpa: String) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(pos)
                 .font(.system(size: 11))
@@ -222,11 +219,6 @@ struct DetailView: View {
                 Text("kPa")
                     .font(.system(size: 10))
                     .foregroundStyle(Color.dimText)
-                if temp != "-" {
-                    Text("· \(temp)°")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.dimText)
-                }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

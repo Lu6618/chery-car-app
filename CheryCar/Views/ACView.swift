@@ -202,24 +202,19 @@ struct ACControlCard: View {
                     // frontDefrost / airPurify，两线共用同一张表）：
                     // 本车权限表没这两项就不显示（真钮与占位钮
                     // 同口径）；无表时同样不显示（fail-closed）
-                    if store.capabilityOK([Capabilities.frontDefrost]) {
-                        if store.isASC {
-                            ascToggleButton(icon: "windshield.front.and.heat.waves", label: "前除霜", isOn: defrostOn) {
-                                defrostOn.toggle()
-                                store.requestFrontDefrost(on: defrostOn)
-                            }
-                        } else {
-                            placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
+                    // v189：显隐走他的三层口径（Guard ∩ 能力表 ∩
+                    // Plan）——前除霜 / 空气净化在他设计里只有 Lion
+                    // 通道有 Plan，Vck 通道不显示（不再留占位钮）
+                    if store.isASC, store.capabilityOK([PCCapabilities.frontDefrost]) {
+                        ascToggleButton(icon: "windshield.front.and.heat.waves", label: "前除霜", isOn: defrostOn) {
+                            defrostOn.toggle()
+                            store.requestFrontDefrost(on: defrostOn)
                         }
                     }
-                    if store.capabilityOK([Capabilities.airPurify]) {
-                        if store.isASC {
-                            ascToggleButton(icon: "leaf", label: "空气净化", isOn: purifyOn) {
-                                purifyOn.toggle()
-                                store.requestAirPurify(on: purifyOn)
-                            }
-                        } else {
-                            placeholderButton(icon: "leaf", label: "空气净化")
+                    if store.isASC, store.capabilityOK([PCCapabilities.airPurify]) {
+                        ascToggleButton(icon: "leaf", label: "空气净化", isOn: purifyOn) {
+                            purifyOn.toggle()
+                            store.requestAirPurify(on: purifyOn)
                         }
                     }
                 }

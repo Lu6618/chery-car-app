@@ -327,17 +327,17 @@ struct HomeView: View {
 
     // MARK: 顶部胎压条（v118 曾常驻；v126 改与油量状态卡同槽互换：仅展开态显示）
 
-    /// 四轮胎压 + 胎温一条横排（数据与详情页同源：胎压全名键 + 胎温
-    /// 短键；缺数据该轮显 —）。样式与状态卡同语言（tile 底 + 发丝描边）
+    /// 四轮胎压一条横排（数据与详情页同源；缺数据该轮显 —）。
+    /// 样式与状态卡同语言（tile 底 + 发丝描边）
     private var tireStrip: some View {
         HStack(spacing: 0) {
-            tireCell("左前", kpaKey: K.leftFrontTyrekPa, barKey: K.lFrontTyre, tempKey: K.lFrontTyreTemp)
+            tireCell("左前", kpaKey: K.leftFrontTyrekPa, barKey: K.lFrontTyre)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("右前", kpaKey: K.rightFrontTyrekPa, barKey: K.rFrontTyre, tempKey: K.rFrontTyreTemp)
+            tireCell("右前", kpaKey: K.rightFrontTyrekPa, barKey: K.rFrontTyre)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("左后", kpaKey: K.leftRearTyrekPa, barKey: K.lRearTyre, tempKey: K.lRearTyreTemp)
+            tireCell("左后", kpaKey: K.leftRearTyrekPa, barKey: K.lRearTyre)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("右后", kpaKey: K.rightRearTyrekPa, barKey: K.rRearTyre, tempKey: K.rRearTyreTemp)
+            tireCell("右后", kpaKey: K.rightRearTyrekPa, barKey: K.rRearTyre)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
@@ -345,9 +345,9 @@ struct HomeView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hairline, lineWidth: 1))
     }
 
-    private func tireCell(_ label: String, kpaKey: String, barKey: String, tempKey: String) -> some View {
+    private func tireCell(_ label: String, kpaKey: String, barKey: String) -> some View {
         let p = store.tyreBarText(kpaKey: kpaKey, barKey: barKey)
-        let t = store.condStr(tempKey)
+        // v189 收口：胎温不在他的 Snapshot 模型里，胎压条只显气压
         // v171：窄屏机型（390/375pt）与系统大字体下每格只剩八十余
         // pt，原布局内容近 90pt 被截断挤压（Lu 13:22 报）。标签与
         // 单位保完整（fixedSize），数值与胎温可缩放至下限，任何
@@ -372,13 +372,6 @@ struct HomeView: View {
                     .font(.system(size: 8))
                     .foregroundStyle(Color.dimText)
                     .fixedSize(horizontal: true, vertical: false)
-            }
-            if t != "-" {
-                Text("\(t)°")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.dimText)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
             }
         }
         .lineLimit(1)
@@ -563,9 +556,9 @@ struct HomeView: View {
     }
 
     private var cellStatusText: String {
-        guard store.condition != nil else { return "连接中" }
-        // v169：充电中优先于驻车/解锁（混动车主最关心的状态）
-        if store.energy.charging == true { return "充电中" }
+        guard store.snapshot != nil else { return "连接中" }
+        // v189 收口：充电状态不在他的 Snapshot 模型里，状态格
+        // 不再有「充电中」分支（蓝图已定，Lu 拍板全换）
         let engine = store.condStr(K.engineState)
         if engine != "0" && engine != "-" { return "发动机运行中" }
         return store.condStr(K.doorLock) == "0" ? "已驻车" : "已解锁"
@@ -744,15 +737,15 @@ struct HomeView: View {
         // engineStop 任一；锁钮 = lock / unlock 任一（开关型
         // 控件任一向有权限即显示，与瓷砖同口径）
         HStack(alignment: .center, spacing: 0) {
-            if store.capabilityOK([Capabilities.findCar]) {
+            if store.capabilityOK([PCCapabilities.findCar]) {
                 sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛") { store.requestFindCar() }
             }
             Spacer()
-            if store.capabilityOK([Capabilities.engineStart, Capabilities.engineStop]) {
+            if store.capabilityOK([PCCapabilities.engineStart, PCCapabilities.engineStop]) {
                 bigStartButton
             }
             Spacer()
-            if store.capabilityOK([Capabilities.lock, Capabilities.unlock]) {
+            if store.capabilityOK([PCCapabilities.lock, PCCapabilities.unlock]) {
                 lockSideButton
             }
         }

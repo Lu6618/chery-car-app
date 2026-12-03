@@ -220,7 +220,7 @@ struct Provider: TimelineProvider {
     static func busyActions() -> Set<String> {
         var map: [String: Double]?
         if let defaults = UserDefaults(suiteName: groupID) {
-            map = defaults.dictionary(forKey: WidgetCarClient.busyKey)
+            map = defaults.dictionary(forKey: AppexExecutor.busyKey)
                 as? [String: Double]
         }
         // v160 兜底：组读不到 → 钥匙串副本（markBusy/clearBusy 双写）
@@ -238,7 +238,7 @@ struct Provider: TimelineProvider {
     /// 「刚翻面」窗口，getTimeline 跳过自拉（见彼处根因注释）
     static func lastActionAt() -> Double {
         let g = UserDefaults(suiteName: groupID)?
-            .double(forKey: WidgetCarClient.lastActionKey) ?? 0
+            .double(forKey: AppexExecutor.lastActionKey) ?? 0
         if g > 0 { return g }
         // v160 兜底：组里没有 → 钥匙串副本（clearBusy 双写）
         if let s = SharedKeychain.load(account: SharedKeychain.lastActionAccount),
@@ -289,7 +289,7 @@ struct Provider: TimelineProvider {
     /// 有表 → 只留任一能力键命中的。存储的选择不动，能力
     /// 恢复后原样回来
     static func capabilityFiltered(_ ids: [String]) -> [String] {
-        guard let caps = WidgetCarClient.loadCreds()?.capabilities else { return [] }
+        guard let caps = AppexExecutor.loadCreds()?.capabilities else { return [] }
         let set = Set(caps)
         return ids.filter { id in
             guard let keys = buttonCapabilityKeys[id] else { return false }
@@ -382,10 +382,10 @@ struct Provider: TimelineProvider {
         } ?? false
         let justActed = Date().timeIntervalSince1970 - Self.lastActionAt() < 30
         if busyNow.isEmpty && !justActed && !snapFresh,
-           let creds = WidgetCarClient.loadCreds() {
+           let creds = AppexExecutor.loadCreds() {
             let sem = DispatchSemaphore(value: 0)
             Task {
-                await WidgetCarClient.refreshSnapshotForTimeline(creds)
+                await AppexExecutor.refreshSnapshotForTimeline(creds)
                 sem.signal()
             }
             _ = sem.wait(timeout: .now() + 9)

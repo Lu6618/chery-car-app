@@ -95,7 +95,7 @@ struct MainShellView: View {
             }
         }
         .onOpenURL { handleDeepLink($0) }
-        .onReceive(store.$condition) { _ in
+        .onReceive(store.$snapshot) { _ in
             WidgetBridge.write(app: store)
         }
         .task {
@@ -113,7 +113,7 @@ struct MainShellView: View {
         // .task(id:) 绑 scenePhase——进前台（active）立即补拉一次、之后每 3 秒
         // 一次（间隔 Lu 2026-11-29 定），退后台 id 翻转自动取消停轮询（后台归 BGAppRefresh，不动）。
         // 轮询走 refresh(silent: true)：失败静默、不弹错、不打断命令流程；
-        // 结果照常经 store.condition → 上方 onReceive 回写小组件快照
+        // 结果照常经 store.snapshot → 上方 onReceive 回写小组件快照
         // （WidgetBridge 自 v82 起按内容比较防空写，轮询不会反复触发空回写）。
         .task(id: scenePhase == .active) {
             guard scenePhase == .active, store.session != nil else { return }
