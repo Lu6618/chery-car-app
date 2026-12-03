@@ -394,6 +394,12 @@ private struct SceneCarView: UIViewRepresentable {
         let camNode = SCNNode()
         camNode.camera = SCNCamera()
         camNode.camera?.zFar = 100
+        // v193：近平面显式压到 0.1——捏合缩放的新钳制保证相机距车体
+        // 表面 ≥0.30（见 Coordinator.safePinchFactor），近平面必须比
+        // 这更近才不会把车体表面切掉（此前未设、走系统默认，最大
+        // 倍率时表面进入近平面即穿模，Lu v193 复报）；zFar/zNear =
+        // 1000，本场景深度范围内精度足够
+        camNode.camera?.zNear = 0.1
         // v180 画质：HDR + 曝光自适应 + 保守 bloom——阈值 1.0 只
         // 让超过亮度 1 的高光（车灯 / 漆面软箱高光点）溢出一点，
         // 强度 0.35、模糊半径 8 保持克制，避免整体发灰
@@ -1604,18 +1610,18 @@ private struct SceneCarView: UIViewRepresentable {
             case .began:
                 cameraGestureActive = true
             case .changed:
-                let dx = restPos.x - restTarget.x, dy = restPos.y - restTarget.y, dz = restPos.z - restTarget.z
-                let restDist = sqrt(dx * dx + dy * dy + dz * dz)
-                // 放大下限距离随车身当前朝向算：正对车头/车尾时视线方向上是半长 2.2、
-                // 侧面只有半宽 0.92，再留 1.0 余量。之前固定 3.0 只够侧面，正对时
-                // 车头离相机只剩 0.8，近平面一切就穿模（Lu v27 实测）。
-                var minDist: Float = 3.0
+                // v193：放大上限改按车体真实包围盒解（safePinchFactor）。
+                // v27 的朝向公式（半长 2.2 / 半宽 0.92 + 1.0 余量）量的是
+                // 「相机到目标点的距离」，而目标点在车底下方 0.8 处、与车
+                // 体表面距离是两回事——且 restDist/minDist 恒 ≥ 2.19，
+                // fMax 从未低于 1.7 上限、公式实际从未生效：最大倍率时相
+                // 机距车体表面只剩 0.10–0.26（离线按三款出货模型包围盒
+                // 全域扫描，虎八最差），表面进入近平面即穿模（Lu 复报）
+                var fCap: Float = 1.7
                 if let pivot = carPivot {
-                    let rel = pivot.presentation.eulerAngles.y - atan2(dx, dz)
-                    minDist = 2.2 * abs(cos(rel)) + 0.92 * abs(sin(rel)) + 1.0
+                    fCap = min(fCap, safePinchFactor(pivot: pivot, clearance: 0.30))
                 }
-                let fMax = max(Float(1.0), restDist / minDist)
-                let f = min(max(Float(g.scale), 0.6), min(fMax, 1.7))
+                let f = min(max(Float(g.scale), 0.6), fCap)
                 let p = SCNVector3(restTarget.x + (restPos.x - restTarget.x) / f,
                                    restTarget.y + (restPos.y - restTarget.y) / f,
                                    restTarget.z + (restPos.z - restTarget.z) / f)
@@ -1631,6 +1637,51 @@ private struct SceneCarView: UIViewRepresentable {
             default:
                 break
             }
+        }
+
+        /// v193 捏合缩放安全倍率：相机沿 C(λ) = restTarget + λ·(restPos −
+        /// restTarget) 推进（λ = 1/f，λ=1 为 rest 位）。把射线变换到 pivot
+        /// 局部空间（其 boundingBox 在此轴对齐、随所载模型自动适配三款
+        /// 车型），包围盒按 δ = clearance / 最小世界缩放膨胀后做 slab
+        /// 测试：射线进入膨胀盒的 λ 即放大下限，倍率上限 = 1/λ。膨胀按
+        /// 最小缩放换算，保证世界空间里相机距包围盒表面 ≥ clearance；
+        /// 包围盒是车体外接盒（角部含空域），实际车体表面只会更远。
+        /// 射线不穿膨胀盒 → 无约束返回 1.7；rest 位已在膨胀盒内（不应
+        /// 发生）→ 返回 1.0 只许缩小。离线同式模拟（三车型 × 模型大小
+        /// 0.85/1.25 × 控制层展开 × 俯仰 30°–77° × 朝向全周）：表面间
+        /// 隙全域 0.32–0.34，倍率上限中位 1.70、最低 1.53（虎八）
+        private func safePinchFactor(pivot: SCNNode, clearance: Float) -> Float {
+            let pres = pivot.presentation
+            let tl = pres.convertPosition(restTarget, from: nil)
+            let tr = pres.convertPosition(restPos, from: nil)
+            let o = [tr.x - tl.x, tr.y - tl.y, tr.z - tl.z]
+            let t = [tl.x, tl.y, tl.z]
+            let (minB, maxB) = pivot.boundingBox
+            let wt = pres.worldTransform
+            let sx = sqrt(wt.m11 * wt.m11 + wt.m12 * wt.m12 + wt.m13 * wt.m13)
+            let sy = sqrt(wt.m21 * wt.m21 + wt.m22 * wt.m22 + wt.m23 * wt.m23)
+            let sz = sqrt(wt.m31 * wt.m31 + wt.m32 * wt.m32 + wt.m33 * wt.m33)
+            let minScale = min(sx, sy, sz)
+            guard minScale > 0.0001 else { return 1.7 }
+            let d = clearance / minScale
+            let lo = [minB.x - d, minB.y - d, minB.z - d]
+            let hi = [maxB.x + d, maxB.y + d, maxB.z + d]
+            var enter: Float = -Float.greatestFiniteMagnitude
+            var exit: Float = Float.greatestFiniteMagnitude
+            for i in 0..<3 {
+                if abs(o[i]) < 1e-9 {
+                    if t[i] < lo[i] || t[i] > hi[i] { return 1.7 }
+                } else {
+                    var t1 = (lo[i] - t[i]) / o[i]
+                    var t2 = (hi[i] - t[i]) / o[i]
+                    if t1 > t2 { swap(&t1, &t2) }
+                    enter = max(enter, t1)
+                    exit = min(exit, t2)
+                }
+            }
+            if exit < enter || exit <= 0 { return 1.7 }
+            if exit >= 1 { return 1.0 }
+            return min(1.7, 1.0 / exit)
         }
 
         func gestureRecognizer(_ g: UIGestureRecognizer,
