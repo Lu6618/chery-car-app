@@ -266,6 +266,37 @@ struct Provider: TimelineProvider {
         "sunroofOpen": "sunroof", "sunroofClose": "sunroof",
         "seatHeatOn": "seatHeat", "seatHeatOff": "seatHeat",
     ]
+    /// 按钮 ↔ 能力键映射（v185，与主 App WidgetButtonsConfig
+    /// .capabilityKeys 同一份口径，两边一致）：开关型按钮任一
+    /// 向有权限即算支持
+    static let buttonCapabilityKeys: [String: [String]] = [
+        "lock": ["lock", "unlock"],
+        "air": ["climateOn", "climateOff"],
+        "engine": ["engineStart", "engineStop"],
+        "find": ["findCar"],
+        "windows": ["windowOpen", "windowClose"],
+        "windowVentilate": ["windowVent"],
+        "sunroof": ["sunroofOpen", "sunroofClose"],
+        "sunroofTilt": ["sunroofTilt"],
+        "trunk": ["trunkOpen"],
+        "seatHeat": ["seatHeatDriver"],
+        "sentinel": ["sentinelOn", "sentinelOff"],
+    ]
+
+    /// 按车能力渲染过滤（v185，fail-closed）：能力集读凭据
+    /// 镜像（主 App 拉权限表派生后同步）；镜像没能力集
+    /// （还没表 / 凭据未同步）→ 全部剔除，一个按钮都不渲染；
+    /// 有表 → 只留任一能力键命中的。存储的选择不动，能力
+    /// 恢复后原样回来
+    static func capabilityFiltered(_ ids: [String]) -> [String] {
+        guard let caps = WidgetCarClient.loadCreds()?.capabilities else { return [] }
+        let set = Set(caps)
+        return ids.filter { id in
+            guard let keys = buttonCapabilityKeys[id] else { return false }
+            return keys.contains { set.contains($0) }
+        }
+    }
+
     static func loadButtons() -> [String] {
         var stored: [String]?
         if let defaults = UserDefaults(suiteName: groupID) {
@@ -277,7 +308,7 @@ struct Provider: TimelineProvider {
            let data = json.data(using: .utf8) {
             stored = (try? JSONSerialization.jsonObject(with: data)) as? [String]
         }
-        guard let arr = stored else { return defaultButtons }
+        guard let arr = stored else { return capabilityFiltered(defaultButtons) }
         var seen = Set<String>()
         var out: [String] = []
         for raw in arr {
@@ -285,7 +316,7 @@ struct Provider: TimelineProvider {
             guard knownButtons.contains(id) else { continue }
             if seen.insert(id).inserted { out.append(id) }
         }
-        return out
+        return capabilityFiltered(out)
     }
 
     /// v140 可配置数据（设置页「组件数据」写 App Group，主 App 侧
@@ -311,8 +342,10 @@ struct Provider: TimelineProvider {
     }
 
     func placeholder(in context: Context) -> Entry {
+        // v185：占位条目同样过能力过滤（口径与正式条目一致）
         Entry(date: Date(), snap: nil, car: nil, busy: [],
-              buttons: Self.defaultButtons, dataIDs: Self.defaultDataIDs,
+              buttons: Self.capabilityFiltered(Self.defaultButtons),
+              dataIDs: Self.defaultDataIDs,
               imageless: false)
     }
 

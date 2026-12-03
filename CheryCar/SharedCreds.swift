@@ -69,6 +69,14 @@ enum SharedCreds {
         // 据 platform 组车控密码校验的 platform 参数
         d[K.channel] = sess.channel.rawValue
         d[K.platform] = sess.platform
+        // v185：能力集一并镜像——扩展侧执行前据它做
+        // fail-closed 预检；没表时键整体缺失（不是空数组），
+        // 扩展读不到即按「未知 = 不支持」处理
+        if let caps = sess.capabilities {
+            d[K.capabilities] = caps
+        } else {
+            d.removeValue(forKey: K.capabilities)
+        }
         write(d)
     }
 

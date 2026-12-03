@@ -156,6 +156,9 @@ final class AppStore: ObservableObject {
     func logout() {
         CheryAPI.clearSession()
         PinVault.delete()
+        // v185：能力集补拉的节流状态随会话清（能力集本身在
+        // 会话里、已随 clearSession 一并清掉）
+        lastCapAttemptAt = nil
         // v161：ASC wakeup 的「本进程已发」标记随会话清除，
         // 换账号/换车重新登录后按新 VIN 再发一次
         LionAPI.resetWakeup()
@@ -378,6 +381,8 @@ final class AppStore: ObservableObject {
                lastChannelProbeAt.map({ Date().timeIntervalSince($0) > 120 }) ?? true,
                let healed = await probeAndFlipToASC(sess) {
                 condition = healed
+                // v185：通道刚翻转，能力集顺手按新通道补拉
+                Task { await ensureCapabilities() }
                 return
             }
             if let u = error as? UnauthorizedError {
@@ -385,6 +390,12 @@ final class AppStore: ObservableObject {
             } else if !silent, !isCancellation(error) {
                 refreshError = (error as? APIError)?.message ?? error.localizedDescription
             }
+        }
+        // v185：能力集随状态刷新节奏补拉（已有表 / 节流中时
+        // 内部直接返回，不新增请求）；独立 Task 跑，不拖住
+        // 3 秒轮询的收尾
+        if session != nil, unauthorizedMessage == nil {
+            Task { await ensureCapabilities() }
         }
     }
 
@@ -400,11 +411,69 @@ final class AppStore: ObservableObject {
         var s2 = sess
         s2.channel = .asc
         s2.platform = 0
+        // v185：通道变了，能力集按新通道重拉（旧通道的表作废）
+        s2.capabilities = nil
         guard let c = try? await LionAPI.getCondition(s2) else { return nil }
         session = s2
         CheryAPI.saveSession(s2)
         LionAPI.wakeupIfNeeded(s2)
         return c
+    }
+
+    // MARK: - 按车能力集（v185）
+
+    /// 当前会话的能力键集（nil = 还没拉到权限表）。真源在
+    /// 会话里（落盘 + 镜像），这里只是读口
+    var capabilitySet: Set<String>? { session?.capabilities.map { Set($0) } }
+
+    /// 有映射功能的显隐 / 放行判定（fail-closed，Lu 定）：
+    /// 无表 → false；有表 → 任一键命中即 true（开关类控件
+    /// 传开/关两键、任一有权限即显示，执行侧再按方向细查）
+    func capabilityOK(_ keys: [String]) -> Bool {
+        Capabilities.supported(capabilitySet, anyOf: keys)
+    }
+
+    /// 无确证映射的功能（防盗提醒 / 一键升温：27 键矩阵里
+    /// 没有对应键）的显隐口径：以「权限表存在」为最低背书
+    /// ——有表才显示、无表同样藏（fail-closed 精神下不给
+    /// 无背书的功能留例外；Lu 可一句话翻转本口径）
+    var unmappedFeatureVisible: Bool { capabilitySet != nil }
+
+    private var capFetchInFlight = false
+    private var lastCapAttemptAt: Date?
+
+    /// 能力集补拉（挂在 refresh 成功之后顺手跑，不新增请求
+    /// 节奏）：已有表直接返回；没有才拉——旧会话先回填
+    /// vehicleId / autMethod（存量 accessToken 拉车辆列表），
+    /// 再按通道拉权限表派生能力集。失败保持 nil、60 秒节流
+    /// 后随下一次 refresh 重试；成功写回会话（以钥匙串里的
+    /// 最新会话为底合并，防把 999 续期刚换的令牌覆盖回去）
+    /// 并落盘（saveSession 连带把能力集同步进凭据镜像）
+    func ensureCapabilities() async {
+        guard let sess = session, sess.capabilities == nil,
+              !capFetchInFlight else { return }
+        if let last = lastCapAttemptAt,
+           Date().timeIntervalSince(last) < 60 { return }
+        capFetchInFlight = true
+        lastCapAttemptAt = Date()
+        defer { capFetchInFlight = false }
+        var current = sess
+        if current.vehicleId.isEmpty,
+           let filled = await CheryAPI.backfillVehicleMeta(current) {
+            // 回填期间会话可能已被换掉（退出/重登），只认同 VIN
+            guard session?.vin == filled.vin else { return }
+            session = filled
+            current = filled
+        }
+        let ids = current.channel == .asc
+            ? await LionAPI.fetchPermissionIds(current)
+            : await CheryAPI.fetchPermissionIds(current)
+        guard let ids, !ids.isEmpty else { return }
+        var target = CheryAPI.loadSession() ?? current
+        guard target.vin == current.vin else { return }
+        target.capabilities = Capabilities.derive(grantedIds: ids).sorted()
+        session = target
+        CheryAPI.saveSession(target)
     }
 
     /// 取消类错误判定：连点、切页、视图重建、PIN 流程切换等让宿主 Task 被取消时，

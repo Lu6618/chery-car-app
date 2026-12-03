@@ -49,6 +49,11 @@ enum WidgetCarClient {
         /// v161：PIN 链车控密码校验的 platform 参数（镜像
         /// 缺失时默认 1，与主 App 老会话默认同口径）
         var platform: Int = 1
+        /// 按车能力集（v185）：主 App 拉到权限表派生后随会话
+        /// 镜像同步的能力键数组；镜像里键缺失 = 还没表 →
+        /// nil（与空数组不区分：扩展侧一律按 fail-closed
+        /// 「未知 = 不支持」处理，见 requireCapability）
+        var capabilities: [String]? = nil
     }
 
     struct Failure: Error, LocalizedError {
@@ -117,9 +122,11 @@ enum WidgetCarClient {
         guard !sdk.isEmpty, !dtsp.isEmpty, !vin.isEmpty, !phone.isEmpty else { return nil }
         let pin = s(K.pin)
         let platform = (obj[K.platform] as? NSNumber)?.intValue ?? 1
+        let caps = obj[K.capabilities] as? [String]
         return Creds(sdkToken: sdk, asdId: s(K.asdId), dtspId: dtsp,
                      vin: vin, pin: pin.isEmpty ? nil : pin, phone: phone,
-                     channel: s(K.channel), platform: platform)
+                     channel: s(K.channel), platform: platform,
+                     capabilities: caps)
     }
 
     private static func requireCreds() throws -> Creds {
@@ -669,11 +676,28 @@ enum WidgetCarClient {
     /// remoteResult 确认执行，但车况回读（T-BOX 上报）滞后、常还带着动作前
     /// 的旧值——refreshSnapshot 据此轮询等上报跟上，跟不上就以动作结果为准
     /// 覆盖，避免把旧状态写回快照让组件「执行成功却纹丝不动」（v137）。
+    /// 按车能力预检（v185，fail-closed）：镜像能力集里查任一
+    /// 键命中才放行；没表（主 App 还没拉到权限表 / 镜像没
+    /// 同步到）与明确不支持都拦下、诚实报错，不发命令——与
+    /// 主 App 快捷指令执行器同口径同文案
+    private static func requireCapability(_ creds: Creds, _ keys: [String]) throws {
+        guard let caps = creds.capabilities else {
+            throw Failure(message: "未获取到本车功能权限，暂不能执行")
+        }
+        guard keys.contains(where: { caps.contains($0) }) else {
+            throw Failure(message: "本车不支持此功能")
+        }
+    }
+
     private static func run(_ successMessage: String,
                             optimistic: [String: String] = [:],
+                            capability: [String]? = nil,
                             _ body: (Creds, String) async throws -> Void) async throws {
         do {
             let creds = try requireCreds()
+            // v185：能力预检在 PIN 验证之前——不支持就直接
+            // 报错，不白走一趟 ASD 验证、不发任何命令
+            if let capability { try requireCapability(creds, capability) }
             let jtwToken = try await authorize(creds)
             try await body(creds, jtwToken)
             await refreshSnapshot(creds, optimistic: optimistic)
@@ -803,7 +827,8 @@ enum WidgetCarClient {
     }
 
     static func performLock() async throws {
-        try await run("已锁车", optimistic: [K.doorLock: "0"]) { c, token in
+        try await run("已锁车", optimistic: [K.doorLock: "0"],
+                      capability: ["lock"]) { c, token in
             // v165：ASC 走 NTSP lockControl + 状态轮询确认
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascLockControlPath, jtwToken: token,
@@ -818,7 +843,8 @@ enum WidgetCarClient {
     }
 
     static func performUnlock() async throws {
-        try await run("已解锁", optimistic: [K.doorLock: "1"]) { c, token in
+        try await run("已解锁", optimistic: [K.doorLock: "1"],
+                      capability: ["unlock"]) { c, token in
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascLockControlPath, jtwToken: token,
                                            fields: [(K.lockType, "1")]) {
@@ -832,7 +858,8 @@ enum WidgetCarClient {
     }
 
     static func performEngineStart() async throws {
-        try await run("已远程启动", optimistic: [K.engineState: "1"]) { c, token in
+        try await run("已远程启动", optimistic: [K.engineState: "1"],
+                      capability: ["engineStart"]) { c, token in
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascEngineControlPath, jtwToken: token,
                                            fields: [(K.controlType, "1"), (K.times, 15)]) {
@@ -848,7 +875,8 @@ enum WidgetCarClient {
 
     /// 熄火（v137 新增控件）：engineCommand(start:false)，同启动走轮询确认
     static func performEngineStop() async throws {
-        try await run("已熄火", optimistic: [K.engineState: "0"]) { c, token in
+        try await run("已熄火", optimistic: [K.engineState: "0"],
+                      capability: ["engineStop"]) { c, token in
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascEngineControlPath, jtwToken: token,
                                            fields: [(K.controlType, "0"), (K.times, 15)]) {
@@ -863,7 +891,7 @@ enum WidgetCarClient {
 
     /// 寻车不轮询（官方 App 即发即走）：命令被接受即完成
     static func performFindCar() async throws {
-        try await run("寻车成功") { c, token in
+        try await run("寻车成功", capability: ["findCar"]) { c, token in
             if c.channel == "asc" {
                 try await ntspVC(c, path: K.ascFindCarPath, jtwToken: token,
                                   fields: [(K.controlType, 1)])
@@ -911,7 +939,9 @@ enum WidgetCarClient {
         let optimistic = Dictionary(uniqueKeysWithValues:
             [K.frontLeftWindowState, K.frontRightWindowState,
              K.backLeftWindowState, K.backRightWindowState].map { ($0, statusValue) })
-        try await run(message, optimistic: optimistic) { c, token in
+        // v185：通风 / 全开 / 关闭各有确证能力键，按命令值分开查
+        let capKey = state == "1" ? "windowVent" : (state == "3" ? "windowOpen" : "windowClose")
+        try await run(message, optimistic: optimistic, capability: [capKey]) { c, token in
             // v165：ASC 走 NTSP windowControl（controlType 按目标
             // 状态值映射：通风 "2" / 全开 "1" / 关闭 "0"），四窗
             // 状态轮询确认
@@ -950,7 +980,8 @@ enum WidgetCarClient {
     /// 失败反馈收口（与主 App notifySunroofTiltedBlock 同口径）。车况
     /// 读不到时无从判定翘起，照常下发（扩展侧没有主 App 的缓存车况）
     static func performSunroofOpen() async throws {
-        try await run("天窗已打开", optimistic: [K.sunroofOperateState: "7"]) { c, token in
+        try await run("天窗已打开", optimistic: [K.sunroofOperateState: "7"],
+                      capability: ["sunroofOpen"]) { c, token in
             // v171：翘起拦截改跨车型三态（翘取值 1/8、state 12 旧
             // 实现都漏判）
             if let cond = try? await getCondition(c),
@@ -973,7 +1004,8 @@ enum WidgetCarClient {
     }
 
     static func performSunroofTilt() async throws {
-        try await run("天窗已翘起", optimistic: [K.sunroofOperateState: "1"]) { c, token in
+        try await run("天窗已翘起", optimistic: [K.sunroofOperateState: "1"],
+                      capability: ["sunroofTilt"]) { c, token in
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascSkylightControlPath, jtwToken: token,
                                            fields: [(K.skylightType, "0"), (K.controlType, "2")]) {
@@ -988,7 +1020,8 @@ enum WidgetCarClient {
     }
 
     static func performSunroofClose() async throws {
-        try await run("天窗已关闭", optimistic: [K.sunroofOperateState: "2"]) { c, token in
+        try await run("天窗已关闭", optimistic: [K.sunroofOperateState: "2"],
+                      capability: ["sunroofClose"]) { c, token in
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascSkylightControlPath, jtwToken: token,
                                            fields: [(K.skylightType, "0"), (K.controlType, "0")]) {
@@ -1005,7 +1038,8 @@ enum WidgetCarClient {
     /// 后备箱解锁（v137 新增控件）：官方不轮询，命令被接受即完成；
     /// 状态 后备箱状态字段 实测 0=关闭、1=已解锁/打开
     static func performTrunkUnlock() async throws {
-        try await run("后备箱已解锁", optimistic: [K.trunkDoor: "1"]) { c, token in
+        try await run("后备箱已解锁", optimistic: [K.trunkDoor: "1"],
+                      capability: ["trunkOpen"]) { c, token in
             // v165：ASC 走 NTSP tailgateControl 开尾门（受理即完成）
             if c.channel == "asc" {
                 try await ntspVC(c, path: K.ascTailgateControlPath, jtwToken: token,
@@ -1023,7 +1057,8 @@ enum WidgetCarClient {
     /// 乐观目标值按状态口径写 "3"；关的目标值 "0"
     static func performDriverSeatHeat(on: Bool) async throws {
         try await run(on ? "主驾座椅加热已开" : "主驾座椅加热已关",
-                      optimistic: [K.dSeatHeatingState: on ? "3" : "0"]) { c, token in
+                      optimistic: [K.dSeatHeatingState: on ? "3" : "0"],
+                      capability: ["seatHeatDriver"]) { c, token in
             // v165：ASC 走 NTSP seatControl 独立接口（受理即完成，
             // 不带 A 线的空调语境）
             if c.channel == "asc" {
@@ -1047,7 +1082,8 @@ enum WidgetCarClient {
 
     static func performAir(on: Bool) async throws {
         try await run(on ? "空调已开" : "空调已关",
-                      optimistic: [K.airState: on ? "0" : "1"]) { c, token in
+                      optimistic: [K.airState: on ? "0" : "1"],
+                      capability: [on ? "climateOn" : "climateOff"]) { c, token in
             var temperature = "0"
             if on {
                 // 开空调带当前目标温度：读一次车况取 驾驶位温度读数，读不到兜底 20.0（同主 App 口径）
@@ -1232,7 +1268,8 @@ enum WidgetCarClient {
     /// sentinelMode 本身，等 T-BOX 上报跟上（refreshSnapshot）
     static func performSentinel(on: Bool) async throws {
         try await run(on ? "哨兵模式已打开" : "哨兵模式已关闭",
-                      optimistic: [K.sentinelMode: on ? "1" : "0"]) { c, token in
+                      optimistic: [K.sentinelMode: on ? "1" : "0"],
+                      capability: [on ? "sentinelOn" : "sentinelOff"]) { c, token in
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascSentinelModePath, jtwToken: token,
                                            fields: [(K.controlType, on ? 1 : 0)]) {

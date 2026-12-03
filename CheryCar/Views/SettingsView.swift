@@ -634,8 +634,21 @@ struct SettingsView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.dimText)
                     .tracking(1.2)
+                // v185：可选池按本车能力集过滤——权限表不支持的
+                // 按钮不列（已选但不支持的不在此列、组件渲染时
+                // 也会被剔除，存储的选择不动，换回支持的车 /
+                // 能力恢复后原样回来）；无权限表时池为空
+                // （fail-closed），下方给一行说明免得看着像坏了
+                if store.capabilitySet == nil {
+                    Text("未获取到本车功能权限，暂无可选按钮（联网后自动刷新）")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Color.dimText)
+                        .padding(.vertical, 6)
+                }
                 VStack(spacing: 8) {
-                    ForEach(WidgetButtonsConfig.pool) { item in
+                    ForEach(WidgetButtonsConfig.pool.filter {
+                        WidgetButtonsConfig.isSupported($0.id, caps: store.capabilitySet)
+                    }) { item in
                         widgetButtonRow(item, selected: widgetButtonIDs.contains(item.id))
                     }
                 }

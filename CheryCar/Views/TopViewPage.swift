@@ -87,9 +87,15 @@ struct ControlPanelView: View {
     /// v184 通道显隐（与 ACView 前除霜/空气净化的按通道做法一致）：
     /// 防盗提醒只有 A 线有确证参数，ASC 车上整块不出现（哨兵模式
     /// 双线都有、恒显示）；过滤在排序之前做，持久化序里残留的
-    /// theft 在 ASC 上被 byID 自然滤掉、回 A 线车又原样出现
+    /// theft 在 ASC 上被 byID 自然滤掉、回 A 线车又原样出现。
+    /// v185 能力显隐叠加在通道过滤之上（tileVisible）：本车
+    /// 权限表不支持的瓷砖整块不出现；过滤只决定「当前显示
+    /// 序」，持久化序不动——能力恢复（补拉到表 / 换车）时
+    /// 瓷砖按原排序位置自动回来
     private var orderedTiles: [TileSpec] {
-        let specs = Self.tileSpecs.filter { $0.id != "theft" || !store.isASC }
+        let specs = Self.tileSpecs.filter {
+            ($0.id != "theft" || !store.isASC) && tileVisible($0.id)
+        }
         let byID = Dictionary(uniqueKeysWithValues: specs.map { ($0.id, $0) })
         var seen = Set<String>()
         var out: [TileSpec] = []
@@ -99,6 +105,31 @@ struct ControlPanelView: View {
         }
         for spec in specs where !seen.contains(spec.id) { out.append(spec) }
         return out
+    }
+
+    /// 瓷砖 ↔ 能力键映射（v185，映射只认 hajirui 27 键矩阵的
+    /// 确证对应，见 Capabilities）：开关型瓷砖传开/关两键、
+    /// 任一命中即显示（执行方向由状态决定，两向都得有权限
+    /// 才完整，但只剩单向权限时藏掉整块更误事——与矩阵
+    /// ANY 语义同精神）；seatHeat 瓷砖是主+副驾成对开关，
+    /// 任一座有加热权限即显示。防盗提醒在矩阵里无对应键
+    /// （无映射），按 Store.unmappedFeatureVisible 口径：
+    /// 有权限表才显示
+    private func tileVisible(_ id: String) -> Bool {
+        switch id {
+        case "ac": return store.capabilityOK([Capabilities.climateOn, Capabilities.climateOff])
+        case "find": return store.capabilityOK([Capabilities.findCar])
+        case "trunk": return store.capabilityOK([Capabilities.trunkOpen])
+        case "vent": return store.capabilityOK([Capabilities.windowVent])
+        case "window": return store.capabilityOK([Capabilities.windowOpen, Capabilities.windowClose])
+        case "sunroof": return store.capabilityOK([Capabilities.sunroofOpen, Capabilities.sunroofClose])
+        case "sunroofTilt": return store.capabilityOK([Capabilities.sunroofTilt])
+        case "seatHeat": return store.capabilityOK([Capabilities.seatHeatDriver, Capabilities.seatHeatPassenger])
+        case "seatVent": return store.capabilityOK([Capabilities.seatVentDriver])
+        case "sentinel": return store.capabilityOK([Capabilities.sentinelOn, Capabilities.sentinelOff])
+        case "theft": return store.unmappedFeatureVisible
+        default: return store.unmappedFeatureVisible
+        }
     }
 
     /// 拖放落位：把 draggedID 与 targetID 在当前序里交换并写回持久化

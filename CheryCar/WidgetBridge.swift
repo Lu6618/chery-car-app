@@ -129,6 +129,32 @@ enum WidgetButtonsConfig {
 
     static func item(_ id: String) -> Item? { pool.first { $0.id == id } }
 
+    /// 按钮 ↔ 能力键映射（v185，矩阵确证对应，见
+    /// Capabilities）：开关型按钮传开/关两键、任一命中即算
+    /// 支持（与瓷砖同口径）；扩展侧 Provider 有同一份映射
+    /// （渲染剔除用，两边口径一致）
+    static let capabilityKeys: [String: [String]] = [
+        "lock": [Capabilities.lock, Capabilities.unlock],
+        "air": [Capabilities.climateOn, Capabilities.climateOff],
+        "engine": [Capabilities.engineStart, Capabilities.engineStop],
+        "find": [Capabilities.findCar],
+        "windows": [Capabilities.windowOpen, Capabilities.windowClose],
+        "windowVentilate": [Capabilities.windowVent],
+        "sunroof": [Capabilities.sunroofOpen, Capabilities.sunroofClose],
+        "sunroofTilt": [Capabilities.sunroofTilt],
+        "trunk": [Capabilities.trunkOpen],
+        "seatHeat": [Capabilities.seatHeatDriver],
+        "sentinel": [Capabilities.sentinelOn, Capabilities.sentinelOff],
+    ]
+
+    /// 该按钮在本车是否受支持（caps = 会话能力集，nil = 无
+    /// 权限表 → fail-closed 一律不支持）。池内按钮都有映射；
+    /// 万一冒出无映射 id，按无背书处理（不支持）
+    static func isSupported(_ id: String, caps: Set<String>?) -> Bool {
+        guard let keys = capabilityKeys[id] else { return false }
+        return Capabilities.supported(caps, anyOf: keys)
+    }
+
     /// v141 旧 ID → 新开关 ID（v140 及更早的已存选择迁移用；
     /// 组件侧 Provider.loadButtons 有同一份映射，两边口径一致）
     static let legacyMap: [String: String] = [

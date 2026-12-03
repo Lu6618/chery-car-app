@@ -90,13 +90,30 @@ enum CarControlExecutor {
         throw Failure(message: "执行结果未确认")
     }
 
-    /// 统一入口：会话检查 → 静默验证 → 执行命令体。
+    /// 按车能力预检（v185，fail-closed）：有确证映射的动作在
+    /// 发命令（乃至 PIN 验证）之前先查会话能力集——无权限表
+    /// （从未拉到 / 拉取失败）与表中明确没有该能力都拦下、
+    /// 诚实报错，绝不发命令。文案分两态：无表说「未获取到」，
+    /// 有表无此键说「不支持」，不拿猜测冒充结论
+    private static func requireCapability(_ sess: Session, _ keys: [String]) throws {
+        guard let caps = sess.capabilities else {
+            throw Failure(message: "未获取到本车功能权限，暂不能执行")
+        }
+        guard keys.contains(where: { caps.contains($0) }) else {
+            throw Failure(message: "本车不支持此功能")
+        }
+    }
+
+    /// 统一入口：会话检查 → 能力预检（v185，capability 非空
+    /// 时）→ 静默验证 → 执行命令体。
     /// v165：ASC 线经 asc 闭包分发到 LionAPI（NTSP 全控制），
     /// asc 闭包拿到 PIN 静默验证的 jtwToken；未提供 asc 闭包
     /// 的命令在 ASC 线仍走诚实占位
     private static func run(asc: ((Session, String) async throws -> Void)? = nil,
+                            capability: [String]? = nil,
                             _ body: (Session) async throws -> Void) async throws {
         let sess = try requireSession()
+        if let capability { try requireCapability(sess, capability) }
         if sess.channel == .asc {
             guard let asc else { throw Failure(message: "参数待抓包，暂不可用") }
             let token = try await authorize(sess)
@@ -127,7 +144,7 @@ enum CarControlExecutor {
     static func tailgate(open: Bool) async throws {
         try await run(asc: { sess, token in
             try await LionAPI.tailgate(sess, open: open, jtwToken: token)
-        }) { sess in
+        }, capability: [open ? Capabilities.trunkOpen : Capabilities.trunkClose]) { sess in
             let seq = try await CheryAPI.liftgateCommand(sess, open: open)
             try await confirm(sess, seq: seq)
         }
@@ -139,7 +156,7 @@ enum CarControlExecutor {
     static func steeringWheel(on: Bool) async throws {
         try await run(asc: { sess, token in
             try await LionAPI.steeringWheel(sess, on: on, jtwToken: token)
-        }) { sess in
+        }, capability: [on ? Capabilities.steeringHeatOn : Capabilities.steeringHeatOff]) { sess in
             let seq = try await CheryAPI.steeringWheelCommand(sess, on: on)
             try await confirm(sess, seq: seq)
         }
@@ -152,7 +169,7 @@ enum CarControlExecutor {
     static func sentinel(on: Bool) async throws {
         try await run(asc: { sess, token in
             _ = try await LionAPI.sentinel(sess, on: on, jtwToken: token)
-        }) { sess in
+        }, capability: [on ? Capabilities.sentinelOn : Capabilities.sentinelOff]) { sess in
             let seq = try await CheryAPI.sentinelCommand(sess, on: on)
             try await confirm(sess, seq: seq)
         }
@@ -161,7 +178,10 @@ enum CarControlExecutor {
     /// 防盗提醒开/关（v184）：只有 A 线有确证参数（SET 走
     /// vehicleCommand + 结果轮询）；ASC 侧 theftAlarm/setSwitch
     /// 参数未确证（FULL-DIG §2.2 载荷栏为空），照诚实口径
-    /// 报错、不发任何命令
+    /// 报错、不发任何命令。
+    /// v185：本功能在 27 键能力矩阵里无对应键（无映射）——
+    /// 执行侧不做能力预检（无从查起），显隐只在瓷砖层按
+    /// 「有表才显示」收口（见 TopViewPage.tileVisible）
     static func theftRemind(on: Bool) async throws {
         try await run(asc: { _, _ in
             throw APIError(message: "当前车型通道暂不支持防盗提醒")
@@ -172,7 +192,10 @@ enum CarControlExecutor {
     }
 
     /// 一键升温（ASC）：airControl 的 rapidHeat 联动字段；
-    /// 基础块带开空调 + 当前目标温度（读不到兜底 20.0）
+    /// 基础块带开空调 + 当前目标温度（读不到兜底 20.0）。
+    /// v185：一键升温在 27 键能力矩阵里无对应键（无映射），
+    /// 不做能力预检——它本身就是「A 线无参数、ASC 才有」的
+    /// 诚实占位型功能，口径维持原样
     static func rapidHeat(on: Bool) async throws -> Bool {
         try await ascOnly { sess, token in
             let temp = await currentAirTemp(sess)
@@ -195,6 +218,7 @@ enum CarControlExecutor {
 
     static func lockDoor() async throws {
         let sess = try requireSession()
+        try requireCapability(sess, [Capabilities.lock])
         if sess.channel == .asc {
             try await ascLock(sess, lock: true)
             return
@@ -207,6 +231,7 @@ enum CarControlExecutor {
 
     static func unlockDoor() async throws {
         let sess = try requireSession()
+        try requireCapability(sess, [Capabilities.unlock])
         if sess.channel == .asc {
             try await ascLock(sess, lock: false)
             return
@@ -220,7 +245,7 @@ enum CarControlExecutor {
     static func startEngine() async throws {
         try await run(asc: { sess, token in
             _ = try await LionAPI.engine(sess, start: true, jtwToken: token)
-        }) { sess in
+        }, capability: [Capabilities.engineStart]) { sess in
             let seq = try await CheryAPI.engineCommand(sess, start: true)
             try await confirm(sess, seq: seq)
         }
@@ -229,7 +254,7 @@ enum CarControlExecutor {
     static func stopEngine() async throws {
         try await run(asc: { sess, token in
             _ = try await LionAPI.engine(sess, start: false, jtwToken: token)
-        }) { sess in
+        }, capability: [Capabilities.engineStop]) { sess in
             let seq = try await CheryAPI.engineCommand(sess, start: false)
             try await confirm(sess, seq: seq)
         }
@@ -240,7 +265,7 @@ enum CarControlExecutor {
     static func findCar() async throws {
         try await run(asc: { sess, token in
             try await LionAPI.findCar(sess, jtwToken: token)
-        }) { sess in
+        }, capability: [Capabilities.findCar]) { sess in
             _ = try await CheryAPI.findCarCommand(sess)
         }
     }
@@ -255,9 +280,12 @@ enum CarControlExecutor {
         case "3": ct = "1"; target = "3"
         default: ct = "0"; target = "2"
         }
+        // v185：三个方向各有确证键（通风 / 全开 / 关闭分开查）
+        let capKey = state == "1" ? Capabilities.windowVent
+            : (state == "3" ? Capabilities.windowOpen : Capabilities.windowClose)
         try await run(asc: { sess, token in
             _ = try await LionAPI.window(sess, controlType: ct, statusTarget: target, jtwToken: token)
-        }) { sess in
+        }, capability: [capKey]) { sess in
             let seq = try await CheryAPI.windowCommand(sess, state: state)
             try await confirm(sess, seq: seq)
         }
@@ -281,7 +309,7 @@ enum CarControlExecutor {
         try await run(asc: { sess, token in
             let temp = await currentAirTemp(sess)
             try await LionAPI.air(sess, on: true, temperature: temp, jtwToken: token)
-        }) { sess in
+        }, capability: [Capabilities.climateOn]) { sess in
             let temp = await currentAirTemp(sess)
             let seq = try await CheryAPI.airCommand(sess, on: true, temperature: temp)
             try await confirm(sess, seq: seq)
@@ -291,16 +319,19 @@ enum CarControlExecutor {
     static func airOff() async throws {
         try await run(asc: { sess, token in
             try await LionAPI.air(sess, on: false, temperature: "0", jtwToken: token)
-        }) { sess in
+        }, capability: [Capabilities.climateOff]) { sess in
             let seq = try await CheryAPI.airCommand(sess, on: false, temperature: "0")
             try await confirm(sess, seq: seq)
         }
     }
 
     static func sunroof(op: String) async throws {
+        // v185：开 / 翘 / 关各有确证键，按 op 分开查
+        let capKey = op == "1" ? Capabilities.sunroofOpen
+            : (op == "2" ? Capabilities.sunroofTilt : Capabilities.sunroofClose)
         try await run(asc: { sess, token in
             _ = try await LionAPI.sunroof(sess, op: op, jtwToken: token)
-        }) { sess in
+        }, capability: [capKey]) { sess in
             let seq = try await CheryAPI.sunroofCommand(sess, op: op)
             try await confirm(sess, seq: seq)
         }
@@ -311,9 +342,12 @@ enum CarControlExecutor {
     /// trunkCommand 已把服务端 结果消息字段 原样放进 APIError。
     /// 命令只有「解锁」一向（与九宫格「开后备箱」同一命令）
     static func openTrunk() async throws {
+        // v185：trunkOpen 是双 id 键（20701 尾门 / 20502 后备箱
+        // 解锁任一即授权）——本 Intent 走的正是 20502 那条老
+        // 解锁命令，映射确证
         try await run(asc: { sess, token in
             try await LionAPI.tailgate(sess, open: true, jtwToken: token)
-        }) { sess in
+        }, capability: [Capabilities.trunkOpen]) { sess in
             _ = try await CheryAPI.trunkCommand(sess)
         }
     }
@@ -327,7 +361,7 @@ enum CarControlExecutor {
             // NTSP 座椅走 seatControl 独立接口，不带空调语境
             try await LionAPI.seat(sess, fields: [(K.mSeatHeating, on ? "2" : "0")],
                                    jtwToken: token)
-        }) { sess in
+        }, capability: [Capabilities.seatHeatDriver]) { sess in
             var acOn = false
             if let cond = try? await CheryAPI.getCondition(sess) {
                 // 状态枚举：空调字段 0=开 / 1=关（与命令枚举相反）

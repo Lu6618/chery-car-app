@@ -738,12 +738,23 @@ struct HomeView: View {
     // 即发即走不轮询），不再是占位。
 
     private var heroControls: some View {
+        // v185：三主钮与九宫格同口径按车能力显隐（fail-closed：
+        // 无权限表时整组不显示，表到达后随会话刷新自动回来）。
+        // 映射：闪灯鸣笛 = findCar；启动大钮 = engineStart /
+        // engineStop 任一；锁钮 = lock / unlock 任一（开关型
+        // 控件任一向有权限即显示，与瓷砖同口径）
         HStack(alignment: .center, spacing: 0) {
-            sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛") { store.requestFindCar() }
+            if store.capabilityOK([Capabilities.findCar]) {
+                sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛") { store.requestFindCar() }
+            }
             Spacer()
-            bigStartButton
+            if store.capabilityOK([Capabilities.engineStart, Capabilities.engineStop]) {
+                bigStartButton
+            }
             Spacer()
-            lockSideButton
+            if store.capabilityOK([Capabilities.lock, Capabilities.unlock]) {
+                lockSideButton
+            }
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 16)

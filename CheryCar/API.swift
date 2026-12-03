@@ -43,6 +43,17 @@ struct Session: Codable, Equatable {
     /// wakeup 载荷要用（车辆列表项同名字段）
     var iccid: String = ""
     var sn: String = ""
+    /// 权限表请求要用（v185）：车辆列表项的车型 id 与授权方式
+    /// 原值（登录时同批解析；v185 前的旧会话为空，靠
+    /// backfillVehicleMeta 用存量 accessToken 回车辆列表补齐，
+    /// 不必重新登录）
+    var vehicleId: String = ""
+    var autMethod: String = ""
+    /// 按车能力集（v185）：权限表派生出的能力键排序数组（见
+    /// Capabilities）。nil = 从未成功拉到表——与空数组严格
+    /// 区分：Lu 定 fail-closed，无表时一切有映射的功能按
+    /// 不支持处理。随会话落盘、随凭据镜像同步给扩展
+    var capabilities: [String]? = nil
 }
 
 struct APIError: LocalizedError {
@@ -96,6 +107,8 @@ enum CheryAPI {
     private static let pSentinel = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x81, 0xF1, 0x42, 0x2B, 0x51, 0x26, 0x2C, 0x20, 0xA1, 0xE3, 0x45, 0x2B, 0x5B, 0x20])
     private static let pTheftSet = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x86, 0xFC, 0x49, 0x39, 0x4C, 0x1A, 0x2C, 0x21, 0x9B, 0xFA, 0x48, 0x0C, 0x4C, 0x29, 0x3D, 0x39, 0x81])
     private static let pTheftGet = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7C, 0x29, 0x3D, 0x2D, 0xDD, 0xE0, 0x44, 0x3A, 0x5E, 0x3C, 0x1B, 0x29, 0x9F, 0xFD, 0x42, 0x3B, 0x17, 0x2F, 0x2C, 0x38, 0xA6, 0xFC, 0x49, 0x39, 0x4C, 0x1A, 0x2C, 0x21, 0x9B, 0xFA, 0x48, 0x0C, 0x4C, 0x29, 0x3D, 0x39, 0x81])
+    // v185 权限表端点（A 线按车能力集，参数来源见 fetchPermissionIds）
+    private static let pPermissions = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7C, 0x29, 0x3D, 0x2D, 0xDD, 0xF6, 0x4D, 0x2C, 0x5D, 0x0C, 0x28, 0x38, 0x93, 0xBB, 0x5A, 0x3A, 0x50, 0x21, 0x2A, 0x20, 0x97, 0xBB, 0x5C, 0x3A, 0x4A, 0x25, 0x20, 0x3F, 0x81, 0xFD, 0x43, 0x31, 0x74, 0x21, 0x3A, 0x38])
     private static let sessionAccount = "chery.session.v1"
 
     // MARK: - 会话持久化（Keychain；PIN 永不落盘）
@@ -153,6 +166,9 @@ enum CheryAPI {
         let parts = pairs.map { (k, v) -> String in
             if let s = v as? String { return "\(escape(k)):\(escape(s))" }
             if let i = v as? Int { return "\(escape(k)):\(i)" }
+            // v185：整数数组（权限请求的 appRoleTypeList）——此前
+            // 无调用方传数组、落 null 分支；新增分支不影响存量
+            if let a = v as? [Int] { return "\(escape(k)):[\(a.map { String($0) }.joined(separator: ","))]" }
             return "\(escape(k)):null"
         }
         return "{" + parts.joined(separator: ",") + "}"
@@ -259,6 +275,7 @@ enum CheryAPI {
         // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
         var vin = "", carName = "", plate = "", modelLine = ""
         var platform = 1, iccid = "", sn = ""
+        var vehicleId = "", autMethod = ""
         var channel: ControlChannel = .cloudrive
         let l = try await http(
             "\(consumer)\(K.carListPath)\(accessToken.urlEncoded)\(K.terminalSuffix)",
@@ -291,6 +308,12 @@ enum CheryAPI {
             }
             iccid = stringify(v[K.iccid])
             sn = stringify(v[K.sn])
+            // v185：权限表请求的入参（车型 id 是列表项的
+            // vehicleId 字段——与列表项里另一个 vehicleTypeId
+            // 字段不是一回事，抓包样本 vehicleId="20402"、
+            // vehicleTypeId="6496913"，别取错）
+            vehicleId = stringify(v[K.vehicleId])
+            autMethod = stringify(v[K.autMethod])
             if platformSeen {
                 channel = (platform == 0) ? .asc : .cloudrive
             } else if let cd = Self.parseCustomerData(v[K.customerData]),
@@ -310,7 +333,8 @@ enum CheryAPI {
                            vin: vin, carName: carName, plate: plate,
                            modelLine: modelLine.isEmpty ? nil : modelLine,
                            channel: channel, platform: platform,
-                           iccid: iccid, sn: sn)
+                           iccid: iccid, sn: sn,
+                           vehicleId: vehicleId, autMethod: autMethod)
         if sess.vin.isEmpty { throw APIError(message: "车辆列表里没拿到 VIN") }
         if sess.dtspId.isEmpty { throw APIError(message: "SDK 令牌响应缺车控用户标识") }
         renewedRelay = nil
@@ -740,6 +764,54 @@ enum CheryAPI {
         try await cloudrive(sess,
                             path: pCondition,
                             dataPairs: [(K.userId, sess.dtspId), (K.vin, sess.vin)])
+    }
+
+    // MARK: - 按车能力集（v185）
+
+    /// 拉本车权限表（A 线）：POST 权限端点，载荷 {vin,
+    /// vehicleTypeId: <列表项 vehicleId>, appRoleTypeList:
+    /// <autMethod 整数表>}——构造与字段名源自 hajirui 1.0.4
+    /// 未混淆版反编译确证（VckClientKt.permissionListBody，
+    /// FULL-DIG §2.1）；走既有 cloudrive 信封（含 999 续期
+    /// 重发）。成功且条目非空才返回 id 集；vehicleId 缺失 /
+    /// 非 200 / 条目为空一律 nil（上层按「没表」fail-closed
+    /// 处理，不把一次失败写成空能力集）
+    static func fetchPermissionIds(_ sess: Session) async -> Set<String>? {
+        guard !sess.vehicleId.isEmpty else { return nil }
+        guard let json = try? await cloudriveEnvelope(
+            sess, path: pPermissions,
+            dataPairs: [(K.vin, sess.vin),
+                        (K.vehicleTypeId, sess.vehicleId),
+                        (K.appRoleTypeList, Capabilities.authTypes(from: sess.autMethod))]),
+              is200(json[K.resultCode]) else { return nil }
+        let ids = Capabilities.collectPermissionIds(from: json[K.dataKey] ?? "")
+        return ids.isEmpty ? nil : ids
+    }
+
+    /// 旧会话车辆信息回填（v185）：v185 前登录的会话没有
+    /// vehicleId / autMethod，权限请求无从构造——用会话里
+    /// 存量消费端 accessToken 重拉一次车辆列表（与登录时同一
+    /// 请求），按 VIN 命中本车补齐两字段（iccid / sn 为空时
+    /// 一并补），落盘后返回新会话。accessToken 已失效 / 列表
+    /// 里找不到本车 → nil（上层保持没表、等用户下次正常登录
+    /// 时由登录链自然补齐）
+    static func backfillVehicleMeta(_ sess: Session) async -> Session? {
+        guard sess.vehicleId.isEmpty, !sess.accessToken.isEmpty,
+              let l = try? await http(
+                "\(consumer)\(K.carListPath)\(sess.accessToken.urlEncoded)\(K.terminalSuffix)",
+                method: "GET",
+                headers: ["User-Agent": "Dart/3.10 (dart:io)"],
+                body: nil),
+              let arr = l.json?[K.dataKey] as? [[String: Any]],
+              let v = arr.first(where: { stringify($0[K.vin]) == sess.vin }) else { return nil }
+        var out = sess
+        out.vehicleId = stringify(v[K.vehicleId])
+        out.autMethod = stringify(v[K.autMethod])
+        if out.iccid.isEmpty { out.iccid = stringify(v[K.iccid]) }
+        if out.sn.isEmpty { out.sn = stringify(v[K.sn]) }
+        guard !out.vehicleId.isEmpty else { return nil }
+        saveSession(out)
+        return out
     }
 
     /// 行程记录（按天）：返回 行程列表字段 原始数组，字段解析在 Store 层。

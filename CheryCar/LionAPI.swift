@@ -50,11 +50,17 @@ enum LionAPI {
     // MARK: - 签名与请求基础
 
     /// 签名载荷里的值格式：字符串原样、数字十进制、布尔
-    /// true/false，不加引号不编码（与离线复算脚本同口径）
+    /// true/false，不加引号不编码（与离线复算脚本同口径）。
+    /// v185 补数组：官方签名器（hajirui CherySign 字节码确证）
+    /// 是递归展平——数组元素各自展平后以 & 拼接、挂在同一个
+    /// key= 之后（单元素 [0] 即 "0"）；此前无调用方传数组、
+    /// 落 String(describing:) 兜底（"[0]" 是错的），权限请求
+    /// 的 authType 是第一个数组载荷。标量口径一字未动
     private static func signFormat(_ v: Any) -> String {
         if let s = v as? String { return s }
         if let b = v as? Bool { return b ? "true" : "false" }
         if let n = v as? NSNumber { return n.stringValue }
+        if let a = v as? [Any] { return a.map { signFormat($0) }.joined(separator: "&") }
         return String(describing: v)
     }
 
@@ -173,6 +179,28 @@ enum LionAPI {
         }
         if let avg = body[K.avgFuel] { mapped[K.averageFuel] = avg }
         return mapped
+    }
+
+    // MARK: - 权限表（v185 按车能力集）
+
+    /// 拉本车权限表（ASC 线）：POST /asd/v1/baseData/vehicle
+    /// /permissions，载荷 {vin, vehicleTypeId: <列表项
+    /// vehicleId>, authType: <autMethod 整数表>}——构造与
+    /// 字段名源自 hajirui 1.0.4 反编译确证（LionClientKt
+    /// .permissionsBody，FULL-DIG §2.2）。走既有头签名请求
+    /// （authType 数组的签名展平见 signFormat）。成功
+    /// （code 000000）且条目非空才返回 id 集；其余一律 nil
+    /// （上层按「没表」fail-closed 处理）
+    static func fetchPermissionIds(_ sess: Session) async -> Set<String>? {
+        guard !sess.vehicleId.isEmpty,
+              let json = try? await request(sess, path: K.ascPermissionsPath) { _ in
+                  [(K.vin, sess.vin),
+                   (K.vehicleTypeId, sess.vehicleId),
+                   (K.authType, Capabilities.authTypes(from: sess.autMethod))]
+              },
+              stringify(json[K.code]) == "000000" else { return nil }
+        let ids = Capabilities.collectPermissionIds(from: json)
+        return ids.isEmpty ? nil : ids
     }
 
     // MARK: - 唤醒与锁车（asc/vc）
