@@ -1,14 +1,15 @@
 import SwiftUI
 import UIKit
 
-/// 车模诊断导出（v181 建，v182 加渲染矩阵）：设置页「模型缓存」
-/// 里的「导出车模诊断」入口驱动。把本机已下载的每个车模在后
-/// 台队列逐个离屏加载、按首页同管线重建外观（实现在
-/// CarShowcase.diagnosticReport），把每个 geometry 节点的
-/// 「导入后节点名 / 分类键 / 原始材质名 / 命中分支 / 重建后材质
-/// 参数」汇总成一份 txt；v182 起再用同一份建场代码离屏渲染
-/// 一组对照图（CarShowcase.diagnosticRenderMatrix），txt 与
-/// PNG 落临时目录后一起交系统分享面板发回。
+/// 车模诊断导出（v181 建，v182 加渲染矩阵，v188 矩阵升 v3）：
+/// 设置页「模型缓存」里的「导出车模诊断」入口驱动。把本机已
+/// 下载的每个车模在后台队列逐个离屏加载、按首页同管线重建
+/// 外观（实现在 CarShowcase.diagnosticReport），把每个 geometry
+/// 节点的「导入后节点名 / 分类键 / 原始材质名 / 命中分支 /
+/// 重建后材质参数」汇总成一份 txt；再用同一份建场代码离屏
+/// 渲染一组对照图（CarShowcase.diagnosticRenderMatrix，v3 起
+/// 变异对象按分支记录收集、集合清单并入 txt），txt 与 PNG
+/// 落临时目录后一起交系统分享面板发回。
 ///
 /// 为什么要这份东西：PRO 的玻璃与内饰镀铬、虎八后玻璃在
 /// 178–180 三轮都是「离线镜像验过、真机落空」——离线只能看到
@@ -62,10 +63,13 @@ enum ModelDiagnostics {
                     text += "模型：\(kind.displayName)（kind=\(kind.rawValue)）——加载失败：\(error.localizedDescription)\n"
                     continue
                 }
-                // v182 渲染矩阵：与 txt 同批产出、一起分享
-                let shots = CarShowcase.diagnosticRenderMatrix(
+                // 渲染矩阵 v3（v188）：与 txt 同批产出、一起
+                // 分享；note（含玻璃收集集合清单）并入 txt 自证
+                let matrix = CarShowcase.diagnosticRenderMatrix(
                     kind: kind, fileURL: url, paint: paint,
                     appearance: appearance)
+                let shots = matrix.shots
+                text += matrix.note + "\n"
                 if !shots.isEmpty {
                     text += "渲染矩阵（\(kind.displayName)）："
                         + shots.map { "\($0.name).png" }.joined(separator: "、")
@@ -115,12 +119,12 @@ enum ModelDiagnostics {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         paint.getRed(&r, green: &g, blue: &b, alpha: &a)
         var text = """
-        瑞云智行 · 车模诊断导出（v182）
+        瑞云智行 · 车模诊断导出（v188）
         App 版本：\(short) (\(build))
         导出时间：\(df.string(from: Date()))
         用户外观设置：车漆 color(\(String(format: "%.3f", r)),\(String(format: "%.3f", g)),\(String(format: "%.3f", b))) · 内饰=\(appearance.interior.rawValue) · 氛围灯=\(appearance.ambient.rawValue) · 轮毂=\(appearance.rim.rawValue) · 卡钳=\(appearance.caliper.rawValue)
         说明：每个已下载车模按首页同管线（归一化 → 捕获原始材质 → 外观重建）离屏跑一遍，逐几何节点记录 SceneKit 导入后的真实节点名、分类键、原始材质名、命中的分类分支与重建后的材质参数。
-        渲染矩阵（v182 新增，随本 txt 一起分享的 diag-*.png）：同一台手机上用与组件车图同一份建场代码离屏渲染，逐项开关渲染栈因素——A 原样复刻；B 关相机后期（HDR/曝光自适应/bloom）；C 玻璃去环境反射；D 玻璃不写深度；E 玻璃 transparency 强制 0.20。角度 top=俯视、rear=后 3/4。艾瑞泽8 只出 A（真机已验正常的对照基线）。
+        渲染矩阵 v3（v188，随本 txt 一起分享的 diag-*.png）：同一台手机上用与组件车图同一份建场代码离屏渲染——A 原样复刻；F 玻璃换教材式最小材质（diffuse 近黑 + transparency 0.5、无反射、单面）；G 隐藏全部玻璃几何。变异对象由 rebuildAppearance 按分支记录收集（不再过滤猜），各车型段内附收集集合清单（节点键/变异前 transparency/单双面）自证落点。角度 top=俯视、rear=后 3/4。艾瑞泽8 只出 A（真机已验正常的对照基线）。
         """
         // v186：功能权限拉取的脱敏摘要（设置页「功能权限」
         // 行同源）——按钮显隐问题排查时先看这一段：拉没拉

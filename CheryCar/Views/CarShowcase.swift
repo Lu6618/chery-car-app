@@ -270,6 +270,13 @@ extension CarModelState {
 /// 以原始材质副本为底新建材质对象整体替换 geo.materials，不再原地改已渲染材质）。
 struct ModelAppearance: Equatable {
     var glassTint: Double = 0.92     // 玻璃不透明度：v89 起固定此值（设置项已删）
+    /// 玻璃双面渲染开关（v188）：默认 true = v177 起的现行口径。
+    /// rebuildAppearance 按车型注入——PRO / 虎八 = false（单面）：
+    /// 渲染矩阵复盘（glass-verdict.md）判定这两款的玻璃是闭合
+    /// 实体件，双面渲染时正反两层同材质叠加混合、合成读作死
+    /// 黑；改只渲外表面消除内层叠加。艾瑞泽8 是单层薄面、真机
+    /// 已验正常，恒 true 不碰
+    var glassDoubleSided: Bool = true
     /// 内饰亮度下限补偿（v180）：PRO / 虎八的座舱在玻璃后读作
     /// 纯黑（Lu 验收标准 = 透过玻璃能看到内饰），单降玻璃
     /// transparency 不够时靠它把内饰「送」出玻璃——带贴图件走
@@ -302,6 +309,21 @@ final class ModelDiagnosticCollector {
     }
     private(set) var entries: [Entry] = []
     func add(_ e: Entry) { entries.append(e) }
+
+    /// v188 诊断 v3：命中玻璃分支的材质与节点——由 rebuildAppearance
+    /// 按 Coordinator 的分支出账直接收集（分支名以「玻璃」开头，
+    /// 含 M094 后风挡拦截），不再靠 transparency / PBR 过滤猜集合
+    /// （v182 矩阵的 C/D/E 三臂正是脱靶于过滤收集、零效应）。
+    /// 渲染矩阵 v3 的变异直接作用于这批对象，导出 txt 附集合
+    /// 清单自证落点
+    private(set) var glassMaterials: [(nodeName: String, material: SCNMaterial)] = []
+    private(set) var glassNodes: [SCNNode] = []
+    func addGlass(node: SCNNode, classKey: String, material: SCNMaterial) {
+        glassMaterials.append((classKey, material))
+        if !glassNodes.contains(where: { $0 === node }) {
+            glassNodes.append(node)
+        }
+    }
 }
 
 private struct SceneCarView: UIViewRepresentable {
@@ -677,7 +699,9 @@ private struct SceneCarView: UIViewRepresentable {
     /// 瑞虎8 PRO）的全部玻璃件共用这一份参数——艾瑞泽8 的玻璃
     /// 口径（v68 定版：太阳膜质感，近黑带蓝、不透明度钳制
     /// [0.45, 0.98]（v180 下限 0.55 → 0.45，见函数内注）、透明
-    /// 模式 .aOne、双面渲染防角度消失）。
+    /// 模式 .aOne）。双面与否 v188 起按车型经 appearance 下发
+    /// （glassDoubleSided：艾瑞泽8 true、PRO / 虎八 false，理由
+    /// 见 ModelAppearance 该字段注）。
     /// 此前 PRO 材质段与通用链各有一份数值相同的手抄副本，Lu
     /// 要求三车型玻璃逐项一致，抽共用构造从源头杜绝再分叉：
     /// 玻璃分支只许调它，不许再在别处写玻璃参数字面量。
@@ -692,7 +716,7 @@ private struct SceneCarView: UIViewRepresentable {
         mat.transparency = CGFloat(min(max(appearance.glassTint, 0.45), 0.98))
         mat.transparent.contents = nil
         mat.transparencyMode = .aOne
-        mat.isDoubleSided = true
+        mat.isDoubleSided = appearance.glassDoubleSided
         // v180 玻璃反射质感（画质提升，三车型共用同一构造）：
         // 此前玻璃只有漫反射 + IBL，斜射角读不出反光、像黑塑
         // 料。reflective 挂与场景 lightingEnvironment 同一份影棚
@@ -733,6 +757,7 @@ private struct SceneCarView: UIViewRepresentable {
             + " roughness=\(propText(mat.roughness.contents))"
             + " reflective=\(mat.reflective.contents == nil ? "无" : "有")"
             + " clearCoat=\(propText(mat.clearCoat.contents))"
+            + " doubleSided=\(mat.isDoubleSided ? "双面" : "单面")"
     }
 
     private static func applyAppearance(to mat: SCNMaterial, nodeName: String, paint: UIColor,
@@ -1795,6 +1820,17 @@ private struct SceneCarView: UIViewRepresentable {
             // 赋值处注），让内饰可见度对齐艾瑞泽8 的真机观感。
             // 艾瑞泽8 恒用原 appearance，不受影响
             var effectiveAppearance = appearance
+            if modelKind == .arrizo8pro || modelKind == .tiggo8pro {
+                // v188 玻璃单面化（glass-verdict.md §3.2 稳妥档）：
+                // 这两款的玻璃是闭合实体件，双面渲染正反两层同
+                // 材质叠加混合读作死黑；改单面只渲外表面。数值
+                // 类参数（tint / lift）一律冻结、只动这一个开关；
+                // 法线朝向已离线核过（glass_normals_check.py：
+                // 虎八 11 件与车漆基准同号朝外；PRO 9 件朝外、
+                // 右侧门玻璃负号源于镜像变换与同门车漆同号、
+                // Body_Glass _______055 朝向可疑单独标注）
+                effectiveAppearance.glassDoubleSided = false
+            }
             if modelKind == .arrizo8pro {
                 // v180 定版（Lu 验收标准 = 透过玻璃能看到内饰，
                 // 离线渲染迭代定值）：transparency 0.45 + 内饰提亮
@@ -1877,6 +1913,7 @@ private struct SceneCarView: UIViewRepresentable {
                     geo.materials = pristine.map { src in
                         let m = src.copy() as! SCNMaterial
                         SceneCarView.applyGlassAppearance(to: m, appearance: effectiveAppearance)
+                        diagnostics?.addGlass(node: node, classKey: nodeName, material: m)
                         return m
                     }
                     if let diagnostics {
@@ -1908,6 +1945,11 @@ private struct SceneCarView: UIViewRepresentable {
                         paintMats.append(m)
                     }
                     diagBranches.append(b ?? "未命中-保留原样")
+                    // v188 诊断 v3：玻璃材质按分支记录收集（渲染
+                    // 矩阵变异的靶向来源，不再过滤猜）
+                    if let b, b.hasPrefix("玻璃") {
+                        diagnostics?.addGlass(node: node, classKey: nodeName, material: m)
+                    }
                     return m
                 }
                 geo.materials = fresh
@@ -1960,7 +2002,8 @@ private struct SceneCarView: UIViewRepresentable {
         static func prepareWidgetPivot(from carScene: SCNScene, paint: UIColor,
                                        appearance: ModelAppearance,
                                        state: CarModelState,
-                                       kind: CarModelKind) -> SCNNode {
+                                       kind: CarModelKind,
+                                       diagnostics: ModelDiagnosticCollector? = nil) -> SCNNode {
             let pivot = SCNNode()
             for child in carScene.rootNode.childNodes {
                 child.removeFromParentNode()
@@ -1971,7 +2014,8 @@ private struct SceneCarView: UIViewRepresentable {
             c.modelKind = kind
             c.capturePristine(pivot)
             c.appliedAppearance = appearance
-            c.rebuildAppearance(pivot, paint: paint, appearance: appearance)
+            c.rebuildAppearance(pivot, paint: paint, appearance: appearance,
+                                diagnostics: diagnostics)
             c.setupAmbientStrips(pivot)
             c.updateAmbientStrips()
             c.setupModelState(pivot)
@@ -2936,7 +2980,22 @@ private struct SceneCarView: UIViewRepresentable {
                     g.transform = t
                 }
                 let gb = unionBBox(geometryNodes(g), in: pivot)
-                glassHeight = gb.max.y - gb.min.y
+                // v188 沉降标定（Lu 187 真机：方向对、没降到底）：
+                // 「打开」终点比例只有 0.78（演示与真实车况映射
+                // 共用，v66 定版），而本车玻璃藏入门内仅占跨度
+                // 9–13%（离线实测出货 USDZ：腰线 LF/RF 1.068、
+                // LB/RB 1.080；顶边没入腰线下 15mm 的需求行程
+                // 前 0.354 / 后 0.345 m），0.78 × 跨度（0.391 /
+                // 0.362）只到 0.305 / 0.282，终点顶边还高出腰
+                // 线 34 / 48 mm——这就是没降到底的全量。艾瑞泽8
+                // 藏入 51%、0.78 × 跨度有 144mm 余量，故同公式
+                // 在它身上成立、PRO 不成立。glassHeight 是
+                // 「比例→行程」的换算系数（DoorRig 字段定义），
+                // 按本车标定 ×1.25：前 0.489 / 后 0.453，终点
+                // 顶边没入腰线下 41 / 23 mm；ratio=1 底边距门
+                // 底仍余 230 / 283 mm，不穿门底（v188 审计
+                // audit_drop3 逐门验算）。艾瑞泽8 rig 不动
+                glassHeight = (gb.max.y - gb.min.y) * 1.25
                 glassHomeY = g.position.y
             }
             return DoorRig(pivot: pivot,
@@ -3067,7 +3126,17 @@ private struct SceneCarView: UIViewRepresentable {
                     g.transform = t
                 }
                 let gb = unionBBox(geometryNodes(g), in: pivot)
-                glassHeight = gb.max.y - gb.min.y
+                // v188 沉降标定（同 makeDoorRigPro 的 PRO 标定，
+                // 虎八离线实测出货 USDZ：前门腰线 1.167 = 腰线
+                // 饰条上沿、藏入 27%，需求行程 0.377 ≤ 现行
+                // 0.78 × 0.499 = 0.389 本已够；后门腰线 1.19 =
+                // 门皮上沿、藏入 16%，需求 0.360 > 现行
+                // 0.78 × 0.409 = 0.319，终点顶边高出腰线约
+                // 26 mm——后门同病）：glassHeight 统一标定
+                // ×1.15（前 0.574 / 后 0.470，终点顶边没入腰
+                // 线下 86 / 22 mm；ratio=1 底边距门底余
+                // 207 / 397 mm，v188 审计 audit_drop3 验算）
+                glassHeight = (gb.max.y - gb.min.y) * 1.15
                 glassHomeY = g.position.y
             }
             return DoorRig(pivot: pivot,
@@ -3685,7 +3754,8 @@ enum WidgetCarRender {
     /// 已按它落好门/窗/天窗/后备箱/后视镜/车灯的骨架状态
     static func buildScene(modelURL: URL, paint: UIColor, plate: String,
                            appearance: ModelAppearance, lightCount: Int,
-                           state: CarModelState)
+                           state: CarModelState,
+                           diagnostics: ModelDiagnosticCollector? = nil)
         -> (scene: SCNScene, cam: SCNNode, bounds: (min: SCNVector3, max: SCNVector3))? {
         guard let carScene = try? SCNScene(url: modelURL, options: nil) else { return nil }
         let scene = SCNScene()
@@ -3754,7 +3824,7 @@ enum WidgetCarRender {
         let kind = CarModelKind.from(url: modelURL)
         let pivot = SceneCarView.Coordinator.prepareWidgetPivot(
             from: carScene, paint: paint, appearance: appearance, state: state,
-            kind: kind)
+            kind: kind, diagnostics: diagnostics)
         // v142 低趴：与首页 applyModelScale 同口径的 stance 非均匀缩放
         // （在 normalize 均匀系数之上叠 Y×0.93 / Z×1.04、X 不动）；
         // userScale 与 lift 是首页专属，不进组件渲染——v 取均匀系数本身
@@ -4491,8 +4561,9 @@ extension CarShowcase {
         lines.append("============================================================")
         lines.append("模型：\(kind.displayName)（kind=\(kind.rawValue)）")
         lines.append("文件：\(fileURL.lastPathComponent) · \(fileBytes?.intValue ?? -1) 字节（期望 \(kind.expectedBytes) 字节）")
-        lines.append(String(format: "本次重建 effective：glassTint=%.3f · interiorLift=%.2f",
-                            eff.glassTint, eff.interiorLift))
+        lines.append(String(format: "本次重建 effective：glassTint=%.3f · interiorLift=%.2f · glassDoubleSided=%@（v188：PRO/虎八单面、艾瑞泽双面）",
+                            eff.glassTint, eff.interiorLift,
+                            eff.glassDoubleSided ? "双面" : "单面"))
         lines.append("几何节点数：\(collector.entries.count)")
         lines.append("------------------------------------------------------------")
         for (i, e) in collector.entries.enumerated() {
@@ -4509,63 +4580,62 @@ extension CarShowcase {
         return lines.joined(separator: "\n")
     }
 
-    /// v182 渲染矩阵诊断：181 的材质级诊断已证明三车型分类与
-    /// 材质参数在真机全部正确（PRO 玻璃 transparency 0.450、
-    /// 内饰 lift 1.8、虎八 M094 命中玻璃拦截），但真机首页玻璃
-    /// 仍不透——断点只能在渲染层。本函数用与组件车图 / 姿态预览
-    /// 完全同一份建场代码（WidgetCarRender.buildScene：归一化 →
-    /// 外观重建 → rig 落位 → 同口径灯光 / 环境 / HDR 相机栈）在
-    /// 本机离屏渲染一组对照图，逐项开关渲染栈嫌疑因素：
-    ///   A 原样复刻（基线）
-    ///   B 关相机后期（HDR / 曝光自适应 / bloom 全关）
-    ///   C 玻璃去环境反射（reflective=nil、fresnel 回默认）
-    ///   D 玻璃不写深度（writesToDepthBuffer=false）
-    ///   E 玻璃 transparency 强制 0.20（透射下限探针）
-    /// 每变体两角度：top（俯视，PRO 真机结论角度）与 rear
-    /// （后 3/4，虎八后玻璃角度）。艾瑞泽8 玻璃在真机首页已验
-    /// 正常，只出 A 作对照基线。图随 txt 一起分享回传，对照
-    /// 哪一变体起效即可锁定渲染层断点。首页活场景代码不因此
-    /// 改动——先拿图定性，再定点修。
-    /// 在后台队列调用；返回 (文件名基, 图) 列表。
+    /// 渲染矩阵诊断 v3（v188；v182 建、glass-verdict.md 复盘后重构）：
+    /// v182 的 B 臂已独立排除相机后期；C/D/E 三臂复盘判定为
+    /// **靶向脱靶**——旧收集器靠「transparency<0.99 ∧ PBR」过滤
+    /// 猜集合，在 buildScene 路径里没落到给玻璃着色的材质上，
+    /// 三臂零效应、C/D 结论降级为未证。v3 两处根本改动：
+    ///   1. 变异对象改由 Coordinator 在 rebuildAppearance 时按
+    ///      分支记录收集（ModelDiagnosticCollector.glassMaterials
+    ///      / glassNodes，分支名以「玻璃」开头、含 M094 拦截），
+    ///      并把集合清单（节点键 / 变异前 transparency /
+    ///      doubleSided）写进导出 txt 自证落点（见 note）。
+    ///   2. 变体精简为决定性的三臂：
+    ///      A 原样复刻（基线，保留）
+    ///      F 玻璃换教材式最小材质（diffuse 近黑、transparency
+    ///        0.5、PBR、无 reflective 无高光参数、单面）——F 透
+    ///        则病在现行玻璃材质构造，F 不透则病在几何/合成
+    ///      G 隐藏全部玻璃几何——直接看清每块玻璃背后是内饰、
+    ///        背衬还是空腔，与 F 互为对照
+    /// 每变体两角度：top（俯视）与 rear（后 3/4）。艾瑞泽8 只出
+    /// A 作对照基线。建场仍走 WidgetCarRender.buildScene（与组
+    /// 件车图同一份代码），首页活场景不因此改动。
+    /// 在后台队列调用；返回 (图列表, txt 附注)。
     static func diagnosticRenderMatrix(kind: CarModelKind, fileURL: URL,
                                        paint: UIColor,
                                        appearance: ModelAppearance)
-        -> [(name: String, image: UIImage)] {
+        -> (shots: [(name: String, image: UIImage)], note: String) {
         let closedState = CarModelState(
             doors: [false, false, false, false],
             windows: [0, 0, 0, 0], sunroof: 0, trunkOpen: false,
             lightsOn: false, mirrorsFolded: false)
+        let collector = ModelDiagnosticCollector()
         guard let built = WidgetCarRender.buildScene(
             modelURL: fileURL, paint: paint, plate: "",
             appearance: appearance, lightCount: 3,
-            state: closedState) else { return [] }
+            state: closedState, diagnostics: collector) else {
+            return ([], "渲染矩阵 v3（\(kind.displayName)）：建场失败，无图。")
+        }
         let scene = built.scene
         // 背景换首页深底口径（buildScene 默认白底会冲淡玻璃对照）
         scene.background.contents = UIColor(red: 0.137, green: 0.137,
                                             blue: 0.153, alpha: 1)
-        // 玻璃材质集合：重建后全场只有玻璃分支材质 transparency<1
-        // 且走 PBR（灯组 / 牌照 / 光带均不满足），按此口径收集
-        var glass: [SCNMaterial] = []
-        var seen = Set<ObjectIdentifier>()
-        scene.rootNode.enumerateChildNodes { node, _ in
-            guard let geo = node.geometry else { return }
-            for m in geo.materials
-            where m.transparency < 0.99 && m.lightingModel == .physicallyBased {
-                if seen.insert(ObjectIdentifier(m)).inserted {
-                    glass.append(m)
-                }
-            }
+        let glassMats = collector.glassMaterials
+        let glassNodes = collector.glassNodes
+        var noteLines: [String] = []
+        noteLines.append("渲染矩阵 v3（\(kind.displayName)）：变异对象 = "
+            + "rebuildAppearance 按分支记录收集的玻璃材质 "
+            + "\(glassMats.count) 个 / 玻璃节点 \(glassNodes.count) 个")
+        for (i, g) in glassMats.enumerated() {
+            noteLines.append(String(
+                format: "  收集[%02d] %@ · 变异前 transparency=%.3f · %@",
+                i + 1, g.nodeName, g.material.transparency,
+                g.material.isDoubleSided ? "双面" : "单面"))
         }
-        guard !glass.isEmpty else { return [] }
-        let savedGlass: [(reflective: Any?, fresnel: CGFloat,
-                          depth: Bool, transparency: CGFloat)] =
-            glass.map { ($0.reflective.contents, $0.fresnelExponent,
-                        $0.writesToDepthBuffer, $0.transparency) }
+        noteLines.append("  变体：A 原样；F 玻璃换教材式最小材质"
+            + "（diffuse 近黑 + transparency 0.5 + PBR、无 reflective、单面）；"
+            + "G 隐藏全部玻璃几何。角度 top=俯视、rear=后 3/4。")
         let cam = built.cam
-        let camera = cam.camera
-        let savedCam: (hdr: Bool, adapt: Bool, bloom: CGFloat)? =
-            camera.map { ($0.wantsHDR, $0.wantsExposureAdaptation,
-                          $0.bloomIntensity) }
         let renderer = SCNRenderer(device: nil, options: nil)
         renderer.scene = scene
         renderer.pointOfView = cam
@@ -4583,24 +4653,42 @@ extension CarShowcase {
             ("rear", SCNVector3(4.0, 2.4, -6.0), SCNVector3(0, 0.55, 0),
              SCNVector3(0, 1, 0)),
         ]
-        let variants: [String] = kind == .arrizo8
-            ? ["A"] : ["A", "B", "C", "D", "E"]
+        // F 臂换材质的槽位表（按收集到的材质对象身份定位）
+        let matIDs = Set(glassMats.map { ObjectIdentifier($0.material) })
+        var slots: [(geo: SCNGeometry, idx: Int, orig: SCNMaterial)] = []
+        for node in glassNodes {
+            guard let geo = node.geometry else { continue }
+            for (idx, m) in geo.materials.enumerated()
+            where matIDs.contains(ObjectIdentifier(m)) {
+                slots.append((geo, idx, m))
+            }
+        }
+        if glassMats.isEmpty {
+            noteLines.append("  ⚠ 玻璃收集为空——变异无对象，本车型仅出 A 基线图")
+        } else if slots.count != glassMats.count {
+            noteLines.append("  ⚠ 槽位定位 \(slots.count) 个 ≠ 收集材质 "
+                + "\(glassMats.count) 个，F 臂覆盖以槽位为准")
+        }
+        let fMat = SCNMaterial()
+        fMat.lightingModel = .physicallyBased
+        fMat.diffuse.contents = UIColor(red: 0.03, green: 0.04,
+                                        blue: 0.05, alpha: 1)
+        fMat.transparency = 0.5
+        fMat.transparencyMode = .aOne
+        fMat.isDoubleSided = false
+        let variants: [String] = (kind == .arrizo8 || glassMats.isEmpty)
+            ? ["A"] : ["A", "F", "G"]
         var out: [(name: String, image: UIImage)] = []
         for v in variants {
             switch v {
-            case "B":
-                camera?.wantsHDR = false
-                camera?.wantsExposureAdaptation = false
-                camera?.bloomIntensity = 0
-            case "C":
-                for m in glass {
-                    m.reflective.contents = nil
-                    m.fresnelExponent = 1.0
+            case "F":
+                for (geo, idx, _) in slots {
+                    var ms = geo.materials
+                    ms[idx] = fMat
+                    geo.materials = ms
                 }
-            case "D":
-                for m in glass { m.writesToDepthBuffer = false }
-            case "E":
-                for m in glass { m.transparency = 0.20 }
+            case "G":
+                for node in glassNodes { node.isHidden = true }
             default:
                 break
             }
@@ -4612,18 +4700,19 @@ extension CarShowcase {
                 }
             }
             // 还原基线，变体间互不污染
-            if let s = savedCam {
-                camera?.wantsHDR = s.hdr
-                camera?.wantsExposureAdaptation = s.adapt
-                camera?.bloomIntensity = s.bloom
-            }
-            for (i, m) in glass.enumerated() {
-                m.reflective.contents = savedGlass[i].reflective
-                m.fresnelExponent = savedGlass[i].fresnel
-                m.writesToDepthBuffer = savedGlass[i].depth
-                m.transparency = savedGlass[i].transparency
+            switch v {
+            case "F":
+                for (geo, idx, orig) in slots {
+                    var ms = geo.materials
+                    ms[idx] = orig
+                    geo.materials = ms
+                }
+            case "G":
+                for node in glassNodes { node.isHidden = false }
+            default:
+                break
             }
         }
-        return out
+        return (out, noteLines.joined(separator: "\n"))
     }
 }
