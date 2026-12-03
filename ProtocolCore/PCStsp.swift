@@ -350,7 +350,7 @@ enum PCStspPlan {
 static func plan(_ action: HjAction, modelCode: String = "KX65EV",
 pcode: String = "") throws -> PCStspPlanItem {
 let exp = PCExpectations.make(action)
-func item(code: String, value: Any, extCmd: [(String, Any)]? = nil) -> PCStspPlanItem {
+func item(code: String, value: Any, extCmd: [[(String, Any)]]? = nil) -> PCStspPlanItem {
 var command: [(String, Any)] = [("code", code), ("value", value)]
 if let extCmd {
 command.append(("extCmd", extCmd.map { PCJson.orderedObject($0)}))
