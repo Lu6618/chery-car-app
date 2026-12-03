@@ -224,7 +224,7 @@ self.config = config
 func call(method: String, path: String, body: [(String, Any)],
 includeAuth: Bool = false) async -> PCQqReply {
 if PCQqCrypto.hasControl(session.deviceId) || session.deviceId.isEmpty {
-return.failure(.invalid, "QQ 设备标识无效")
+return .failure(.invalid, "QQ 设备标识无效")
 }
 let timestamp = String(Int(Date().timeIntervalSince1970 * 1000))
 var headers: [String: String]
@@ -234,9 +234,9 @@ path: path, body: body, deviceId: session.deviceId, config: config,
 timestamp: timestamp, nonce: PCQqCrypto.defaultNonce(),
 traceId: PCQqCrypto.defaultTraceId())
 } catch let e as PCError {
-return.failure(.invalid, e.message)
+return .failure(.invalid, e.message)
 } catch {
-return.failure(.invalid, "QQ 请求参数不合法")
+return .failure(.invalid, "QQ 请求参数不合法")
 }
 if includeAuth,!session.accessToken.isEmpty {
 headers["Authorization2"] = session.accessToken
@@ -246,17 +246,17 @@ let r = try await PCHttp.request(config.baseUrl + path, method: method,
 headers: headers,
 body: method == "GET" ? nil : PCJson.ordered(body))
 guard let json = r.json else {
-return.failure(.protocolFailure, "QQ 响应不是 JSON 对象")
+return .failure(.protocolFailure, "QQ 响应不是 JSON 对象")
 }
 return Self.parse(json)
 } catch {
-return.failure(.network, "网络不可用")
+return .failure(.network, "网络不可用")
 }
 }
 
 static func parse(_ json: [String: Any]) -> PCQqReply {
 let code = PCJson.stringify(json["code"])
-guard!code.isEmpty else {
+guard !code.isEmpty else {
 return PCQqReply(kind: .protocolFailure, code: "", message: "QQ 响应缺少 code",
 data: json["data"], json: json, sessionExpired: false)
 }
@@ -285,7 +285,7 @@ guard let data = reply.dataObject else {
 return (nil,.failure(.protocolFailure, "QQ 验证码响应缺少 data"))
 }
 let image = PCJson.stringify(data["imageBase64"])
-guard!image.isEmpty else {
+guard !image.isEmpty else {
 return (nil,.failure(.protocolFailure, "QQ 验证码响应缺少 imageBase64"))
 }
 return (image, reply)
@@ -294,14 +294,14 @@ return (image, reply)
 /// 发送短信：body {phone: 加密, type: 3, imageCode}
 func sendSms(phone: String, imageCode: String) async -> PCQqReply {
 guard PCZhiyunClient.isValidPhone(phone) else {
-return.failure(.invalid, "手机号需为 11 位数字")
+return .failure(.invalid, "手机号需为 11 位数字")
 }
-guard!imageCode.isEmpty, imageCode.count <= 32,
+guard !imageCode.isEmpty, imageCode.count <= 32,
 !PCQqCrypto.hasControl(imageCode) else {
-return.failure(.invalid, "图片验证码需为 1–32 个可见字符")
+return .failure(.invalid, "图片验证码需为 1–32 个可见字符")
 }
 guard let encrypted = PCQqCrypto.encrypt(phone, config: config) else {
-return.failure(.invalid, "QQ 请求参数不合法")
+return .failure(.invalid, "QQ 请求参数不合法")
 }
 return await call(method: "POST", path: PCK.qqSmsPath,
 body: [("phone", encrypted), ("type", 3),
@@ -329,10 +329,10 @@ guard let data = reply.dataObject else {
 return (nil,.failure(.protocolFailure, "QQ 登录响应缺少 data"))
 }
 let token = PCJson.stringify(data["token"])
-guard!token.isEmpty else {
+guard !token.isEmpty else {
 return (nil,.failure(.protocolFailure, "QQ 登录响应缺少 token"))
 }
-guard!PCQqCrypto.hasControl(token) else {
+guard !PCQqCrypto.hasControl(token) else {
 return (nil,.failure(.protocolFailure, "QQ 登录响应的 token 含非法字符"))
 }
 var out = session
@@ -386,25 +386,25 @@ fields: [(K.clientType, 1), (K.seq, seq), (K.vin, vin)] + fields,
 expectation: exp)
 }
 switch action {
-case.lock:
+case .lock:
 return item(path: K.ascLockControlPath, fields: [(K.lockType, "0")])
-case.unlock:
+case .unlock:
 return item(path: K.ascLockControlPath, fields: [(K.lockType, "1")])
-case.windowsClose:
+case .windowsClose:
 return item(path: K.ascWindowControlPath, fields: [(K.controlType, "0")])
-case.windowsOpen:
+case .windowsOpen:
 return item(path: K.ascWindowControlPath, fields: [(K.controlType, "1")])
-case.windowsVent:
+case .windowsVent:
 return item(path: K.ascWindowControlPath, fields: [(K.controlType, "2")])
-case.climateOn:
+case .climateOn:
 return item(path: K.ascAirControlPath,
 fields: [(K.airType, "1"), (K.airControlType, "1"),
 (K.temperature, "25"), (K.times, "5")])
-case.climateOff:
+case .climateOff:
 return item(path: K.ascAirControlPath,
 fields: [(K.airType, "0"), (K.airControlType, "0"),
 (K.temperature, "25"), (K.times, "5")])
-case.climateTemp:
+case .climateTemp:
 throw PCError(message: "奇瑞 QQ 空调固定为 25℃ / 5 分钟，暂不支持调温")
 default:
 throw PCError(message: "当前车型（奇瑞 QQ 通道）暂未接入这项车控")
@@ -442,7 +442,7 @@ throw PCError(message: "预约结束时间需为 HH:mm")
 guard plan.startTime != plan.endTime else {
 throw PCError(message: "预约起止时间不能相同")
 }
-guard!plan.cycleDays.isEmpty else {
+guard !plan.cycleDays.isEmpty else {
 throw PCError(message: "预约周期至少要选一天")
 }
 guard plan.cycleDays.allSatisfy({ (1...7).contains($0)}) else {

@@ -182,7 +182,7 @@ let paramsJSON = String(data: PCJson.ordered(params), encoding: .utf8) ?? "{}"
 let bodyField: String
 if let aesKey {
 guard let encrypted = PCCrypto.aesECBEncryptBase64(paramsJSON, key: aesKey) else {
-return.failure(.protocolFailure, "STSP 请求加密失败：密钥配置不正确")
+return .failure(.protocolFailure, "STSP 请求加密失败：密钥配置不正确")
 }
 bodyField = encrypted
 } else {
@@ -212,11 +212,11 @@ let r = try await PCHttp.request(config.baseUrl + path, method: "POST",
 headers: headers,
 body: PCJson.ordered(envelope), timeout: timeout)
 guard let json = r.json else {
-return.failure(.protocolFailure, "STSP 响应不是 JSON 对象")
+return .failure(.protocolFailure, "STSP 响应不是 JSON 对象")
 }
 return parse(json, aesKey: aesKey)
 } catch {
-return.failure(.network, "网络不可用")
+return .failure(.network, "网络不可用")
 }
 }
 
@@ -231,7 +231,7 @@ message: !msg.isEmpty ? msg : (!ext.isEmpty ? ext : "STSP 请求失败"),
 body: nil, json: json)
 }
 guard let rawBody = json["body"] else {
-return.failure(.protocolFailure, "STSP 响应没有 body")
+return .failure(.protocolFailure, "STSP 响应没有 body")
 }
 if let obj = rawBody as? [String: Any] {
 return PCStspReply(kind: .ok, message: "", body: obj, json: json)
@@ -248,7 +248,7 @@ return PCStspReply(kind: .ok, message: "", body: obj, json: json)
 if let obj = PCJson.parseObject(text) {
 return PCStspReply(kind: .ok, message: "", body: obj, json: json)
 }
-return.failure(.protocolFailure, "STSP 回包解密失败：未知原因")
+return .failure(.protocolFailure, "STSP 回包解密失败：未知原因")
 }
 return PCStspReply(kind: .ok, message: "", body: rawBody, json: json)
 }
@@ -302,7 +302,7 @@ return key
 private func business(path: String, vin: String,
 payload: [(String, Any)]) async -> PCStspReply {
 guard let aesKey = await ensureAesKey() else {
-return.failure(.protocolFailure, "STSP 握手响应缺少 aesKey")
+return .failure(.protocolFailure, "STSP 握手响应缺少 aesKey")
 }
 let params: [(String, Any)] = [
 ("userId", session.userId),
@@ -330,7 +330,7 @@ func vehicleStatus(vin: String) async -> PCStspReply {
 let reply = await business(path: PCK.stspStatusPath, vin: vin, payload: [])
 guard reply.ok, let body = reply.bodyObject else { return reply}
 if PCJson.stringify(body["vin"]) != vin {
-return.failure(.protocolFailure, "车况响应的 VIN 与目标车辆不一致")
+return .failure(.protocolFailure, "车况响应的 VIN 与目标车辆不一致")
 }
 return reply
 }
@@ -361,29 +361,29 @@ return PCStspPlanItem(payload: [("modelCode", modelCode),
 expectation: exp)
 }
 switch action {
-case.lock:
+case .lock:
 return item(code: "Fortification", value: "0")
-case.unlock:
+case .unlock:
 return item(code: "Fortification", value: "1")
-case.engineStart:
+case .engineStart:
 return item(code: "StartVehicle", value: 1)
-case.engineStop:
+case .engineStop:
 return item(code: "StartVehicle", value: 2)
-case.trunkOpen:
+case .trunkOpen:
 return item(code: "TRUNK_DOOR", value: 1)
-case.trunkClose:
+case .trunkClose:
 return item(code: "TRUNK_DOOR", value: 2)
-case.windowsClose:
+case .windowsClose:
 return item(code: "WINDOW_ALL", value: 2)
-case.windowsOpen:
+case .windowsOpen:
 return item(code: "WINDOW_ALL", value: 1)
-case.sunroofOpen:
+case .sunroofOpen:
 let nodes = ["leftFrontWindow", "rightFrontWindow",
 "leftBackWindow", "rightBackWindow"].map {
 [("code", $0 as Any), ("value", 2 as Any)]
 }
 return item(code: "WinSkylight", value: 2, extCmd: nodes)
-case.climateOn(let t),.climateTemp(let t):
+case .climateOn(let t),.climateTemp(let t):
 guard t >= 16, t <= 32 else {
 throw PCError(message: "空调温度需在 16℃–32℃ 之间")
 }
@@ -391,7 +391,7 @@ return item(code: "AutoAirConditioner", value: 1, extCmd: [
 [("code", "mainAcTemperature" as Any), ("value", t as Any)],
 [("code", "viceAcTemperature" as Any), ("value", t as Any)],
 ])
-case.climateOff:
+case .climateOff:
 return item(code: "AutoAirConditioner", value: 0)
 default:
 throw PCError(message: "当前车型（STSP 通道）暂未接入这项车控")
@@ -479,7 +479,7 @@ if let dict = body as? [String: Any] {
 for key in ["data", "list", "functions", "vehFuns", "result"] {
 if let v = dict[key] {
 let unwrapped = unwrap(v)
-if!unwrapped.isEmpty { return unwrapped}
+if !unwrapped.isEmpty { return unwrapped}
 }
 }
 }
@@ -515,7 +515,7 @@ throw PCError(message: reply.message.isEmpty
 let sendId = PCJson.stringify(reply.bodyObject?["sendId"])
 let polled = await awaitResult(sendId: sendId)
 switch polled {
-case.ok:
+case .ok:
 guard let expectation = plan.expectation else { return nil}
 for i in 0..<3 {
 if i > 0 { try? await Task.sleep(nanoseconds: 1_500_000_000)}
@@ -526,9 +526,9 @@ if expectation.check(snap) { return snap}
 }
 }
 throw PCError(message: "指令已执行，但未确认\(expectation.label)，请稍后查看车辆状态")
-case.rejected(let reason):
+case .rejected(let reason):
 throw PCError(message: reason)
-case.pending:
+case .pending:
 throw PCError(message: "执行结果未确认，请稍后查看车辆状态")
 }
 }
@@ -548,15 +548,15 @@ let replyVin = PCJson.stringify(body["vin"])
 if !replyVin.isEmpty, replyVin != vin { continue}
 switch PCJson.stringify(body["status"]) {
 case "CMD_SUCCEED":
-return.ok
+return .ok
 case "CMD_START_SUCCEED", "CMD_PROCESSING":
 continue
 default:
 let reason = PCJson.stringify(body["failedReason"])
-if!reason.isEmpty { return.rejected(reason)}
+if !reason.isEmpty { return .rejected(reason)}
 continue
 }
 }
-return.pending
+return .pending
 }
 }
