@@ -55,6 +55,10 @@ struct ControlPanelView: View {
     /// 瓷砖顺序（v89）：逗号分隔的瓷砖 ID，缺失/异常回默认序；新瓷砖不在表中时按默认序补到末尾
     @AppStorage("app.controlTileOrder") private var tileOrderRaw = ""
 
+    /// 当前所选背景是否深色（v184 磨砂瓷砖的衬色方向判定，与
+    /// Color token 的翻转口径同一来源 BgPalette）
+    private var darkBg: Bool { BgPalette.isDark(choice: bgChoice, customHex: bgCustomHex) }
+
     /// 一块瓷砖的静态定义（ID 供排序持久化与拖放交换）
     private struct TileSpec: Identifiable {
         let id: String
@@ -62,7 +66,9 @@ struct ControlPanelView: View {
         let label: String
     }
 
-    /// 默认顺序（v88 定版的 9 块）
+    /// 默认顺序（v88 定版的 9 块 + v184 新增哨兵模式 / 防盗提醒
+    /// 2 块，补在末尾——存量用户的已存顺序里没有这两块，按
+    /// orderedTiles 的补尾规则自动出现在最后，不动其既有排布）
     private static let tileSpecs: [TileSpec] = [
         TileSpec(id: "ac", icon: "fan.fill", label: "空调"),
         TileSpec(id: "find", icon: "speaker.wave.3.fill", label: "寻车"),
@@ -73,18 +79,25 @@ struct ControlPanelView: View {
         TileSpec(id: "sunroofTilt", icon: "chevron.up.square.fill", label: "天窗翘起"),
         TileSpec(id: "seatHeat", icon: "flame.fill", label: "座椅加热"),
         TileSpec(id: "seatVent", icon: "snowflake", label: "座椅通风"),
+        TileSpec(id: "sentinel", icon: "eye.fill", label: "哨兵模式"),
+        TileSpec(id: "theft", icon: "bell.fill", label: "防盗提醒"),
     ]
 
-    /// 当前顺序：持久化序优先（只收录仍存在的 ID），未收录的按默认序补尾
+    /// 当前顺序：持久化序优先（只收录仍存在的 ID），未收录的按默认序补尾。
+    /// v184 通道显隐（与 ACView 前除霜/空气净化的按通道做法一致）：
+    /// 防盗提醒只有 A 线有确证参数，ASC 车上整块不出现（哨兵模式
+    /// 双线都有、恒显示）；过滤在排序之前做，持久化序里残留的
+    /// theft 在 ASC 上被 byID 自然滤掉、回 A 线车又原样出现
     private var orderedTiles: [TileSpec] {
-        let byID = Dictionary(uniqueKeysWithValues: Self.tileSpecs.map { ($0.id, $0) })
+        let specs = Self.tileSpecs.filter { $0.id != "theft" || !store.isASC }
+        let byID = Dictionary(uniqueKeysWithValues: specs.map { ($0.id, $0) })
         var seen = Set<String>()
         var out: [TileSpec] = []
         for id in tileOrderRaw.split(separator: ",") {
             let key = String(id)
             if let spec = byID[key], seen.insert(key).inserted { out.append(spec) }
         }
-        for spec in Self.tileSpecs where !seen.contains(spec.id) { out.append(spec) }
+        for spec in specs where !seen.contains(spec.id) { out.append(spec) }
         return out
     }
 
@@ -108,6 +121,9 @@ struct ControlPanelView: View {
             .padding(.top, 10)
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
+            // v184：防盗提醒状态不在车况里，进面板时 GET 回读一次
+            // （仅 A 线，Store 内按通道拦截；操作确认后另有回读）
+            .task { await store.refreshTheftRemind() }
     }
 
     // MARK: 全部控制项（3×3，长按拖动换位）
@@ -143,7 +159,8 @@ struct ControlPanelView: View {
         }
     }
 
-    /// 当前顺序按每行 3 块切成三行（瓷砖恒 9 块）
+    /// 当前顺序按每行 3 块切行（A 线 11 块 = 3+3+3+2；ASC 无
+    /// 防盗瓷砖 10 块 = 3+3+3+1，切行逻辑本身与块数无关）
     private var tileRows: [[TileSpec]] {
         let tiles = orderedTiles
         return stride(from: 0, to: tiles.count, by: 3).map {
@@ -178,6 +195,18 @@ struct ControlPanelView: View {
         case "seatVent":
             return store.driverSeatVentilatingOn
                 ? (spec.icon, "关座椅通风") : (spec.icon, "开座椅通风")
+        case "sentinel":
+            // v184：面以车况回读 sentinelMode 为准（开着 → 关面
+            // 空心眼，与 seatHeat 的开=实心/关=空心同语言）
+            return store.sentinelOn
+                ? ("eye", "关哨兵模式") : ("eye.fill", "开哨兵模式")
+        case "theft":
+            // v184：面以 GET 回读值为准；尚未读到（nil）显示
+            // 中性面，点按先回读（见 tileAction），不臆测
+            if let on = store.theftRemindOn {
+                return on ? ("bell", "关防盗提醒") : ("bell.fill", "开防盗提醒")
+            }
+            return (spec.icon, spec.label)
         default:
             return (spec.icon, spec.label)
         }
@@ -197,6 +226,8 @@ struct ControlPanelView: View {
         case "seatVent": return store.driverSeatVentilatingOn
         case "sunroof": return store.sunroofOpened
         case "sunroofTilt": return store.sunroofTilted
+        case "sentinel": return store.sentinelOn
+        case "theft": return store.theftRemindOn == true
         default: return false
         }
     }
@@ -241,6 +272,18 @@ struct ControlPanelView: View {
             } else {
                 store.requestSunroof(op: "2", name: "天窗翘起")
             }
+        case "sentinel":
+            // v184：按回读状态发反向命令（翻面在命令确认 +
+            // 车况刷新后随 sentinelOn 变，不做乐观翻面）
+            store.requestSentinel(on: !store.sentinelOn)
+        case "theft":
+            // v184：已读到状态 → 发反向 SET；还没读到 → 点按
+            // 只触发一次 GET 回读（不拿未知态猜方向发命令）
+            if let on = store.theftRemindOn {
+                store.requestTheftRemind(on: !on)
+            } else {
+                Task { await store.refreshTheftRemind() }
+            }
         default:
             break
         }
@@ -259,6 +302,20 @@ struct ControlPanelView: View {
     /// 标签 12→11、行距 5→3、竖向内边距 9→6；**去掉瓷砖各自的投影**
     /// （v86 起的 shadow 0.14/r10/y4）：控制层只留容器一份投影，
     /// 瓷砖不再读作浮在层上的第二张面（治「两层」感）。
+    /// v184（Lu 定）：全部瓷砖统一改磨砂玻璃面——底换原生
+    /// ultraThinMaterial（与 GlassDisc 的降版回退同材质语言），
+    /// 叠三层保可读性：①瓷砖子树强制 colorScheme 与所选背景
+    /// 同向——Material 按环境外观渲染、与系统外观走，若不强制，
+    /// 系统深色 + 用户浅底（或反之）时材质朝系统方向、与按
+    /// 背景翻转的前景 token 同色糊掉（离线对比度模拟：反向时
+    /// 标签对比度跌到 1.5–2.5，强制同向后 16 档预设全 ≥7）；
+    /// ②与所选背景同向的极淡衬色（深底压一层黑 0.20 / 浅底提
+    /// 一层白 0.22）再兜一层；③原 v86 的 softWhite 渐变（透明
+    /// 度略降，材质已自带体量），双态仍只靠它加深区分；描边 =
+    /// hairline 打底 + 一道自上而下的高光渐变边（玻璃上缘
+    /// 受光）。投影按 Lu v184 口径恢复极轻一份（0.10/r6/y2，
+    /// 远弱于 v86 的旧值）。尺寸 / 行高 / 翻面 / 拖拽 / 点按
+    /// 链路零改动，只换视觉层
     private func tile(icon: String, label: String, indicator: Bool = false,
                       action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -277,18 +334,36 @@ struct ControlPanelView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(LinearGradient(
-                        colors: indicator
-                            ? [Color.softWhite.opacity(0.24), Color.softWhite.opacity(0.09)]
-                            : [Color.softWhite.opacity(0.10), Color.softWhite.opacity(0.03)],
-                        startPoint: .topLeading, endPoint: .bottomTrailing))
+                ZStack {
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(.ultraThinMaterial)
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(darkBg ? Color.black.opacity(0.20)
+                                     : Color.white.opacity(0.22))
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(LinearGradient(
+                            colors: indicator
+                                ? [Color.softWhite.opacity(0.20), Color.softWhite.opacity(0.07)]
+                                : [Color.softWhite.opacity(0.08), Color.softWhite.opacity(0.02)],
+                            startPoint: .topLeading, endPoint: .bottomTrailing))
+                }
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 18, style: .continuous)
                     .strokeBorder(Color.hairline, lineWidth: 1)
             )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(LinearGradient(
+                        colors: [Color.softWhite.opacity(0.30),
+                                 Color.softWhite.opacity(0.03)],
+                        startPoint: .top, endPoint: .bottom), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.10), radius: 6, y: 2)
             .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            // v184：材质渲染方向跟随 App 所选背景而非系统外观
+            // （见上方注①）；前景 token 本就按背景翻转，两边同向
+            .environment(\.colorScheme, darkBg ? .dark : .light)
         }
         .buttonStyle(PressableButtonStyle())
     }

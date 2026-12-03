@@ -134,6 +134,23 @@ struct SetSeatHeatStateIntent: SetValueIntent, LiveActivityIntent {
     }
 }
 
+/// 哨兵模式开关的 SetValueIntent（v184，控制中心 Toggle 用）：
+/// value = 目标开启状态；双线执行在 WidgetCarClient.performSentinel
+@available(iOS 18.0, *)
+struct SetSentinelStateIntent: SetValueIntent, LiveActivityIntent {
+    static var title: LocalizedStringResource = "哨兵模式开关"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+
+    @Parameter(title: "开启")
+    var value: Bool
+
+    func perform() async throws -> some IntentResult {
+        try await WidgetCarClient.performSentinel(on: value)
+        return .result()
+    }
+}
+
 struct WindowVentilateIntent: LiveActivityIntent {
     static var title: LocalizedStringResource = "车窗通风"
     static var openAppWhenRun = false

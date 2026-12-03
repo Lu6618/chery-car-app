@@ -52,6 +52,8 @@ enum WidgetBridge {
             // 快照补 state（旧快照无此键、扩展侧按可选字段兼容）
             K.sunroofState: s(K.sunroofState),
             K.dSeatHeatingState: s(K.dSeatHeatingState),
+            // v184：哨兵模式开关面判定字段（与扩展侧 storeSnapshot 同字段集）
+            K.sentinelMode: s(K.sentinelMode),
             "windowsClosed": windowsClosed,
             K.online: app.isOnline,
             "updatedAt": Date().timeIntervalSince1970,
@@ -122,6 +124,7 @@ enum WidgetButtonsConfig {
         Item(id: "sunroofTilt", name: "天窗翘起", icon: "sun.haze"),
         Item(id: "trunk", name: "解锁后备箱", icon: "car.rear.fill"),
         Item(id: "seatHeat", name: "主驾座椅加热开关", icon: "flame.fill"),
+        Item(id: "sentinel", name: "哨兵模式开关", icon: "eye.fill"),
     ]
 
     static func item(_ id: String) -> Item? { pool.first { $0.id == id } }

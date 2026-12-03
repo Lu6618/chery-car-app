@@ -92,6 +92,8 @@ enum WidgetCarClient {
     private static let pSunroof = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x81, 0xE1, 0x42, 0x2D, 0x57, 0x27, 0x2F, 0x03, 0x82, 0xF1, 0x5E, 0x3E, 0x4C, 0x2D, 0x1A, 0x38, 0x93, 0xE0, 0x49])
     private static let pTrunk = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x86, 0xE6, 0x59, 0x31, 0x53, 0x04, 0x26, 0x2F, 0x99])
     private static let pResult = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4A, 0x2D, 0x24, 0x23, 0x86, 0xF1, 0x7E, 0x3A, 0x4B, 0x3D, 0x25, 0x38, 0xDD, 0xF2, 0x45, 0x31, 0x5C])
+    // v184 哨兵模式命令路径（与主 App API.swift 的 pSentinel 同一份编码）
+    private static let pSentinel = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4E, 0x2D, 0x21, 0x25, 0x91, 0xF8, 0x49, 0x0D, 0x5D, 0x25, 0x26, 0x38, 0x97, 0xD7, 0x43, 0x31, 0x4C, 0x3A, 0x26, 0x20, 0xDD, 0xE2, 0x49, 0x37, 0x51, 0x2B, 0x25, 0x29, 0xB1, 0xFB, 0x41, 0x32, 0x59, 0x26, 0x2D, 0x63, 0x81, 0xF1, 0x42, 0x2B, 0x51, 0x26, 0x2C, 0x20, 0xA1, 0xE3, 0x45, 0x2B, 0x5B, 0x20])
 
     // MARK: - 凭据镜像（主 App SharedCreds 写入，本侧只读）
 
@@ -616,6 +618,19 @@ enum WidgetCarClient {
         }
     }
 
+    /// 哨兵模式命令（v184，与主 App API.swift 同口径）：载荷
+    /// {userId, vin, 开关字段: 整数 1/0}，端点尾段 sentinelSwitch；
+    /// 状态回读键 sentinelMode（"1"=开）
+    private static func sentinelCommand(_ c: Creds, on: Bool) async throws -> String {
+        let d = try await cloudrive(c,
+                                    path: pSentinel,
+                                    dataPairs: [(K.userId, c.dtspId), (K.vin, c.vin),
+                                                (K.switchState, on ? 1 : 0)])
+        let seq = stringify(d[K.seq])
+        if seq.isEmpty { throw Failure(message: "指令没返回 seq") }
+        return seq
+    }
+
     private static func findResultDetail(_ c: Creds, seq: String) async throws -> (result: Int, codeMsg: String?) {
         do {
             let d = try await cloudrive(c,
@@ -766,7 +781,8 @@ enum WidgetCarClient {
     /// 控制中心控件刷新：开关态读快照，动作后逐 kind 通知系统重读
     /// （reloadAllTimelines 只管小组件时间线，控件要走这个专用口）；
     /// v141 控件随成对动作合并成开关收敛到 10 个，kind 列表同步
-    /// （Button 控件无状态，重读一遍无副作用，一并刷）
+    /// （Button 控件无状态，重读一遍无副作用，一并刷）；
+    /// v184 补哨兵模式 kind，共 11 个
     private static func reloadControls() {
         // v167 降版适配：控制中心控件是 iOS 18+ API，低系统
         // 无控件可刷，整段跳过
@@ -780,7 +796,8 @@ enum WidgetCarClient {
                      "com.lu6618.cherycar.controls.sunroof",
                      "com.lu6618.cherycar.controls.sunroofTilt",
                      "com.lu6618.cherycar.controls.trunk",
-                     "com.lu6618.cherycar.controls.seatHeat"] {
+                     "com.lu6618.cherycar.controls.seatHeat",
+                     "com.lu6618.cherycar.controls.sentinel"] {
             ControlCenter.shared.reloadControls(ofKind: kind)
         }
     }
@@ -1117,6 +1134,10 @@ enum WidgetCarClient {
         case "seatHeat":
             return (Int(snapshotField(K.dSeatHeatingState)) ?? 0) > 0
                 ? ("加热关", "flame") : ("加热开", "flame.fill")
+        case "sentinel":
+            // v184：状态口径 sentinelMode == "1" = 开着（与主 App 一致）
+            return snapshotField(K.sentinelMode) == "1"
+                ? ("关哨兵", "eye") : ("开哨兵", "eye.fill")
         default:
             return (action, "circle")
         }
@@ -1204,6 +1225,36 @@ enum WidgetCarClient {
         try await performDriverSeatHeat(on: !on)
     }
 
+    /// 哨兵模式开/关（v184，控制中心 Toggle 与小组件开关共用）：
+    /// 双线确证——A 线 sentinelSwitch + 结果轮询；ASC 线
+    /// sentinel/mode + rt/data 回读 sentinelMode 确认（与主 App
+    /// LionAPI.sentinel 同口径）。乐观目标值按状态口径写
+    /// sentinelMode 本身，等 T-BOX 上报跟上（refreshSnapshot）
+    static func performSentinel(on: Bool) async throws {
+        try await run(on ? "哨兵模式已打开" : "哨兵模式已关闭",
+                      optimistic: [K.sentinelMode: on ? "1" : "0"]) { c, token in
+            if c.channel == "asc" {
+                try await ntspVCAndConfirm(c, path: K.ascSentinelModePath, jtwToken: token,
+                                           fields: [(K.controlType, on ? 1 : 0)]) {
+                    stringify($0[K.sentinelMode]) == (on ? "1" : "0")
+                }
+                return
+            }
+            let seq = try await sentinelCommand(c, on: on)
+            try await confirm(c, seq: seq)
+        }
+    }
+
+    /// 哨兵模式开关（小组件按钮用）：现读车况定当前开关，再发
+    /// 反向命令（sentinelMode == "1" = 开着，与主 App 同口径）
+    static func performSentinelToggle() async throws {
+        let on: Bool = try await toggleDirection { fresh, snap in
+            let raw = fresh != nil ? stringify(fresh?[K.sentinelMode]) : snap(K.sentinelMode)
+            return raw == "1"
+        }
+        try await performSentinel(on: !on)
+    }
+
     // MARK: - 快照回写（与主 App WidgetBridge.write 同字段同口径）
 
     /// 动作完成后回读车况并回写快照：控制中心开关与桌面小组件的
@@ -1276,6 +1327,8 @@ enum WidgetCarClient {
             K.sunroofOperateState: s(K.sunroofOperateState),
             K.sunroofState: s(K.sunroofState),
             K.dSeatHeatingState: s(K.dSeatHeatingState),
+            // v184：哨兵开关面判定字段（与主 App WidgetBridge.write 同字段集）
+            K.sentinelMode: s(K.sentinelMode),
             "windowsClosed": windowsClosed,
             K.online: s(K.online) == "1",
             "updatedAt": Date().timeIntervalSince1970,
@@ -1485,6 +1538,23 @@ struct WidgetTrunkUnlockIntent: LiveActivityIntent {
         defer { WidgetCarClient.clearBusy("trunk") }
         try await CarActivityRunner.run(title: "后备箱", icon: "car.rear.fill") {
             try await WidgetCarClient.performTrunkUnlock()
+        }
+        return .result()
+    }
+}
+
+/// 小组件专用哨兵模式开关 Intent（v184）：点按按最新状态翻转，
+/// 忙碌标记 "sentinel"（与组件侧 busyID 表一致）
+struct WidgetSentinelToggleIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "哨兵模式开关"
+    static var openAppWhenRun = false
+    static var isDiscoverable = false
+    func perform() async throws -> some IntentResult {
+        WidgetCarClient.markBusy("sentinel")
+        defer { WidgetCarClient.clearBusy("sentinel") }
+        let face = WidgetCarClient.toggleFace("sentinel")
+        try await CarActivityRunner.run(title: face.title, icon: face.icon) {
+            try await WidgetCarClient.performSentinelToggle()
         }
         return .result()
     }

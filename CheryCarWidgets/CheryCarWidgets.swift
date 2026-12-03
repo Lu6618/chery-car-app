@@ -10,7 +10,7 @@ import SwiftUI
 /// 在扩展进程凭镜像凭据直接发车控命令、不打开 App（见 ControlClient.swift）；
 /// 同文件还注册控制中心控件（v141 收敛为 10 个：锁车/空调/发动机/车窗/
 /// 天窗/座椅加热 6 个开关 Toggle + 寻车/车窗通风/天窗翘起/解锁后备箱
-/// 4 个 Button）。
+/// 4 个 Button；v184 补哨兵模式 Toggle，共 11 个）。
 
 // MARK: - 快照（与主 App WidgetBridge.write 的 JSON 字段一一对应）
 
@@ -41,6 +41,8 @@ struct Snapshot: Codable {
     /// v171：天窗跨车型判定合判字段（旧快照无此键也能解码）
     var sunroofState: String?
     var dSeatHeatingState: String?
+    /// v184：哨兵模式状态（车况 sentinelMode，"1"=开）；可选兼容旧快照
+    var sentinelMode: String?
     var windowsClosed: Bool
     var online: Bool
     var updatedAt: Double
@@ -93,6 +95,8 @@ struct Snapshot: Codable {
         sunroofPose == 2 || sunroofPose == 1
     }
     var seatHeatOn: Bool { (Int(dSeatHeatingState ?? "") ?? 0) > 0 }
+    /// v184：哨兵模式开面判定（与主 App sentinelOn 同口径）
+    var sentinelOn: Bool { sentinelMode == "1" }
     var fuelRangeText: String { "油量 \(oilSurplus)% · 续航 \(mileageSurplus) km" }
 
     // MARK: v140 可配置数据网格（设置页「组件数据」选定项 → 网格格子；
@@ -255,7 +259,7 @@ struct Provider: TimelineProvider {
     static let knownButtons: Set<String> = ["lock", "air", "engine", "find",
                                             "windows", "windowVentilate",
                                             "sunroof", "sunroofTilt",
-                                            "trunk", "seatHeat"]
+                                            "trunk", "seatHeat", "sentinel"]
     static let legacyButtonMap: [String: String] = [
         "start": "engine", "engineStop": "engine",
         "windowOpen": "windows", "windowClose": "windows",
@@ -605,6 +609,7 @@ struct WidgetView: View {
         case "sunroofTilt": return "roofTilt"
         case "trunk": return "trunk"
         case "seatHeat": return "seatHeat"
+        case "sentinel": return "sentinel"
         default: return id
         }
     }
@@ -624,6 +629,7 @@ struct WidgetView: View {
         case "sunroofTilt": return "sun.haze"
         case "trunk": return "car.rear.fill"
         case "seatHeat": return s.seatHeatOn ? "flame" : "flame.fill"
+        case "sentinel": return s.sentinelOn ? "eye" : "eye.fill"
         default: return "circle"
         }
     }
@@ -642,6 +648,7 @@ struct WidgetView: View {
         case "sunroofTilt": return "翘起"
         case "trunk": return "后备箱"
         case "seatHeat": return s.seatHeatOn ? "加热关" : "加热开"
+        case "sentinel": return s.sentinelOn ? "哨兵关" : "哨兵开"
         default: return ""
         }
     }
@@ -863,6 +870,8 @@ struct WidgetView: View {
             return cell(WidgetTrunkUnlockIntent())
         case "seatHeat":
             return cell(WidgetSeatHeatToggleIntent())
+        case "sentinel":
+            return cell(WidgetSentinelToggleIntent())
         default:
             return AnyView(EmptyView())
         }
@@ -1156,6 +1165,31 @@ struct SeatHeatControl: ControlWidget {
     }
 }
 
+/// 哨兵模式开关（v184 新增第 11 个控件）：状态读快照
+/// sentinelMode（"1" = 开着）
+@available(iOS 18.0, *)
+struct SentinelValueProvider: ControlValueProvider {
+    var previewValue: Bool { false }
+    func currentValue() async throws -> Bool {
+        Provider.load()?.sentinelOn ?? false
+    }
+}
+
+@available(iOS 18.0, *)
+struct SentinelControl: ControlWidget {
+    var body: some ControlWidgetConfiguration {
+        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sentinel",
+                                   provider: SentinelValueProvider()) { on in
+            ControlWidgetToggle(isOn: on, action: SetSentinelStateIntent()) {
+                Label(on ? "哨兵模式开" : "哨兵模式关",
+                      systemImage: on ? "eye.fill" : "eye")
+            }
+        }
+        .displayName("哨兵模式")
+        .description("哨兵模式开 / 关，不打开 App")
+    }
+}
+
 @main
 struct CheryCarWidgets: WidgetBundle {
     var body: some Widget {
@@ -1172,6 +1206,7 @@ struct CheryCarWidgets: WidgetBundle {
         SunroofTiltControl()
         TrunkControl()
         SeatHeatControl()
+        SentinelControl()
         }
     }
 }
