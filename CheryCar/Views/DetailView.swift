@@ -315,10 +315,9 @@ struct DetailView: View {
         if hood != "-" {
             out.append(Module(id: "hood", label: "引擎盖", value: hood, alert: hood != "关闭"))
         }
-        let eng = store.condStr(K.engineState)
-        if eng != "-" {
+        if store.condStr(K.engineState) != "-" {
             out.append(Module(id: "engine", label: "发动机",
-                              value: eng == "0" ? "熄火" : "运行中", alert: eng != "0"))
+                              value: store.engineRunning ? "运行中" : "熄火", alert: store.engineRunning))
         }
         let air = airConditionText(store)
         if air != "-" {

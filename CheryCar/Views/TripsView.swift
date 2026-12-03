@@ -267,24 +267,17 @@ struct TripsView: View {
     // MARK: 单段行程卡
 
     private func tripCard(_ t: TripRecord) -> some View {
-        var stats: [String] = []
-        if !t.avgSpeed.isEmpty { stats.append("平均 \(t.avgSpeed) km/h") }
-        if !t.maxSpeed.isEmpty { stats.append("最高 \(t.maxSpeed) km/h") }
-        if t.fuelL > 0 { stats.append("用油量 \(String(format: "%.2f", t.fuelL)) L") }
-        if let avg = t.avgConsumption { stats.append("油耗 \(String(format: "%.1f", avg)) L/100km") }
-        if t.elecKwh > 0 { stats.append("用电量 \(String(format: "%.2f", t.elecKwh)) kWh") }
-        if let avgE = t.avgElecConsumption { stats.append("电耗 \(String(format: "%.1f", avgE)) kWh/100km") }
-        if t.pointCount > 0 { stats.append("轨迹点 \(t.pointCount)") }
-        return VStack(alignment: .leading, spacing: 8) {
+        // v196 列表卡改版（Lu 定）：参数行取消「轨迹点」与「看轨迹 ›」
+        // 文字（整卡仍可点进详情）；四个参数改 2×2 模块（第一行
+        // 平均速度 / 最高速度，第二行 用油量 / 油耗，缺失或被油量
+        // 守卫判不可信时显示「-」）；卡片右侧加轨迹缩略图（见
+        // TripTrackThumb）。卡片头部（时间段、时长胶囊、大里程
+        // 数字）保持不变
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("\(t.startHHmm) → \(t.endHHmm)")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
-                if t.pointCount >= 2 {
-                    Text("看轨迹 ›")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.dimText)
-                }
                 Spacer()
                 if !t.durationText.isEmpty {
                     Text(t.durationText)
@@ -295,24 +288,116 @@ struct TripsView: View {
                         .background(Capsule().fill(Color.softWhite.opacity(0.10)))
                 }
             }
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(String(format: "%.1f", t.mileageKm))
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(Color.softWhite)
-                Text("km")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.titanium)
-            }
-            if !stats.isEmpty {
-                Text(stats.joined(separator: " · "))
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
+            HStack(alignment: .top, spacing: 12) {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: 3) {
+                        Text(String(format: "%.1f", t.mileageKm))
+                            .font(.system(size: 22, weight: .semibold))
+                            .foregroundStyle(Color.softWhite)
+                        Text("km")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.titanium)
+                    }
+                    VStack(spacing: 8) {
+                        HStack(spacing: 8) {
+                            cardMetric(label: "平均速度", value: t.avgSpeed.isEmpty ? "-" : "\(t.avgSpeed) km/h")
+                            cardMetric(label: "最高速度", value: t.maxSpeed.isEmpty ? "-" : "\(t.maxSpeed) km/h")
+                        }
+                        HStack(spacing: 8) {
+                            cardMetric(label: "用油量", value: t.fuelL > 0 ? String(format: "%.2f L", t.fuelL) : "-")
+                            cardMetric(label: "油耗", value: t.avgConsumption.map { String(format: "%.1f L/100km", $0) } ?? "-")
+                        }
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                TripTrackThumb(points: t.points)
+                    .frame(width: 100, height: 132)
             }
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+    }
+
+    /// 列表卡 2×2 模块单格（v196）：卡面内嵌模块，底用主色低透
+    /// 明度与卡面（Color.tile）拉开层次，标签在上数值在下，与
+    /// 详情六宫格同语言、尺寸略小
+    private func cardMetric(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(label)
+                .font(.system(size: 10))
+                .foregroundStyle(Color.dimText)
+            Text(value)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.softWhite.opacity(0.06)))
+    }
+}
+
+/// 行程轨迹缩略图（v196，Lu 定）：用该程已有的轨迹点坐标归一化
+/// 画折线，不加载地图瓦片——离线可画、列表滚动轻量（点数多时先
+/// 等距抽稀到 ≤200 点再画）。线条用主题蓝（与详情页轨迹同色
+/// 0x2F7CF6），起 / 终点小圆点与详情地图标记同色（起点 mint、
+/// 终点 redSoft），底为卡面同系的低透明主色块。经度按纬度余弦
+/// 校正横纵比，形状不失真
+struct TripTrackThumb: View {
+    let points: [TripPoint]
+
+    private var sampled: [TripPoint] {
+        guard points.count > 200 else { return points }
+        let step = Double(points.count - 1) / 199.0
+        return (0..<200).map { points[Int((Double($0) * step).rounded())] }
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 12).fill(Color.softWhite.opacity(0.06))
+            if points.count >= 2 {
+                Canvas { ctx, size in
+                    let pts = sampled
+                    let lats = pts.map { $0.lat }
+                    let lons = pts.map { $0.lon }
+                    let kx = cos((lats.min()! + lats.max()!) / 2 * .pi / 180)
+                    let xs = lons.map { $0 * kx }
+                    let minX = xs.min()!, maxX = xs.max()!
+                    let minY = lats.min()!, maxY = lats.max()!
+                    let w = max(maxX - minX, 1e-9), h = max(maxY - minY, 1e-9)
+                    let pad: CGFloat = 9
+                    let s = min((size.width - pad * 2) / CGFloat(w),
+                                (size.height - pad * 2) / CGFloat(h))
+                    let ox = (size.width - CGFloat(w) * s) / 2
+                    let oy = (size.height - CGFloat(h) * s) / 2
+                    func pt(_ i: Int) -> CGPoint {
+                        CGPoint(x: ox + CGFloat(xs[i] - minX) * s,
+                                y: size.height - (oy + CGFloat(lats[i] - minY) * s))
+                    }
+                    var path = Path()
+                    path.move(to: pt(0))
+                    for i in 1..<pts.count { path.addLine(to: pt(i)) }
+                    ctx.stroke(path, with: .color(Color(hex: 0x2F7CF6)), lineWidth: 1.5)
+                    let r: CGFloat = 3
+                    let first = pt(0), last = pt(pts.count - 1)
+                    ctx.fill(Path(ellipseIn: CGRect(x: first.x - r, y: first.y - r,
+                                                    width: r * 2, height: r * 2)),
+                             with: .color(Color.mint))
+                    ctx.fill(Path(ellipseIn: CGRect(x: last.x - r, y: last.y - r,
+                                                    width: r * 2, height: r * 2)),
+                             with: .color(Color.redSoft))
+                }
+                .padding(2)
+            } else {
+                Text("无轨迹")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+            }
+        }
     }
 }
 
@@ -363,31 +448,57 @@ struct TripDetailView: View {
                         .frame(maxHeight: .infinity)
                 }
 
-                VStack(spacing: 0) {
-                    StatusRow(label: "时间", value: "\(trip.startHHmm) → \(trip.endHHmm)（\(trip.durationText)）")
-                    Divider().overlay(Color.hairline)
-                    StatusRow(label: "里程", value: String(format: "%.1f km", trip.mileageKm))
-                    Divider().overlay(Color.hairline)
-                    StatusRow(label: "用油量", value: trip.fuelL > 0 ? String(format: "%.2f L", trip.fuelL) : "-")
-                    Divider().overlay(Color.hairline)
-                    StatusRow(label: "油耗", value: trip.avgConsumption.map { String(format: "%.1f L/100km", $0) } ?? "-")
-                    Divider().overlay(Color.hairline)
-                    StatusRow(label: "用电量", value: trip.elecKwh > 0 ? String(format: "%.2f kWh", trip.elecKwh) : "-")
-                    Divider().overlay(Color.hairline)
-                    StatusRow(label: "电耗", value: trip.avgElecConsumption.map { String(format: "%.1f kWh/100km", $0) } ?? "-")
-                    Divider().overlay(Color.hairline)
-                    StatusRow(label: "起点", value: placeText(startName))
-                    Divider().overlay(Color.hairline)
-                    StatusRow(label: "终点", value: placeText(endName))
+                // v196 详情改版（Lu 定）：用电量 / 电耗两行取消；六个
+                // 数据改六宫格模块（一行三个、两行，样式与详情页车身
+                // 状态瓷砖同语言：深色卡面、标签在上数值在下）；时间
+                // 范围收为地图下方一行小字；起点 / 终点保持行式在
+                // 宫格下方。用油量 / 油耗受油量可信性守卫影响时
+                // 显示「-」（守卫在 Store.loadTrips 映射处）
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("\(trip.startHHmm) → \(trip.endHHmm)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                    LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 3), spacing: 8) {
+                        metricTile(label: "里程", value: String(format: "%.1f km", trip.mileageKm))
+                        metricTile(label: "用油量", value: trip.fuelL > 0 ? String(format: "%.2f L", trip.fuelL) : "-")
+                        metricTile(label: "油耗", value: trip.avgConsumption.map { String(format: "%.1f L/100km", $0) } ?? "-")
+                        metricTile(label: "平均速度", value: trip.avgSpeed.isEmpty ? "-" : "\(trip.avgSpeed) km/h")
+                        metricTile(label: "最高速度", value: trip.maxSpeed.isEmpty ? "-" : "\(trip.maxSpeed) km/h")
+                        metricTile(label: "时长", value: trip.durationText.isEmpty ? "-" : trip.durationText)
+                    }
+                    VStack(spacing: 0) {
+                        StatusRow(label: "起点", value: placeText(startName))
+                        Divider().overlay(Color.hairline)
+                        StatusRow(label: "终点", value: placeText(endName))
+                    }
                 }
                 .padding(.horizontal, Space.pagePad)
-                .padding(.vertical, 6)
+                .padding(.vertical, 10)
             }
         }
         .task {
             fitCamera()
             await loadNames()
         }
+    }
+
+    /// 六宫格单格（v196）：与详情页车身状态瓷砖同语言——深色卡面、
+    /// 标签在上（11 号辅助色）、数值在下（14 号半粗主色）
+    private func metricTile(label: String, value: String) -> some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(label)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+            Text(value)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
     }
 
     /// 起终点只显示地名（Lu 定，不显示坐标）；解析中/解析不到分开提示

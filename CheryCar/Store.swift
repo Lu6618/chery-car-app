@@ -374,6 +374,10 @@ final class AppStore: ObservableObject {
             } else {
                 condition = try await CheryAPI.getCondition(sess)
             }
+            // v196：刷新成功统一清错误（不分 silent）——此前只有非静默
+            // 刷新开始时清，一次失败写下的红字会被后续每 3 秒成功的
+            // 静默轮询一直留着，粘在首页不走（诊断实证）
+            refreshError = nil
         } catch {
             // v168 通道自愈：A 线回 620「请先进行车辆绑定」= 这辆车
             // 不在 cloudrive 名下——登录时 platform 字段缺失/异型
@@ -386,12 +390,22 @@ final class AppStore: ObservableObject {
                lastChannelProbeAt.map({ Date().timeIntervalSince($0) > 120 }) ?? true,
                let healed = await probeAndFlipToASC(sess) {
                 condition = healed
+                refreshError = nil   // v196：自愈成功同刷新成功，统一清错
                 return
             }
             if let u = error as? UnauthorizedError {
                 noteUnauthorized(u.message, reason: u.reason)
             } else if !silent, !isCancellation(error) {
-                refreshError = (error as? APIError)?.message ?? error.localizedDescription
+                // v196：已有状态快照时，签名换取的传输失败降级为静默
+                // ——根因是本机到授权服务域名的间歇传输抖动（服务端
+                // 健康、设备绑定无误，诊断实证），一次抖动不该放大成
+                // 首页红字；数据新鲜度本来就有详情页数据时间兜底。
+                // 冷启动无任何数据时照常呈现，让用户知道首拉失败。
+                let isSignTransportFailure = (error as? APIError)?.message
+                    == "授权服务连接失败，请检查网络后重试"
+                if !(isSignTransportFailure && condition != nil) {
+                    refreshError = (error as? APIError)?.message ?? error.localizedDescription
+                }
             }
         }
     }
@@ -493,11 +507,21 @@ final class AppStore: ObservableObject {
                           K.powerConsumption, K.electricConsume, K.electricityConsume] {
                     if let v = Double(tripStr(t[k])), v > 0, v <= 150 { elec = v; break }
                 }
+                let km = Double(tripStr(t[K.mileage])) ?? 0
+                let rawFuel = Double(tripStr(t[K.fuelConsumption])) ?? 0
+                // v196：油量可信性守卫（移回 v189 的 credibleFuel 规则）
+                // ——服务端偶发未结算的异常单条（如 9.9km 报 49.47L），
+                // 不守卫会把单程油耗顶到 499.7 L/100km 并污染当日总
+                // 油量。可信 ⟺ fuel>0 ∧ km>0 ∧ fuel ≤ km×0.5（隐含
+                // 油耗 ≤50 L/100km）；不可信按无数据处理（fuelL = 0：
+                // 详情 / 列表显示「-」、avgConsumption 为 nil、当日汇
+                // 总不计入——三处都以 fuelL>0 为显示口径）
+                let fuel = (rawFuel > 0 && km > 0 && rawFuel <= km * 0.5) ? rawFuel : 0
                 return TripRecord(id: tripStr(t[K.keyId]),
                                   startTime: start,
                                   endTime: tripStr(t[K.endTime]),
-                                  mileageKm: Double(tripStr(t[K.mileage])) ?? 0,
-                                  fuelL: Double(tripStr(t[K.fuelConsumption])) ?? 0,
+                                  mileageKm: km,
+                                  fuelL: fuel,
                                   elecKwh: elec,
                                   avgSpeed: tripStr(t[K.avgSpeed]),
                                   maxSpeed: tripStr(t[K.maxSpeed]),
@@ -1428,6 +1452,14 @@ final class AppStore: ObservableObject {
         if let n = v as? NSNumber { return n.stringValue }
         return "-"
     }
+
+    /// 发动机运行判定（v196）：正向判定——只有发动机状态字段 == "1"
+    /// 才算运行中。此前详情 / 首页 / 位置页四处各自用负向判定
+    /// （≠"0" 即运行中），被值域外的新值（如 "0xFF" 未上报哨兵）
+    /// 误吞：车已熄火一小时、新鲜数据仍显示运行中（Lu 22:45 报）。
+    /// 值域经抓包钉死 {1=运行，0=熄火}（128 份样本只有 0/1），与
+    /// hajirui 映射器同口径；判定收敛到这一处，防各显示面再漂移。
+    var engineRunning: Bool { condStr(K.engineState) == "1" }
 
     // MARK: - 胎压（双键名家族容错，v174）
 

@@ -661,7 +661,8 @@ enum CheryAPI {
     /// 向授权服务换一个信封签名。403 → UnauthorizedError（服务端
     /// 消息原文）；其余非 200 / 无签名 → APIError；网络失败 → APIError
     /// 并明说授权服务连接问题，不冒充车端错误
-    private static func fetchSign(_ sess: Session, data: String, requestId: String) async throws -> String {
+    private static func fetchSign(_ sess: Session, data: String, requestId: String,
+                                  extraRetry: Bool = false) async throws -> String {
         // v156：运行时状态异常时按普通连接失败收口（与下方网络失败同文案）
         guard RuntimeState.ok() else {
             throw APIError(message: "授权服务连接失败，请检查网络后重试")
@@ -684,6 +685,10 @@ enum CheryAPI {
         // ——快捷指令/小组件是一次性执行、没有用户补点，冷进程首连
         // 遇弱网或服务抖动一次失败就整条落空（Lu 13:23 报）；签名
         // 请求可安全重发（服务端限流 60 次/分/号，余量充足）
+        // v196：状态刷新路径（extraRetry）再放宽一轮（间隔 4s）——
+        // 本机到授权服务域名的间歇传输抖动常以十几秒计，多等一轮
+        // 能把多数抖动直接消化在后台，不惊扰界面
+        let maxRetries = extraRetry ? 3 : 2
         var signed: HTTPResult? = nil
         var attempt = 0
         while signed == nil {
@@ -692,10 +697,12 @@ enum CheryAPI {
                                         headers: ["Content-Type": "application/json"], body: body)
             } catch {
                 attempt += 1
-                if attempt > 2 {
+                if attempt > maxRetries {
                     throw APIError(message: "授权服务连接失败，请检查网络后重试")
                 }
-                try? await Task.sleep(nanoseconds: attempt == 1 ? 1_000_000_000 : 2_500_000_000)
+                let delay: UInt64 = attempt == 1 ? 1_000_000_000
+                    : (attempt == 2 ? 2_500_000_000 : 4_000_000_000)
+                try? await Task.sleep(nanoseconds: delay)
             }
         }
         let r = signed!
@@ -716,10 +723,11 @@ enum CheryAPI {
     /// cloudrive 原始信封请求：拼信封 / 向授权服务换签名 / 发请求 / 解析 JSON 信封为止，
     /// 结果码 校验与 载荷解析留给调用方（cloudrive 与 findCarCommand 共用）。
     private static func cloudriveEnvelope(_ sess: Session, path: String,
-                                          dataPairs: [(String, Any)]) async throws -> [String: Any] {
+                                          dataPairs: [(String, Any)],
+                                          extraRetry: Bool = false) async throws -> [String: Any] {
         let data = orderedJSON(dataPairs)
         let requestId = Crypto.randomHex(32)
-        let sign = try await fetchSign(sess, data: data, requestId: requestId)
+        let sign = try await fetchSign(sess, data: data, requestId: requestId, extraRetry: extraRetry)
         let env = orderedJSON([(K.appIdKey, appId), (K.dataKey, data), (K.requestIdKey, requestId),
                                (K.versionKey, K.versionValue), (K.signKey, sign)])
         let headers: [String: String] = [
@@ -736,8 +744,9 @@ enum CheryAPI {
     }
 
     private static func cloudrive(_ sess: Session, path: String,
-                                  dataPairs: [(String, Any)]) async throws -> [String: Any] {
-        let json = try await cloudriveEnvelope(sess, path: path, dataPairs: dataPairs)
+                                  dataPairs: [(String, Any)],
+                                  extraRetry: Bool = false) async throws -> [String: Any] {
+        let json = try await cloudriveEnvelope(sess, path: path, dataPairs: dataPairs, extraRetry: extraRetry)
         guard is200(json[K.resultCode]) else {
             throw APIError(message: "cloudrive 拒绝 resultCode=\(stringify(json[K.resultCode])) \(stringify(json[K.resultMessage]))")
         }
@@ -749,9 +758,11 @@ enum CheryAPI {
     }
 
     static func getCondition(_ sess: Session) async throws -> [String: Any] {
+        // v196：状态刷新是常驻轮询路径，签名换取多放宽一轮重试（见 fetchSign）
         try await cloudrive(sess,
                             path: pCondition,
-                            dataPairs: [(K.userId, sess.dtspId), (K.vin, sess.vin)])
+                            dataPairs: [(K.userId, sess.dtspId), (K.vin, sess.vin)],
+                            extraRetry: true)
     }
 
     /// 行程记录（按天）：返回 行程列表字段 原始数组，字段解析在 Store 层。

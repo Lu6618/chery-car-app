@@ -563,8 +563,7 @@ struct HomeView: View {
         guard store.condition != nil else { return "连接中" }
         // v169：充电中优先于驻车/解锁（混动车主最关心的状态）
         if store.energy.charging == true { return "充电中" }
-        let engine = store.condStr(K.engineState)
-        if engine != "0" && engine != "-" { return "发动机运行中" }
+        if store.engineRunning { return "发动机运行中" }
         return store.condStr(K.doorLock) == "0" ? "已驻车" : "已解锁"
     }
 
@@ -840,13 +839,13 @@ struct HomeView: View {
         .opacity(dimmed ? 0.45 : 1)
     }
 
-    /// 大圆主按钮：启动车辆 / 熄火——按当前发动机状态切换（发动机字段 为 "0" 或无数据 = 点按启动，
-    /// 否则点按熄火），走 A 线 PIN 流程；v149（Lu 定）：文案随
+    /// 大圆主按钮：启动车辆 / 熄火——按当前发动机状态切换（运行判定
+    /// 走 Store.engineRunning 正向口径，v196：只有状态字段 == "1"
+    /// 才算运行中），走 A 线 PIN 流程；v149（Lu 定）：文案随
     /// 状态翻面——运行中显示「熄火」，与点按动作严格一致（此前
     /// 恒显「启动车辆」，发动机已启动时按钮面与动作打架）。
     private var bigStartButton: some View {
-        let es = store.condStr(K.engineState)
-        let running = es != "0" && es != "-"
+        let running = store.engineRunning
         return Button {
             store.requestEngine(start: !running)
         } label: {
@@ -878,15 +877,14 @@ struct HomeView: View {
     /// 锥形渐变亮弧（约 1/3 圈、两端渐隐）绕大圆钮以 3.5 秒一圈匀速旋转，环下
     /// 垫一层同色模糊光晕。颜色随发动机状态：未启动 = 银白（softWhite 自适应
     /// token）、运行中 = 薄荷绿（发动机判定与 cellStatusText 同口径：
-    /// 发动机字段 非 "0" 且有数据 = 运行中）。
+    /// Store.engineRunning 正向判定，v196）。
     /// v84 治卡顿：v82 用 withAnimation repeatForever 驱动，首页刷新 / 面板
     /// 动画的事务一打断，动画就此停摆、环卡住不动（Lu 实测时不时卡住）。
     /// 改 TimelineView(.animation) 按墙钟时间直接算角度——
     /// angle = (now mod 3.5s) / 3.5s × 360°，不依赖任何动画事务，谁也
     /// 打断不了；isActive = false 时以 paused 停住（省电，环冻在当前角度）。
     private var startFlowRing: some View {
-        let es = store.condStr(K.engineState)
-        let tint = (es != "0" && es != "-") ? Color.mint : Color.softWhite
+        let tint = store.engineRunning ? Color.mint : Color.softWhite
         let grad = AngularGradient(gradient: Gradient(stops: [
             .init(color: tint.opacity(0), location: 0.0),
             .init(color: tint.opacity(0.30), location: 0.10),
