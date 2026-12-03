@@ -184,23 +184,48 @@ enum LionAPI {
     // MARK: - 权限表（v185 按车能力集）
 
     /// 拉本车权限表（ASC 线）：POST /asd/v1/baseData/vehicle
-    /// /permissions，载荷 {vin, vehicleTypeId: <列表项
-    /// vehicleId>, authType: <autMethod 整数表>}——构造与
-    /// 字段名源自 hajirui 1.0.4 反编译确证（LionClientKt
-    /// .permissionsBody，FULL-DIG §2.2）。走既有头签名请求
-    /// （authType 数组的签名展平见 signFormat）。成功
-    /// （code 000000）且条目非空才返回 id 集；其余一律 nil
-    /// （上层按「没表」fail-closed 处理）
-    static func fetchPermissionIds(_ sess: Session) async -> Set<String>? {
-        guard !sess.vehicleId.isEmpty,
-              let json = try? await request(sess, path: K.ascPermissionsPath) { _ in
-                  [(K.vin, sess.vin),
-                   (K.vehicleTypeId, sess.vehicleId),
-                   (K.authType, Capabilities.authTypes(from: sess.autMethod))]
-              },
-              stringify(json[K.code]) == "000000" else { return nil }
-        let ids = Capabilities.collectPermissionIds(from: json)
-        return ids.isEmpty ? nil : ids
+    /// /permissions，载荷逐字对齐**官方 App 抓包原文**
+    /// （capture-a9l-owner 8605_9134/9135）：{channelCode:
+    /// "chery", authType: [1], vin, vehicleTypeId: <列表项
+    /// vehicleId>, tid: <asdId>}。响应 {code: "000000",
+    /// body: "<字符串化的叶子条目数组>"}，id 为字符串。
+    /// v185 的教训：载荷曾按 hajirui 的派生口径发
+    /// authType=[autMethod 拆出的 0] 且漏了 channelCode 与
+    /// tid。v186 按抓包真值修正，并返回脱敏诊断摘要（见
+    /// PermissionFetchResult）。走既有头签名请求（authType
+    /// 数组的签名展平见 signFormat）。成功（code 000000）
+    /// 且条目非空才带回 id 集；其余一律 ids=nil（上层按
+    /// 「没表」fail-closed 处理）
+    static func fetchPermissionIds(_ sess: Session) async -> PermissionFetchResult {
+        guard !sess.vehicleId.isEmpty else {
+            return PermissionFetchResult(ids: nil, summary: "ASC 未请求：vehicleId 缺失")
+        }
+        do {
+            let json = try await request(sess, path: K.ascPermissionsPath) { _ in
+                [(K.channelCode, K.chery),
+                 (K.tid, sess.asdId),
+                 (K.vin, sess.vin),
+                 (K.vehicleTypeId, sess.vehicleId),
+                 (K.authType, Capabilities.roleTypeList)]
+            }
+            let code = stringify(json[K.code])
+            let shape = Capabilities.shapeSummary(json[K.body])
+            guard code == "000000" else {
+                return PermissionFetchResult(
+                    ids: nil, summary: "ASC 失败：code=\(code)，body=\(shape)")
+            }
+            let ids = Capabilities.collectPermissionIds(from: json)
+            guard !ids.isEmpty else {
+                return PermissionFetchResult(
+                    ids: nil, summary: "ASC 失败：code=\(code)，body=\(shape)，条目 0")
+            }
+            return PermissionFetchResult(
+                ids: ids, summary: "ASC 成功：code=\(code)，body=\(shape)，条目 \(ids.count)")
+        } catch {
+            let msg = (error as? APIError)?.message ?? error.localizedDescription
+            return PermissionFetchResult(
+                ids: nil, summary: "ASC 异常：\(String(msg.prefix(80)))")
+        }
     }
 
     // MARK: - 唤醒与锁车（asc/vc）

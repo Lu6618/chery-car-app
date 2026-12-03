@@ -54,6 +54,11 @@ struct Session: Codable, Equatable {
     /// 区分：Lu 定 fail-closed，无表时一切有映射的功能按
     /// 不支持处理。随会话落盘、随凭据镜像同步给扩展
     var capabilities: [String]? = nil
+    /// 权限表条目总数（v186）：最近一次成功拉到的权限条目
+    /// 数（派生前的 id 全集大小），设置页「功能权限」行
+    /// 显示「已获取 N 项」用；Optional，老会话 JSON 无此
+    /// 键时解码为 nil，不影响兼容
+    var permissionEntries: Int? = nil
 }
 
 struct APIError: LocalizedError {
@@ -768,24 +773,51 @@ enum CheryAPI {
 
     // MARK: - 按车能力集（v185）
 
-    /// 拉本车权限表（A 线）：POST 权限端点，载荷 {vin,
-    /// vehicleTypeId: <列表项 vehicleId>, appRoleTypeList:
-    /// <autMethod 整数表>}——构造与字段名源自 hajirui 1.0.4
-    /// 未混淆版反编译确证（VckClientKt.permissionListBody，
-    /// FULL-DIG §2.1）；走既有 cloudrive 信封（含 999 续期
-    /// 重发）。成功且条目非空才返回 id 集；vehicleId 缺失 /
-    /// 非 200 / 条目为空一律 nil（上层按「没表」fail-closed
-    /// 处理，不把一次失败写成空能力集）
-    static func fetchPermissionIds(_ sess: Session) async -> Set<String>? {
-        guard !sess.vehicleId.isEmpty else { return nil }
-        guard let json = try? await cloudriveEnvelope(
-            sess, path: pPermissions,
-            dataPairs: [(K.vin, sess.vin),
-                        (K.vehicleTypeId, sess.vehicleId),
-                        (K.appRoleTypeList, Capabilities.authTypes(from: sess.autMethod))]),
-              is200(json[K.resultCode]) else { return nil }
-        let ids = Capabilities.collectPermissionIds(from: json[K.dataKey] ?? "")
-        return ids.isEmpty ? nil : ids
+    /// 拉本车权限表（A 线）：POST 权限端点，载荷逐字对齐
+    /// **官方 App 抓包原文**（capture/2026-11-28-001026
+    /// #164/#165/#190/#191 四条一致）：{appRoleTypeList: [1],
+    /// userId: <dtspId>, vehicleTypeId: <列表项 vehicleId>,
+    /// vin}。响应信封 resultCode="200"，data 为字符串化的
+    /// 权限树数组（{"pid","text","code","id"} 节点，id 是
+    /// 字符串），collectPermissionIds 递归收 id。
+    /// v185 的教训：载荷曾按 hajirui 的派生口径发
+    /// appRoleTypeList=[autMethod 拆出的 0] 且漏了 userId——
+    /// 真机上表永远拉不到、fail-closed 把按钮全藏了。v186
+    /// 按抓包真值修正，并返回脱敏诊断摘要（见
+    /// PermissionFetchResult）。走既有 cloudrive 信封（含
+    /// 999 续期重发）。成功且条目非空才带回 id 集；其余
+    /// 一律 ids=nil（上层按「没表」fail-closed 处理，不把
+    /// 一次失败写成空能力集）
+    static func fetchPermissionIds(_ sess: Session) async -> PermissionFetchResult {
+        guard !sess.vehicleId.isEmpty else {
+            return PermissionFetchResult(ids: nil, summary: "A线 未请求：vehicleId 缺失")
+        }
+        do {
+            let json = try await cloudriveEnvelope(
+                sess, path: pPermissions,
+                dataPairs: [(K.userId, sess.dtspId),
+                            (K.vin, sess.vin),
+                            (K.vehicleTypeId, sess.vehicleId),
+                            (K.appRoleTypeList, Capabilities.roleTypeList)])
+            let rc = stringify(json[K.resultCode])
+            let data = json[K.dataKey]
+            let shape = Capabilities.shapeSummary(data)
+            guard is200(json[K.resultCode]) else {
+                return PermissionFetchResult(
+                    ids: nil, summary: "A线 失败：resultCode=\(rc)，data=\(shape)")
+            }
+            let ids = Capabilities.collectPermissionIds(from: data ?? "")
+            guard !ids.isEmpty else {
+                return PermissionFetchResult(
+                    ids: nil, summary: "A线 失败：resultCode=\(rc)，data=\(shape)，条目 0")
+            }
+            return PermissionFetchResult(
+                ids: ids, summary: "A线 成功：resultCode=\(rc)，data=\(shape)，条目 \(ids.count)")
+        } catch {
+            let msg = (error as? APIError)?.message ?? error.localizedDescription
+            return PermissionFetchResult(
+                ids: nil, summary: "A线 异常：\(String(msg.prefix(80)))")
+        }
     }
 
     /// 旧会话车辆信息回填（v185）：v185 前登录的会话没有
@@ -796,7 +828,19 @@ enum CheryAPI {
     /// 里找不到本车 → nil（上层保持没表、等用户下次正常登录
     /// 时由登录链自然补齐）
     static func backfillVehicleMeta(_ sess: Session) async -> Session? {
-        guard sess.vehicleId.isEmpty, !sess.accessToken.isEmpty,
+        guard sess.vehicleId.isEmpty else { return nil }
+        if let filled = await backfillVehicleMetaOnce(sess) { return filled }
+        // v186 加固：老会话的消费端 accessToken 多半已过期，
+        // 列表拉不到就先走 v183 的静默续期（refreshToken 换
+        // 新 accessToken 并落盘）再重试一次——否则 vehicleId
+        // 永远补不上、权限表永远没机会拉（v185 真机全藏的
+        // 另一条可能断链）
+        guard let renewed = await refreshSession(sess) else { return nil }
+        return await backfillVehicleMetaOnce(renewed)
+    }
+
+    private static func backfillVehicleMetaOnce(_ sess: Session) async -> Session? {
+        guard !sess.accessToken.isEmpty,
               let l = try? await http(
                 "\(consumer)\(K.carListPath)\(sess.accessToken.urlEncoded)\(K.terminalSuffix)",
                 method: "GET",

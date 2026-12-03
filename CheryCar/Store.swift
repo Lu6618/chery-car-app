@@ -442,38 +442,100 @@ final class AppStore: ObservableObject {
     private var capFetchInFlight = false
     private var lastCapAttemptAt: Date?
 
+    /// v186 权限拉取状态（设置页「功能权限」行）：拉不到表
+    /// 时把结果摆在明面上——状态 + 脱敏摘要（通道 / 结果
+    /// 码 / 响应形态 / 条目数），不再像 v185 那样静默失败、
+    /// 只能盲猜
+    enum CapFetchState: Equatable {
+        case idle, fetching, loaded, failed
+    }
+    @Published private(set) var capFetchState: CapFetchState = .idle
+    /// 最近一次拉取的脱敏摘要；同时落 UserDefaults 供车模
+    /// 诊断导出引用（键 diag.permissionSummary）
+    @Published private(set) var capFetchSummary: String =
+        UserDefaults.standard.string(forKey: "diag.permissionSummary") ?? ""
+
+    private func recordCapSummary(_ s: String) {
+        capFetchSummary = s
+        UserDefaults.standard.set(s, forKey: "diag.permissionSummary")
+    }
+
+    /// 设置页「功能权限」行的状态文案：已获取 N 项（N =
+    /// 权限条目数）/ 获取中 / 获取失败 / 未获取
+    var permissionStatusText: String {
+        if capFetchState == .fetching { return "获取中…" }
+        if capabilitySet != nil {
+            if let entries = session?.permissionEntries {
+                return "已获取 \(entries) 项"
+            }
+            return "已获取 \(capabilitySet?.count ?? 0) 项"
+        }
+        if capFetchState == .failed { return "获取失败" }
+        return "未获取"
+    }
+
+    /// 设置页「重新获取」按钮：绕过 60 秒节流强制重拉
+    /// （已有表也刷新，服务端权限变更后不用等重登）
+    func retryCapabilities() {
+        Task { await ensureCapabilities(force: true) }
+    }
+
     /// 能力集补拉（挂在 refresh 成功之后顺手跑，不新增请求
     /// 节奏）：已有表直接返回；没有才拉——旧会话先回填
-    /// vehicleId / autMethod（存量 accessToken 拉车辆列表），
-    /// 再按通道拉权限表派生能力集。失败保持 nil、60 秒节流
-    /// 后随下一次 refresh 重试；成功写回会话（以钥匙串里的
-    /// 最新会话为底合并，防把 999 续期刚换的令牌覆盖回去）
-    /// 并落盘（saveSession 连带把能力集同步进凭据镜像）
-    func ensureCapabilities() async {
-        guard let sess = session, sess.capabilities == nil,
-              !capFetchInFlight else { return }
-        if let last = lastCapAttemptAt,
+    /// vehicleId（存量 accessToken 拉车辆列表，过期先续期
+    /// 再试，见 backfillVehicleMeta），再按通道拉权限表
+    /// 派生能力集。失败保持 nil、60 秒节流后随下一次
+    /// refresh 重试；成功写回会话（以钥匙串里的最新会话
+    /// 为底合并，防把 999 续期刚换的令牌覆盖回去）并落盘
+    /// （saveSession 连带把能力集同步进凭据镜像）。
+    /// force=true（设置页手动「重新获取」）时绕过节流、
+    /// 已有表也重拉；重拉失败保留旧表不清空
+    func ensureCapabilities(force: Bool = false) async {
+        guard let sess = session else { return }
+        if sess.capabilities != nil, !force {
+            if capFetchState == .idle { capFetchState = .loaded }
+            return
+        }
+        guard !capFetchInFlight else { return }
+        if !force, let last = lastCapAttemptAt,
            Date().timeIntervalSince(last) < 60 { return }
         capFetchInFlight = true
         lastCapAttemptAt = Date()
+        capFetchState = .fetching
         defer { capFetchInFlight = false }
         var current = sess
         if current.vehicleId.isEmpty,
            let filled = await CheryAPI.backfillVehicleMeta(current) {
             // 回填期间会话可能已被换掉（退出/重登），只认同 VIN
-            guard session?.vin == filled.vin else { return }
+            guard session?.vin == filled.vin else {
+                capFetchState = session?.capabilities != nil ? .loaded : .idle
+                return
+            }
             session = filled
             current = filled
         }
-        let ids = current.channel == .asc
+        let result = current.channel == .asc
             ? await LionAPI.fetchPermissionIds(current)
             : await CheryAPI.fetchPermissionIds(current)
-        guard let ids, !ids.isEmpty else { return }
+        guard let ids = result.ids, !ids.isEmpty else {
+            recordCapSummary(result.summary)
+            // 已有表时重拉失败不清空旧表，状态按旧表呈现
+            capFetchState = session?.capabilities != nil ? .loaded : .failed
+            return
+        }
         var target = CheryAPI.loadSession() ?? current
-        guard target.vin == current.vin else { return }
-        target.capabilities = Capabilities.derive(grantedIds: ids).sorted()
+        guard target.vin == current.vin else {
+            recordCapSummary(result.summary)
+            capFetchState = .failed
+            return
+        }
+        let derived = Capabilities.derive(grantedIds: ids)
+        target.capabilities = derived.sorted()
+        target.permissionEntries = ids.count
         session = target
         CheryAPI.saveSession(target)
+        recordCapSummary("\(result.summary)，派生能力 \(derived.count) 项")
+        capFetchState = .loaded
     }
 
     /// 取消类错误判定：连点、切页、视图重建、PIN 流程切换等让宿主 Task 被取消时，

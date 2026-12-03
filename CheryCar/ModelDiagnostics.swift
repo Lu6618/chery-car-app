@@ -114,7 +114,7 @@ enum ModelDiagnostics {
         df.dateFormat = "yyyy-MM-dd HH:mm:ss"
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
         paint.getRed(&r, green: &g, blue: &b, alpha: &a)
-        return """
+        var text = """
         瑞云智行 · 车模诊断导出（v182）
         App 版本：\(short) (\(build))
         导出时间：\(df.string(from: Date()))
@@ -122,6 +122,14 @@ enum ModelDiagnostics {
         说明：每个已下载车模按首页同管线（归一化 → 捕获原始材质 → 外观重建）离屏跑一遍，逐几何节点记录 SceneKit 导入后的真实节点名、分类键、原始材质名、命中的分类分支与重建后的材质参数。
         渲染矩阵（v182 新增，随本 txt 一起分享的 diag-*.png）：同一台手机上用与组件车图同一份建场代码离屏渲染，逐项开关渲染栈因素——A 原样复刻；B 关相机后期（HDR/曝光自适应/bloom）；C 玻璃去环境反射；D 玻璃不写深度；E 玻璃 transparency 强制 0.20。角度 top=俯视、rear=后 3/4。艾瑞泽8 只出 A（真机已验正常的对照基线）。
         """
+        // v186：功能权限拉取的脱敏摘要（设置页「功能权限」
+        // 行同源）——按钮显隐问题排查时先看这一段：拉没拉
+        // 到表、服务端回了什么码、响应什么形态、多少条目
+        if let s = UserDefaults.standard.string(forKey: "diag.permissionSummary"),
+           !s.isEmpty {
+            text += "\n\n== 功能权限（v186）==\n最近一次拉取：\(s)\n"
+        }
+        return text
     }
 }
 

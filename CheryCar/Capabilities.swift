@@ -143,12 +143,34 @@ enum Capabilities {
         return ""
     }
 
-    /// 车辆列表项 autMethod → 权限请求里的整数列表
-    /// （hajirui VehicleBrief.authTypes 同口径：逗号切分、
-    /// 去空白、转不出的丢弃；"0" → [0]）
-    static func authTypes(from autMethod: String) -> [Int] {
-        autMethod.split(separator: ",").compactMap {
-            Int($0.trimmingCharacters(in: .whitespaces))
+    /// 权限请求里的角色表（appRoleTypeList / authType）：
+    /// v185 按 hajirui 的派生口径拿车辆列表项 autMethod 拆整数
+    /// （"0" → [0]）——**错的**。Lu 抓包里官方 App 的真实请求
+    /// （A 线 capture/2026-11-28-001026 #164/#165/#190/#191
+    /// 四条、ASC capture-a9l-owner 8605_9135）恒为 **[1]**，
+    /// 与 autMethod 无关（autMethod 是车辆列表里另一个字段）。
+    /// v186 改回恒 [1]，两线请求体逐字对齐官方抓包。
+    static let roleTypeList: [Int] = [1]
+
+    /// 诊断摘要用的响应形态描述（只记结构、不记内容）：
+    /// 字符串化 JSON / 数组 / 字典 / 缺失 / 其他
+    static func shapeSummary(_ v: Any?) -> String {
+        switch v {
+        case nil, is NSNull: return "缺失"
+        case is String: return "字符串化JSON"
+        case is [Any]: return "数组"
+        case is [String: Any]: return "字典"
+        default: return "其他"
         }
     }
+}
+
+/// 权限表拉取结果（v186）：ids nil = 没拉到表（原由写进
+/// summary）；summary 是脱敏诊断摘要——只有通道 / 结果码 /
+/// 响应形态 / 条目数，不含 token、VIN 等敏感原文。设置页
+/// 「功能权限」行与车模诊断导出共用这份摘要，下次拉不到表
+/// 时照着它定位，不再盲猜
+struct PermissionFetchResult {
+    let ids: Set<String>?
+    let summary: String
 }

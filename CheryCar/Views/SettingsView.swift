@@ -165,6 +165,7 @@ struct SettingsView: View {
                     menuRow("模型缓存", value: modelCacheSummary) {
                         activeSheet = .modelCache
                     }
+                    permissionRow
                 }
                 .entrance(2)
             }
@@ -542,6 +543,46 @@ struct SettingsView: View {
             .contentShape(RoundedRectangle(cornerRadius: 20))
         }
         .buttonStyle(PressableButtonStyle())
+    }
+
+    /// 功能权限状态行（v186）：按车能力集的拉取状态摆在
+    /// 明面上——已获取 N 项 / 获取失败 / 未获取，下面一行
+    /// 是最近一次拉取的脱敏摘要（通道 / 结果码 / 条目数），
+    /// 右侧「重新获取」绕过节流强制重拉。v185 拉不到表时
+    /// 静默失败、按钮全藏却无从定位，补此行防再盲猜
+    private var permissionRow: some View {
+        HStack(spacing: 12) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("功能权限")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.softWhite)
+                Text(store.capFetchSummary.isEmpty
+                     ? "本车功能按钮按服务端权限表显示"
+                     : store.capFetchSummary)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.dimText)
+                    .lineLimit(2)
+            }
+            Spacer()
+            Text(store.permissionStatusText)
+                .font(.system(size: 12))
+                .foregroundStyle(Color.dimText)
+                .lineLimit(1)
+            if store.capFetchState == .fetching {
+                ProgressView()
+                    .tint(Color.dimText)
+            } else {
+                Button("重新获取") { store.retryCapabilities() }
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.mint)
+                    .buttonStyle(PressableButtonStyle())
+            }
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+        .contentShape(RoundedRectangle(cornerRadius: 20))
     }
 
     /// 整行开关（v118 控制确认）：与 menuRow 同容器样式，右侧换成开关
