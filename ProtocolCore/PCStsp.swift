@@ -29,7 +29,7 @@ var publicKeyBase64: String = ""
 var baseUrl: String = PCK.stspHost
 
 var isComplete: Bool {
-!appId.isEmpty &&!appSecret.isEmpty &&!publicKeyBase64.isEmpty
+!appId.isEmpty && !appSecret.isEmpty && !publicKeyBase64.isEmpty
 }
 }
 
@@ -107,7 +107,7 @@ return nil
 }
 guard cipher.count % 256 == 0 else { return nil}
 let b64 = publicKeyBase64
-.components(separatedBy:.whitespacesAndNewlines).joined()
+.components(separatedBy: .whitespacesAndNewlines).joined()
 guard let spki = Data(base64Encoded: b64) else { return nil}
 let attrs: [String: Any] = [
 kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
@@ -126,7 +126,7 @@ key,.rsaEncryptionPKCS1, block as CFData, &cfError) else { return nil}
 out.append(plain as Data)
 offset += 256
 }
-return String(data: out, encoding:.utf8)
+return String(data: out, encoding: .utf8)
 }
 }
 
@@ -149,7 +149,7 @@ let message: String
 let body: Any?
 let json: [String: Any]
 
-var ok: Bool { kind ==.ok}
+var ok: Bool { kind == .ok}
 var bodyObject: [String: Any]? { body as? [String: Any]}
 
 static func failure(_ kind: Kind, _ message: String) -> PCStspReply {
@@ -177,8 +177,8 @@ private var config: PCStspCredentials { session.config}
 // MARK: - 基础请求
 
 func request(path: String, params: [(String, Any)], aesKey: Data?,
-timeout: PCHttpTimeout =.standard) async -> PCStspReply {
-let paramsJSON = String(data: PCJson.ordered(params), encoding:.utf8)?? "{}"
+timeout: PCHttpTimeout = .standard) async -> PCStspReply {
+let paramsJSON = String(data: PCJson.ordered(params), encoding: .utf8) ?? "{}"
 let bodyField: String
 if let aesKey {
 guard let encrypted = PCCrypto.aesECBEncryptBase64(paramsJSON, key: aesKey) else {
@@ -226,31 +226,31 @@ let errorCode = PCJson.stringify(json["errorCode"])
 guard status == "SUCCEED" || status == "200" || errorCode == "SUCCEED" || errorCode == "200" else {
 let msg = PCJson.stringify(json["errorMessage"])
 let ext = PCJson.stringify(json["extMessage"])
-return PCStspReply(kind:.protocolFailure,
-message:!msg.isEmpty? msg: (!ext.isEmpty? ext: "STSP 请求失败"),
+return PCStspReply(kind: .protocolFailure,
+message: !msg.isEmpty ? msg : (!ext.isEmpty ? ext : "STSP 请求失败"),
 body: nil, json: json)
 }
 guard let rawBody = json["body"] else {
 return.failure(.protocolFailure, "STSP 响应没有 body")
 }
 if let obj = rawBody as? [String: Any] {
-return PCStspReply(kind:.ok, message: "", body: obj, json: json)
+return PCStspReply(kind: .ok, message: "", body: obj, json: json)
 }
 if let arr = rawBody as? [Any] {
-return PCStspReply(kind:.ok, message: "", body: arr, json: json)
+return PCStspReply(kind: .ok, message: "", body: arr, json: json)
 }
 // 字符串 body：先 RSA 分块解密，再 AES 解密，最后直解
 if let text = rawBody as? String {
 if let decrypted = decryptBody(text, aesKey: aesKey),
 let obj = PCJson.parseObject(decrypted) {
-return PCStspReply(kind:.ok, message: "", body: obj, json: json)
+return PCStspReply(kind: .ok, message: "", body: obj, json: json)
 }
 if let obj = PCJson.parseObject(text) {
-return PCStspReply(kind:.ok, message: "", body: obj, json: json)
+return PCStspReply(kind: .ok, message: "", body: obj, json: json)
 }
 return.failure(.protocolFailure, "STSP 回包解密失败：未知原因")
 }
-return PCStspReply(kind:.ok, message: "", body: rawBody, json: json)
+return PCStspReply(kind: .ok, message: "", body: rawBody, json: json)
 }
 
 /// 回包解密链（他的 rsaDecryptChunked + aesDecrypt 组合，
@@ -329,7 +329,7 @@ await business(path: PCK.stspFunctionsPath, vin: vin, payload: [])
 func vehicleStatus(vin: String) async -> PCStspReply {
 let reply = await business(path: PCK.stspStatusPath, vin: vin, payload: [])
 guard reply.ok, let body = reply.bodyObject else { return reply}
-if PCJson.stringify(body["vin"])!= vin {
+if PCJson.stringify(body["vin"]) != vin {
 return.failure(.protocolFailure, "车况响应的 VIN 与目标车辆不一致")
 }
 return reply
@@ -406,7 +406,7 @@ throw PCError(message: "当前车型（STSP 通道）暂未接入这项车控")
 enum PCStspMapper {
 static func snapshot(from body: [String: Any], vehicleId: String) -> PCSnapshot {
 var s = PCSnapshot()
-s.channel =.stsp
+s.channel = .stsp
 s.vehicleId = vehicleId
 var raw: [String: String] = [:]
 for (k, v) in body { raw[k] = PCJson.stringify(v)}
@@ -420,26 +420,26 @@ return nil
 s.rangeEv = firstNum(["electricitymileage", K.elecMileageWltc,
 K.elecMileageCltc, K.pureElecRange])
 s.batteryTemp = num(PCK.batteryTemperature)
-s.batteryPercent = num(K.soc)?? num(K.elecSurplus)
+s.batteryPercent = num(K.soc) ?? num(K.elecSurplus)
 s.fuelPercent = num(K.oilSurplus)
-if let avg = num(K.averageFuel)?? num(K.avgFuel), avg > 0 { s.averageFuel = avg}
+if let avg = num(K.averageFuel) ?? num(K.avgFuel), avg > 0 { s.averageFuel = avg}
 s.odometerKm = num(K.odometer)
 if let dl = body[K.doorLock] { s.doorsLocked = (PCJson.stringify(dl) == "1")}
 if let td = body[K.trunkDoor] { s.trunkOpen = (PCJson.stringify(td) == "1")}
-if let la = num(K.lat)?? num("latitude"), let lo = num(K.lon)?? num("longitude"),
+if let la = num(K.lat) ?? num("latitude"), let lo = num(K.lon) ?? num("longitude"),
 !(la == 0 && lo == 0) {
 s.latitude = la
 s.longitude = lo
 }
 var present = Set<String>()
-if s.rangeEv!= nil { present.insert("electricEnduranceMileage")}
-if s.batteryTemp!= nil { present.insert("batteryTemperature")}
-if body[K.soc]!= nil { present.insert("soc")}
-if body[K.elecSurplus]!= nil { present.insert("electricitySurplus")}
-if body[K.oilSurplus]!= nil { present.insert("oilSurplus")}
-if s.odometerKm!= nil { present.insert("odometer")}
-if s.doorsLocked!= nil { present.insert("doorLock")}
-if s.trunkOpen!= nil { present.insert("trunkDoor")}
+if s.rangeEv != nil { present.insert("electricEnduranceMileage")}
+if s.batteryTemp != nil { present.insert("batteryTemperature")}
+if body[K.soc] != nil { present.insert("soc")}
+if body[K.elecSurplus] != nil { present.insert("electricitySurplus")}
+if body[K.oilSurplus] != nil { present.insert("oilSurplus")}
+if s.odometerKm != nil { present.insert("odometer")}
+if s.doorsLocked != nil { present.insert("doorLock")}
+if s.trunkOpen != nil { present.insert("trunkDoor")}
 s.fields = present
 return s
 }
@@ -463,7 +463,7 @@ let id = PCJson.intOf(dict["id"]) else { return nil}
 let name = PCJson.stringify(dict["name"])
 let text = PCJson.stringify(dict["text"])
 let code = PCJson.stringify(dict["code"])
-return Entry(id: id, name:!name.isEmpty? name: (!text.isEmpty? text: code))
+return Entry(id: id, name: !name.isEmpty ? name : (!text.isEmpty ? text : code))
 }
 }
 
@@ -508,7 +508,7 @@ func execute(_ action: HjAction) async throws -> PCSnapshot? {
 let plan = try PCStspPlan.plan(action)
 let reply = await client.remoteControl(vin: vin, payload: plan.payload)
 guard reply.ok else {
-if reply.kind ==.network { throw PCError(message: "网络不通，指令没有发出")}
+if reply.kind == .network { throw PCError(message: "网络不通，指令没有发出")}
 throw PCError(message: reply.message.isEmpty
 ? "指令可能已下发，请到车边确认。": reply.message)
 }
@@ -539,13 +539,13 @@ case ok, pending, rejected(String)
 
 private func awaitResult(sendId: String) async -> Polled {
 for attempt in 0..<18 {
-try? await Task.sleep(nanoseconds: attempt == 0? 2_000_000_000: 1_000_000_000)
+try? await Task.sleep(nanoseconds: attempt == 0 ? 2_000_000_000 : 1_000_000_000)
 let reply = await client.remoteResult(sendId: sendId, vin: vin)
 guard reply.ok, let body = reply.bodyObject else { continue}
 let replySendId = PCJson.stringify(body["sendId"])
-if!sendId.isEmpty,!replySendId.isEmpty, replySendId!= sendId { continue}
+if !sendId.isEmpty, !replySendId.isEmpty, replySendId != sendId { continue}
 let replyVin = PCJson.stringify(body["vin"])
-if!replyVin.isEmpty, replyVin!= vin { continue}
+if !replyVin.isEmpty, replyVin != vin { continue}
 switch PCJson.stringify(body["status"]) {
 case "CMD_SUCCEED":
 return.ok

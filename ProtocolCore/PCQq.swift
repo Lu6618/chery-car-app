@@ -109,12 +109,12 @@ let data: Any?
 let json: [String: Any]
 let sessionExpired: Bool
 
-var ok: Bool { kind ==.ok}
+var ok: Bool { kind == .ok}
 var dataObject: [String: Any]? { data as? [String: Any]}
 
 var displayMessage: String {
-if kind ==.network { return "网络不可用"}
-return message.isEmpty? "QQ 请求失败": message
+if kind == .network { return "网络不可用"}
+return message.isEmpty ? "QQ 请求失败" : message
 }
 
 static func failure(_ kind: Kind, _ message: String) -> PCQqReply {
@@ -156,7 +156,7 @@ var merged: [(String, String)] = []
 for (k, v) in body {
 if let s = v as? String { merged.append((k, s))}
 else if let n = v as? NSNumber { merged.append((k, n.stringValue))}
-else if let b = v as? Bool { merged.append((k, b? "true": "false"))}
+else if let b = v as? Bool { merged.append((k, b ? "true" : "false"))}
 else { throw PCError(message: "QQ 签名只支持扁平标量：\(k)")}
 }
 merged.append(("device-id", deviceId))
@@ -244,7 +244,7 @@ headers["Authorization2"] = session.accessToken
 do {
 let r = try await PCHttp.request(config.baseUrl + path, method: method,
 headers: headers,
-body: method == "GET"? nil: PCJson.ordered(body))
+body: method == "GET" ? nil : PCJson.ordered(body))
 guard let json = r.json else {
 return.failure(.protocolFailure, "QQ 响应不是 JSON 对象")
 }
@@ -257,10 +257,10 @@ return.failure(.network, "网络不可用")
 static func parse(_ json: [String: Any]) -> PCQqReply {
 let code = PCJson.stringify(json["code"])
 guard!code.isEmpty else {
-return PCQqReply(kind:.protocolFailure, code: "", message: "QQ 响应缺少 code",
+return PCQqReply(kind: .protocolFailure, code: "", message: "QQ 响应缺少 code",
 data: json["data"], json: json, sessionExpired: false)
 }
-return PCQqReply(kind: code == "0"?.ok:.protocolFailure,
+return PCQqReply(kind: code == "0" ? .ok : .protocolFailure,
 code: code,
 message: PCJson.stringify(json["msg"]),
 data: json["data"], json: json,
@@ -355,7 +355,7 @@ let items: [[String: Any]]
 if let arr = reply.data as? [[String: Any]] {
 items = arr
 } else if let dict = reply.dataObject,
-let arr = (dict["list"] as? [[String: Any]])?? (dict["data"] as? [[String: Any]]) {
+let arr = (dict["list"] as? [[String: Any]]) ?? (dict["data"] as? [[String: Any]]) {
 items = arr
 } else {
 return ([],.failure(.protocolFailure, "QQ 车辆列表缺少 data"))
@@ -430,16 +430,16 @@ private static let vinRegex = "^[A-HJ-NPR-Z0-9]{17}$"
 private static let timeRegex = "^(?:[01][0-9]|2[0-3]):[0-5][0-9]$"
 
 static func request(vin: String, seq: String, plan: PCQqChargePlan) throws -> PCQqPlanItem {
-guard vin.range(of: vinRegex, options:.regularExpression)!= nil else {
+guard vin.range(of: vinRegex, options: .regularExpression) != nil else {
 throw PCError(message: "VIN 需为 17 位车架号")
 }
-guard plan.startTime.range(of: timeRegex, options:.regularExpression)!= nil else {
+guard plan.startTime.range(of: timeRegex, options: .regularExpression) != nil else {
 throw PCError(message: "预约开始时间需为 HH:mm")
 }
-guard plan.endTime.range(of: timeRegex, options:.regularExpression)!= nil else {
+guard plan.endTime.range(of: timeRegex, options: .regularExpression) != nil else {
 throw PCError(message: "预约结束时间需为 HH:mm")
 }
-guard plan.startTime!= plan.endTime else {
+guard plan.startTime != plan.endTime else {
 throw PCError(message: "预约起止时间不能相同")
 }
 guard!plan.cycleDays.isEmpty else {
@@ -460,7 +460,7 @@ let appoint: [(String, Any)] = [
 let fields: [(String, Any)] = [
 (K.clientType, 1),
 (K.seq, seq),
-("mainSwitch", PCJson.orderedObject([("switchStatus", plan.enabled? 1: 0)])),
+("mainSwitch", PCJson.orderedObject([("switchStatus", plan.enabled ? 1 : 0)])),
 ("chargeAppointPlans", [PCJson.orderedObject(appoint)]),
 (K.vin, vin),
 ]
@@ -498,7 +498,7 @@ let plan = try PCQqPlan.plan(action, vin: vin, seq: seq)
 let reply = await client.call(method: "POST", path: plan.path,
 body: plan.fields, includeAuth: true)
 guard reply.ok else {
-if reply.kind ==.network { throw PCError(message: "网络不通，指令没有发出")}
+if reply.kind == .network { throw PCError(message: "网络不通，指令没有发出")}
 throw PCError(message: reply.displayMessage)
 }
 }
