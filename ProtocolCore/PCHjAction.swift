@@ -38,12 +38,12 @@ enum HjAction: Equatable {
     case flash
     case engineStart
     case engineStop
-    case climateOn(Double)
+    case climateOn(temp: Double)
     case climateOff
     case climateTemp(Double)
-    case defrostFront(Bool)
-    case airPurify(Bool)
-    case seat(PCSeatSlot, PCSeatMode, Int)
+    case defrostFront(on: Bool)
+    case airPurify(on: Bool)
+    case seat(slot: PCSeatSlot, mode: PCSeatMode, level: Int)
     case steeringHeat
     case steeringOff
     case sentinelOn

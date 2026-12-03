@@ -205,7 +205,7 @@ enum PCSessionStore {
     /// 扁平车辆字段拼一条；sdkExpire 字符串尽力解析为毫秒
     /// epoch（解析不出置 0 = 未知，靠后续 999/报错回登录，
     /// 不臆断到期）
-    static func migrate(_ old: OldSessionDTO) -> StoredCredentials {
+    fileprivate static func migrate(_ old: OldSessionDTO) -> StoredCredentials {
         var vehicle = StoredVehicle()
         vehicle.vin = old.vin
         vehicle.sn = old.sn

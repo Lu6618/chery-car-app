@@ -76,7 +76,7 @@ enum PCAuth {
         guard let json = r.json, is200(json[K.status]),
               let data = json[K.dataKey] as? [String: Any],
               !PCJson.stringify(data[K.accessToken]).isEmpty else {
-            let msg = PCJson.stringify(json?[K.message] ?? nil)
+            let msg = PCJson.stringify(r.json?[K.message] ?? nil)
             throw PCError(message: msg.isEmpty ? "密码登录失败" : msg)
         }
         return try await bootstrap(phone: phone,
