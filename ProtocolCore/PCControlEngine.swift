@@ -2,13 +2,27 @@ import Foundation
 
 /// 需要 PIN 但当前无可用票据、且 pinProvider 也给不出预存 PIN
 /// （上层据此弹 PIN 输入 sheet；已预存时不会走到这里）
-struct PCNeedsPinError: Error {}
+struct PCNeedsPinError: Error, LocalizedError {
+    var errorDescription: String? { "需要输入车控密码" }
+}
 
 /// PIN 被服务端拒绝（带剩余次数，可能为 nil）：上层据此清
-/// 预存 PIN 并回手动输入，绝不盲重试
-struct PCWrongPinError: Error {
+/// 预存 PIN 并回手动输入，绝不盲重试。LocalizedError 必须
+/// 挂上——v191 时代它是裸 struct，任何走 localizedDescription
+/// 的通用出口都会漏出「(CheryCar.PCWrongPinError error 1.)」
+/// 的默认 NSError 文案（Lu 真机实报）
+struct PCWrongPinError: Error, LocalizedError {
     let count: Int?
     let message: String
+
+    /// 用户文案：有剩余次数时用定版句式（抓包实证 A00285
+    /// 的 count 从 5 起递减），否则用服务端原文/定版兜底
+    var userText: String {
+        if let count { return "车控密码不正确，还可尝试 \(count) 次" }
+        return message.isEmpty ? "车控密码不正确" : message
+    }
+
+    var errorDescription: String? { userText }
 }
 
 /// 票据缓存（v189）：按手机号存进程内（他的 Repository 在

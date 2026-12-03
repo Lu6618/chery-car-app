@@ -4,9 +4,10 @@ import UIKit
 /// 授权服务明确拒绝（HTTP 403）：message 是服务端原文，UI 原样
 /// 呈现；reason 是服务端 error 码（unauthorized / disabled /
 /// expired / device_mismatch），门页按它分流
-struct PCUnauthorizedError: Error {
+struct PCUnauthorizedError: Error, LocalizedError {
     let message: String
     var reason: String? = nil
+    var errorDescription: String? { message }
 }
 
 /// 本机设备 id（identifierForVendor）：同一签名证书下主 App 与

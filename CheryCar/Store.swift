@@ -663,11 +663,17 @@ final class AppStore: ObservableObject {
     }
 
     /// 错误文案统一出口：我方错误类型取 message 原文，其余取
-    /// localizedDescription
+    /// localizedDescription。PC* 错误全量在此有分支（且类型
+    /// 本身已挂 LocalizedError 双保险）——v191 时代 PCWrongPin
+    /// Error 没分支、没 LocalizedError，手动输 PIN 被拒时
+    /// PIN sheet 直接显示默认 NSError 文案（Lu 真机实报）
     func errText(_ error: Error) -> String {
+        if let e = error as? PCWrongPinError { return e.userText }
         if let e = error as? PCError { return e.message }
         if let e = error as? APIError { return e.message }
         if let e = error as? PCUnauthorizedError { return e.message }
+        if let e = error as? PCSessionExpired { return e.message }
+        if error is PCNeedsPinError { return "需要输入车控密码" }
         return error.localizedDescription
     }
 

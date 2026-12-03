@@ -3,14 +3,16 @@ import Foundation
 /// ProtocolCore 通用错误（v189）：message 即用户可见文案，服务端拒绝
 /// 原因原样透传（与现行 APIError 同口径）。App 侧 AccountServices 的
 /// APIError 与此互转。
-struct PCError: Error {
+struct PCError: Error, LocalizedError {
     let message: String
+    var errorDescription: String? { message }
 }
 
 /// 会话失效（v189，hajirui SessionExpired 口径）：refresh 链判定
 /// access/refresh token 已死时抛，UI 层据此回登录页。
-struct PCSessionExpired: Error {
+struct PCSessionExpired: Error, LocalizedError {
     let message: String
+    var errorDescription: String? { message }
 }
 
 /// JSON 基础工具（v189，ProtocolCore 自带一份，双 target 共用）：
