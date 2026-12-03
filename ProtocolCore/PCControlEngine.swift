@@ -143,9 +143,21 @@ final class PCControlEngine {
         //    Zhiyun 凭据无消费端令牌、到期字段恒 0，此步恒直通）
         creds = try await PCAuth.ensureFresh(creds)
         // 3. 通道分发：Zhiyun 不走 ASD 票据（PIN 在 970 提交
-        //    里以 SHA-256 哈希现验），其余通道先备票据
+        //    里以 SHA-256 哈希现验）；Stsp/Qq 同理自带会话
+        //    握手（sdkAuth / QQ 网关），不走 ASD 票据——两者的
+        //    分支今天被 Guard 的 isImplemented 门挡下不可达
+        //    （凭据源为空），注入凭据后自动启用，其余通道先
+        //    备票据
         if creds.channel == .zhiyun {
             return try await executeZhiyun(action)
+        }
+        if creds.channel == .stsp {
+            let channel = PCStspChannel(creds: creds)
+            return try await channel.execute(action)
+        }
+        if creds.channel == .qq {
+            let channel = PCQqChannel(creds: creds)
+            return try await channel.execute(action)
         }
         try await ensureTicket()
         // 4. 通道 Plan + 发送 + 确认

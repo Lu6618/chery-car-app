@@ -20,9 +20,25 @@ enum PCChannel: Int, Codable, Equatable {
         return PCChannel(rawValue: platform) ?? .unsupported
     }
 
-    /// 是否已接入执行层（v190：Lion/Vck/Zhiyun 已接入；
-    /// Stsp/Qq 代码就绪但凭据缺失，恒 false——开关在此）
-    var isImplemented: Bool { self == .lion || self == .vck || self == .zhiyun }
+    /// 是否已接入执行层（v190：Lion/Vck/Zhiyun 已接入）。
+    /// Stsp/Qq 的开关在此：凭据源有完整凭据才开——今天
+    /// PCStspSecretSource / PCQqSecretSource 恒空（凭据只
+    /// 存在于他的中转下发，蓝图 §4.2），故恒为 false、工厂
+    /// 门关闭；将来注入凭据（setRelayed/setManual）即自动
+    /// 开门，引擎侧分支已接好（PCControlEngine 的 .stsp/.qq
+    /// 分支今天被本门挡在 Guard 层、不可达）
+    var isImplemented: Bool {
+        switch self {
+        case .lion, .vck, .zhiyun:
+            return true
+        case .stsp:
+            return PCStspSecretSource.current?.isComplete == true
+        case .qq:
+            return PCQqSecretSource.current != nil
+        case .unsupported:
+            return false
+        }
+    }
 
     var displayName: String {
         switch self {

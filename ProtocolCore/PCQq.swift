@@ -7,17 +7,20 @@ import Foundation
 // baseUrl} 与 STSP 凭据同源——只在他中转下发链路里，我方无来源
 // （getBakedIn 三版本均空，diff §13 确证）。因此：
 // - Client / Crypto / Plan / 充电预约 Plan 全部按 FULL-DIG §1.5/§3.5
-// 落码并编译进包；
-// - PCChannel.isImplemented 对.qq 恒为 false（工厂门在 PCChannel，
-// 唯一开关位置），引擎/Store 均不放行；
+// 落码并编译进包，引擎分发已接好（PCControlEngine 的 .qq
+// 分支，绕过 ASD 票据）；
+// - 工厂门 = PCChannel.isImplemented：凭据源有配置才为
+// true——今天恒空，恒为 false，PCGuard 在入口即拒绝，引擎
+// 分支不可达；PCQqClient 每次调用另有 requireConfig 把关；
 // - 凭据注入点 = PCQqSecretSource.setRelayed(_:)（对应他的
 // QqSecretSource.setRelayed，优先级 Manual > Relayed > BakedIn >
 // None；BakedIn 恒 nil）。
-// 将来拿到配置后开启需三步：① setRelayed 注入；② PCChannel
-//.isImplemented 加.qq；③ 引擎与 Store 补.qq 分支（本文件的
-// PCQqClient / PCQqPlan 已备好）。另：QqSession 默认 deviceId 在
-// 他的实现里是 "hajirui-android" 字面量（batchH 确证），iOS 侧
-// 标识取值须在开启时另定（见 PCQqSession 注记）。
+// 将来拿到配置后开启只剩：① setRelayed 注入（门自动开、引擎
+// 自动放行）；② Store 补 .qq 的车况路径（他的设计里 QQ 车
+// 登录后派生 TSP 会话、车况走车辆自有通道 mapper，接入时
+// 按此办理）；③ 经 Lu 批准后真车验证。另：QqSession 默认
+// deviceId 在他的实现里是 "hajirui-android" 字面量（batchH
+// 确证），iOS 侧标识取值须在开启时另定（见 PCQqSession 注记）。
 // ============================================================================
 
 /// QQ 通道配置（hajirui QqConfig）

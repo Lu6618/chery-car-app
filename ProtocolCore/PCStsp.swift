@@ -9,15 +9,18 @@ import Security
 // 三个版本的 getBakedIn() 均返回空串（1.0.1 根本没有该通道；1.0.4/1.0.5
 // 同样为空——diff §13 已确证），我方没有合法来源。因此：
 // - Client / Signer / Plan / Mapper / 确认机全部按 FULL-DIG §1.4/§3.7
-// 落码并编译进包；
-// - PCChannel.isImplemented 对.stsp 恒为 false（工厂门在 PCChannel，
-// 这是唯一的开关位置），PCGuard 与引擎 switch 都不会放行；
+// 落码并编译进包，引擎分发已接好（PCControlEngine 的 .stsp
+// 分支，绕过 ASD 票据）；
+// - 工厂门 = PCChannel.isImplemented：它查凭据源，有完整凭据
+// 才为 true——今天凭据源恒空，恒为 false，PCGuard 在入口
+// 即拒绝，引擎分支不可达；执行器入口另有凭据二次把关；
 // - 凭据注入点 = PCStspSecretSource.setRelayed(_:)（对应他的
 // StspSecretSource.setRelayed，优先级 Manual > Relayed > BakedIn >
 // None；我方 BakedIn 恒 nil）。
-// 将来拿到凭据后开启需三步：① setRelayed 注入凭据；② PCChannel
-//.isImplemented 加.stsp；③ 引擎与 Store.refresh/ensureCapabilities
-// 补.stsp 分支（本文件的 PCStspChannel / PCStspClient 已备好）。
+// 将来拿到凭据后开启只剩：① setRelayed 注入凭据（门自动开、
+// 引擎自动放行）；② Store.refresh/ensureCapabilities 补 .stsp
+// 车况/权限分支（本文件的 PCStspClient/PCStspMapper 已备好）；
+// ③ 经 Lu 批准后真车验证。
 // ============================================================================
 
 /// STSP 凭据集（hajirui StspCredentials / StspConfig）：不是握手
@@ -505,6 +508,13 @@ self.vin = vin
 }
 
 func execute(_ action: HjAction) async throws -> PCSnapshot? {
+// 凭据二次把关：工厂门（PCChannel.isImplemented 查凭据
+// 源）之外，执行器入口再验一次——凭据不齐直接按未接入
+// 拒绝，绝不带着空 appId 发握手
+guard let config = PCStspSecretSource.current, config.isComplete else {
+throw PCError(message: "暂不支持该平台车型，车控尚未接入")
+}
+_ = config
 let plan = try PCStspPlan.plan(action)
 let reply = await client.remoteControl(vin: vin, payload: plan.payload)
 guard reply.ok else {
