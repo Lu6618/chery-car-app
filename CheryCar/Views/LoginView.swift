@@ -19,6 +19,9 @@ struct LoginView: View {
     @State private var smsError: String?
     @State private var countdown = 0
     @State private var sending = false
+    /// 发码滑块（v194）：主档发码前先拉起腾讯云验证码取票据
+    @State private var showCaptcha = false
+    @State private var captchaHandled = false
 
     var body: some View {
         ScrollView {
@@ -45,6 +48,15 @@ struct LoginView: View {
             .padding(.bottom, 30)
         }
         .scrollDismissesKeyboard(.interactively)
+        .sheet(isPresented: $showCaptcha, onDismiss: {
+            // 手势划掉 sheet 且没有走完滑块 = 取消，不发码
+            if !captchaHandled {
+                smsError = "已取消滑块验证，未发送验证码"
+                smsHint = nil
+            }
+        }) {
+            SlideCaptchaView(onOutcome: handleCaptcha)
+        }
     }
 
     // MARK: 主视觉（显式宽度容器：宽度由父级提议决定，图片在容器内填充并裁切，绝不反撑布局）
@@ -122,7 +134,7 @@ struct LoginView: View {
                         .font(.system(size: 17))
                         .foregroundStyle(Color.softWhite)
                     Button {
-                        Task { await sendSms() }
+                        requestSms()
                     } label: {
                         Text(countdown > 0 ? "\(countdown)s" : (sending ? "发送中" : "获取验证码"))
                             .font(.system(size: 14, weight: .semibold))
@@ -282,20 +294,59 @@ struct LoginView: View {
         }
     }
 
-    private func sendSms() async {
+    /// 点「获取验证码」：智云档走自有发码（920 服务码，不变）；
+    /// 主档先拉滑块（v194 服务端硬门），拿到票据才真正发码
+    private func requestSms() {
         guard phone.range(of: #"^1\d{10}$"#, options: .regularExpression) != nil else {
             smsError = "先填正确的手机号"
             smsHint = nil
             return
         }
+        if useZhiyun {
+            Task { await sendSms() }
+        } else {
+            captchaHandled = false
+            showCaptcha = true
+        }
+    }
+
+    private func handleCaptcha(_ outcome: SlideCaptchaView.Outcome) {
+        captchaHandled = true
+        showCaptcha = false
+        switch outcome {
+        case .success(let ticket, let randstr):
+            Task { await sendSmsWithTicket(ticket: ticket, randstr: randstr) }
+        case .cancelled:
+            smsError = "已取消滑块验证，未发送验证码"
+            smsHint = nil
+        case .failed(let msg):
+            smsError = msg
+            smsHint = nil
+        }
+    }
+
+    /// 智云档发码（保持 v193 行为）
+    private func sendSms() async {
         sending = true
         smsError = nil
-        let result = useZhiyun
-            ? await store.sendZhiyunSms(phone: phone)
-            : await store.sendSms(phone: phone)
+        let result = await store.sendZhiyunSms(phone: phone)
         sending = false
+        await handleSmsResult(result)
+    }
+
+    /// 主档发码：票据现拿现用，发送后走与智云档共用的结果处理
+    private func sendSmsWithTicket(ticket: String, randstr: String) async {
+        sending = true
+        smsError = nil
+        let result = await store.sendSms(phone: phone, ticket: ticket, randstr: randstr)
+        sending = false
+        await handleSmsResult(result)
+    }
+
+    private func handleSmsResult(_ result: String?) async {
         if let result, result == "验证码已发送" {
             smsHint = result
+            smsError = nil
             countdown = 60
             while countdown > 0 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)

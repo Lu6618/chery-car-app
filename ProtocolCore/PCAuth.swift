@@ -22,24 +22,47 @@ enum PCAuth {
 
     // MARK: - 短信登录
 
-    static func sendSms(phone: String) async throws -> String {
+    /// 发码（v194）：服务端已收紧为滑块硬门——无有效票据回
+    /// status 400 / error slide.verify.failed。body 按官方抓包
+    /// 形状：{mobile, template: register_verification_code,
+    /// slideVerifyParam{platform:4, ticket, randstr, appkey,
+    /// scene}, version}；票据由登录页 WKWebView 拉起腾讯云
+    /// 验证码现拿现用（一次性），本函数只负责组装与发送
+    static func sendSms(phone: String, ticket: String, randstr: String) async throws -> String {
+        let slide = PCJson.orderedObject([(K.platform, 4),
+                                          (K.ticket, ticket),
+                                          (K.randstr, randstr),
+                                          (K.appkey, K.slideAppkey),
+                                          (K.scene, K.slideScene)])
         let r = try await PCHttp.request("\(PCK.uaa)\(K.smsPath)", method: "POST",
                                          headers: uaaHeaders,
                                          body: PCJson.ordered([(K.mobile, phone),
-                                                               (K.template, K.loginValue)]))
+                                                               (K.template, K.smsTemplate),
+                                                               (K.slideVerifyParam, slide),
+                                                               (K.versionKey, appVersion)]))
         if let json = r.json, is200(json[K.status]) { return "验证码已发送" }
-        throw PCError(message: "发短信失败 HTTP \(r.status): \(PCJson.short(r.text))")
+        throw PCError(message: serverMessage(r.json, fallback: "发送验证码失败"))
     }
 
-    static func loginWithSms(phone: String, code: String) async throws -> StoredCredentials {
+    /// 登录 body 按官方抓包补全（v194）：{mobile,
+    /// verificationCode, source:20, deviceModel:"iPhone",
+    /// deviceType:"ios", deviceId:<32 位大写 hex>}——deviceId
+    /// 由本机 identifierForVendor UUID 去横线大写派生（形状
+    /// 与官方 App 的设备标识逐字同构），调用方传入原始 UUID
+    static func loginWithSms(phone: String, code: String, deviceId: String) async throws -> StoredCredentials {
+        let loginDeviceId = deviceId.replacingOccurrences(of: "-", with: "").uppercased()
         let r = try await PCHttp.request("\(PCK.uaa)\(K.loginPath)", method: "POST",
                                          headers: uaaHeaders,
                                          body: PCJson.ordered([(K.mobile, phone),
-                                                               (K.verificationCode, code)]))
+                                                               (K.verificationCode, code),
+                                                               (K.source, 20),
+                                                               (K.deviceModel, K.iphoneValue),
+                                                               (K.deviceType, K.iosValue),
+                                                               (K.deviceId, loginDeviceId)]))
         guard let json = r.json, is200(json[K.status]),
               let data = json[K.dataKey] as? [String: Any],
               !PCJson.stringify(data[K.accessToken]).isEmpty else {
-            throw PCError(message: "登录失败 HTTP \(r.status): \(PCJson.short(r.text))")
+            throw PCError(message: serverMessage(r.json, fallback: "登录失败"))
         }
         return try await bootstrap(phone: phone,
                                    accessToken: PCJson.stringify(data[K.accessToken]),
@@ -59,14 +82,19 @@ enum PCAuth {
                                           headers: uaaHeaders,
                                           body: PCJson.ordered([(PCK.algorithm, PCK.aesAlg),
                                                                 (PCK.username, phone)]))
-        guard let sjson = sr.json, is200(sjson[K.status]),
-              let sdata = sjson[K.dataKey] as? [String: Any] else {
-            throw PCError(message: "获取登录密钥失败")
+        guard let sjson = sr.json, is200(sjson[K.status]) else {
+            throw PCError(message: serverMessage(sr.json, fallback: "获取登录密钥失败"))
         }
-        let random = PCJson.stringify(sdata[PCK.randomField])
-        let iv = PCJson.stringify(sdata[PCK.ivField])
+        // 密钥材料读取（v194 按 1.0.4 字节码）：先 data.random /
+        // data.iv，任一为空回落信封层同名字段（他的
+        // SecretEnvelope 双层建模）
+        let sdata = sjson[K.dataKey] as? [String: Any]
+        var random = PCJson.stringify(sdata?[PCK.randomField])
+        var iv = PCJson.stringify(sdata?[PCK.ivField])
+        if random.isEmpty { random = PCJson.stringify(sjson[PCK.randomField]) }
+        if iv.isEmpty { iv = PCJson.stringify(sjson[PCK.ivField]) }
         guard let cipher = PasswordCrypto.encrypt(password: password, random: random, iv: iv) else {
-            throw PCError(message: "登录密钥格式异常：密钥长度 \(random.count) / IV 长度 \(iv.count)")
+            throw PCError(message: "登录密钥格式异常：\(PasswordCrypto.failureReason(random: random, iv: iv))")
         }
         let r = try await PCHttp.request("\(PCK.uaa)\(PCK.passwordLoginPath)", method: "POST",
                                          headers: uaaHeaders,
@@ -300,6 +328,24 @@ enum PCAuth {
         return false
     }
 
+    /// 服务端拒绝的人话出口（v194）：error 码 slide.verify.failed
+    /// 映射「滑块验证失败，请重试」；其余取服务端 message 原文；
+    /// 无 message 才用调用方兜底——不把原始 JSON 甩给用户
+    static func serverMessage(_ json: [String: Any]?, fallback: String) -> String {
+        guard let json else { return fallback }
+        if PCJson.stringify(json[K.error]) == K.slideVerifyFailed {
+            return "滑块验证失败，请重试"
+        }
+        let msg = PCJson.stringify(json[K.message])
+        return msg.isEmpty ? fallback : msg
+    }
+
+    /// 发码 body 的 version 字段（抓包形状：官方填其自身版号，
+    /// 我方填我方营销版号）
+    static var appVersion: String {
+        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+    }
+
     /// 登录/续期响应里的到期时刻：expireIn/expiresIn（秒）
     /// 或 accessTokenExpire（毫秒）任一命中
     private static func expireMs(from data: [String: Any]) -> Int64 {
@@ -311,16 +357,22 @@ enum PCAuth {
     }
 }
 
-/// 密码登录的 AES/CBC/PKCS5 加密（他的 PasswordCrypto）：
-/// key = random 字节（Base64 解码优先、否则原文 UTF-8，
-/// 须 16/24/32 字节）、IV = iv 字节（同口径、须 16 字节）；
-/// 输出 = 密文 Base64。注：其输出的两段 Base64 拼接构成
-/// 未从字节码确证，本实现取单段密文（详见交付报告）
+/// 密码登录的 AES/CBC/PKCS5 加密（v194 按 1.0.4 字节码
+/// 逐指令定版，取代 v189 的未确证移植）：
+/// key = random 字符串的 UTF-8 原文字节（须 16/24/32 B，
+/// 服务端下发 16 字符 → AES-128）、IV = iv 字符串的 UTF-8
+/// 原文字节（须 16 B）；明文 = password + "|" + random
+/// （"|" 在明文内、不是段分隔）；AES/CBC/PKCS5（=PKCS7）
+/// 加密后输出单段标准 Base64。
+/// v189 的爆点：旧实现把 random/iv 先做 Base64 解码——16
+/// 字符的 Base64 字母表串解出 12 字节被长度校验拒，正确
+/// 协商材料被误判「格式异常」；且明文漏了 "|" + random 段
 enum PasswordCrypto {
     static func encrypt(password: String, random: String, iv: String) -> String? {
-        guard let key = keyBytes(random), [16, 24, 32].contains(key.count),
-              let ivData = keyBytes(iv), ivData.count == 16 else { return nil }
-        let src = Data(password.utf8)
+        let key = Data(random.utf8)
+        let ivData = Data(iv.utf8)
+        guard [16, 24, 32].contains(key.count), ivData.count == 16 else { return nil }
+        let src = Data("\(password)|\(random)".utf8)
         var out = Data(count: src.count + kCCBlockSizeAES128)
         let outCapacity = out.count
         var outLen = 0
@@ -342,9 +394,15 @@ enum PasswordCrypto {
         return out.base64EncodedString()
     }
 
-    private static func keyBytes(_ s: String) -> Data? {
-        if let d = Data(base64Encoded: s), !d.isEmpty { return d }
-        return Data(s.utf8)
+    /// 校验失败原因（他的 IllegalArgumentException 原文口径，
+    /// 字节数为 UTF-8 字节数）
+    static func failureReason(random: String, iv: String) -> String {
+        let keyCount = Data(random.utf8).count
+        if ![16, 24, 32].contains(keyCount) {
+            return "random 必须是 16/24/32 字节，实际 \(keyCount)"
+        }
+        let ivCount = Data(iv.utf8).count
+        return "iv 必须是 16 字节，实际 \(ivCount)"
     }
 }
 

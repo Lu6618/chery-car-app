@@ -148,9 +148,11 @@ final class AppStore: ObservableObject {
 
     // MARK: - 登录
 
-    func sendSms(phone: String) async -> String? {
+    /// 短信发码（v194：滑块硬门）——票据由登录页滑块组件
+    /// 现拿现用，本层只透传给 PCAuth 组装官方形状 body
+    func sendSms(phone: String, ticket: String, randstr: String) async -> String? {
         do {
-            return try await PCAuth.sendSms(phone: phone)
+            return try await PCAuth.sendSms(phone: phone, ticket: ticket, randstr: randstr)
         } catch {
             return errText(error)
         }
@@ -161,7 +163,8 @@ final class AppStore: ObservableObject {
         loginError = nil
         defer { isLoggingIn = false }
         do {
-            let newCreds = try await PCAuth.loginWithSms(phone: phone, code: code)
+            let newCreds = try await PCAuth.loginWithSms(phone: phone, code: code,
+                                                         deviceId: AccountServices.deviceId)
             await finishLogin(newCreds)
         } catch {
             loginError = errText(error)
