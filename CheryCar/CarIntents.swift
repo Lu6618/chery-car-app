@@ -160,7 +160,7 @@ enum CarControlExecutor {
 
     /// 方向盘加热开/关（他的 steeringHeat 动作）
     static func steeringWheel(on: Bool) async throws {
-        try await run(.steeringHeat(on: on),
+        try await run(on ? .steeringHeat : .steeringOff,
                       capability: [on ? PCCapabilities.steeringHeatOn : PCCapabilities.steeringHeatOff])
     }
 
