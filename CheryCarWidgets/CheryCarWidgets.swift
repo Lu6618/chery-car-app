@@ -66,12 +66,14 @@ struct Snapshot: Codable {
         doorLock == "0" ? "已锁" : doorLock == "1" ? "未锁" : "—"
     }
     var windowText: String { windowsClosed ? "已关闭" : "未关闭" }
-    /// v141 开关面判定（与主 App 首页口径一致）：发动机有值且非 "0"
-    /// 且非 "-" = 运行中；天窗 "7" 已打开 / "1" 翘起都算开面；
+    /// v141 开关面判定：天窗 "7" 已打开 / "1" 翘起都算开面；
     /// 主驾座椅加热状态 > 0 = 开着。字段缺失（旧快照）一律按关面
+    /// v198：发动机改与主 App 同口径的正向判定——只有状态
+    /// 字段 == "1" 才算运行中（主 App v196 已改，此前组件侧
+    /// 仍按「有值且非 0」的负向规则，值域外哨兵会被误读成
+    /// 运行中，Lu 实测组件发动机按钮与主页不一致）
     var engineOn: Bool {
-        let v = engineState ?? ""
-        return !v.isEmpty && v != "0" && v != "-"
+        (engineState ?? "") == "1"
     }
     /// v171：天窗开面判定改跨车型三态合判（与主 App sunroofPose
     /// 同口径的本地镜像：0=关 1=翘 2=开 3=未知；翘/开都算开面）
@@ -997,7 +999,7 @@ struct AirControl: ControlWidget {
 }
 
 /// 发动机开关（v141 由「远程启动」Button 与「熄火」Button 合并）：
-/// 状态读快照 发动机字段（有值且非 "0" = 运行中，口径同首页）
+/// 状态读快照 发动机字段（== "1" = 运行中，正向判定，口径同首页）
 @available(iOS 18.0, *)
 struct EngineValueProvider: ControlValueProvider {
     var previewValue: Bool { false }

@@ -24,6 +24,12 @@ struct Session: Codable, Equatable {
     var phone: String
     var accessToken: String
     var refreshToken: String
+    /// 登录令牌到期（登录响应 expireAt 原始串，格式服务端未
+    /// 定死，解析见 CheryAPI.expiryDate；v198 前的老会话为空
+    /// = 未知，主动续期不据此误判、靠 999 反应式兜底）
+    var accessExpireAt: String = ""
+    /// refreshToken 到期（登录响应 refreshExpireAt 原始串，同上）
+    var refreshExpireAt: String = ""
     var sdkToken: String
     var sdkExpire: String
     var asdId: String
@@ -58,6 +64,15 @@ struct UnauthorizedError: LocalizedError {
     /// 服务端 error 码（v157）：unauthorized / disabled / expired /
     /// device_mismatch，门页按它分流呈现；旧服务端或无码时为 nil
     var reason: String? = nil
+    var errorDescription: String? { message }
+}
+
+/// 会话已被服务端判死（v198）：续期时 refreshToken 被拒
+/// （HTTP 401 / 信封 status 401 / 过期关键词族，FULL-DIG
+/// §5.4）才抛——与普通网络失败严格分开，上层据此落重登
+/// UX，不盲重试、不当普通失败反复呈现
+struct SessionExpiredError: LocalizedError {
+    let message: String
     var errorDescription: String? { message }
 }
 
@@ -291,7 +306,21 @@ enum CheryAPI {
         }
         return try await bootstrapSession(phone: phone,
                                           accessToken: stringify(data[K.accessToken]),
-                                          refreshToken: stringify(data[K.refreshToken]))
+                                          refreshToken: stringify(data[K.refreshToken]),
+                                          accessExpireAt: resolveAccessExpiry(data),
+                                          refreshExpireAt: stringify(data[K.refreshExpireAt]))
+    }
+
+    /// 登录/续期响应里的登录令牌到期（v198）：优先服务端
+    /// expireAt 原始串；缺失时用 expireIn（秒）换算成毫秒时
+    /// 间戳串——两种形态 expiryDate 都能解析
+    private static func resolveAccessExpiry(_ data: [String: Any]) -> String {
+        let raw = stringify(data[K.expireAt])
+        if !raw.isEmpty { return raw }
+        if let secs = (data[K.expireIn] as? NSNumber)?.doubleValue, secs > 0 {
+            return String(Int((Date().timeIntervalSince1970 + secs) * 1000))
+        }
+        return ""
     }
 
     /// 密码登录（v195 自 v194 移植，登录页第二档）：POST
@@ -336,12 +365,22 @@ enum CheryAPI {
         }
         return try await bootstrapSession(phone: phone,
                                           accessToken: stringify(data[K.accessToken]),
-                                          refreshToken: stringify(data[K.refreshToken]))
+                                          refreshToken: stringify(data[K.refreshToken]),
+                                          accessExpireAt: resolveAccessExpiry(data),
+                                          refreshExpireAt: stringify(data[K.refreshExpireAt]))
     }
 
-    /// 令牌到手后的组装（短信/密码两档共用，v195 自
-    /// loginAndBootstrap 拆出，内部步骤与 v174 原实现一字不动）
-    static func bootstrapSession(phone: String, accessToken: String, refreshToken: String) async throws -> Session {
+    /// getTspSdkToken 派生段（v198 抽出，登录组装与会话续期
+    /// 共用同一实现，避免两份漂移）：消费端 accessToken →
+    /// 车控 sdkToken 全套（令牌 / 到期 / 双 id）
+    private struct SdkDerive {
+        let sdkToken: String
+        let sdkExpire: String
+        let asdId: String
+        let dtspId: String
+    }
+
+    private static func fetchSdkToken(accessToken: String) async throws -> SdkDerive {
         // 换车控 SDK token（明文通道，与官方 App 请求一致）
         let t = try await http(
             "\(consumer)\(K.tspPath)\(accessToken.urlEncoded)",
@@ -354,6 +393,19 @@ enum CheryAPI {
               !stringify(td[K.sdkTokenField]).isEmpty else {
             throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
         }
+        return SdkDerive(sdkToken: stringify(td[K.sdkTokenField]),
+                         sdkExpire: stringify(td[K.sdkTokenExpire]),
+                         asdId: stringify(td[K.userId]),
+                         dtspId: stringify(td[K.dtspUserId]))
+    }
+
+    /// 令牌到手后的组装（短信/密码两档共用，v195 自
+    /// loginAndBootstrap 拆出，内部步骤与 v174 原实现一字不动；
+    /// v198 起派生段走 fetchSdkToken、会话补存双到期字段）
+    static func bootstrapSession(phone: String, accessToken: String, refreshToken: String,
+                                 accessExpireAt: String = "",
+                                 refreshExpireAt: String = "") async throws -> Session {
+        let derived = try await fetchSdkToken(accessToken: accessToken)
 
         // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
         var vin = "", carName = "", plate = "", modelLine = ""
@@ -402,10 +454,12 @@ enum CheryAPI {
         let sess = Session(phone: phone,
                            accessToken: accessToken,
                            refreshToken: refreshToken,
-                           sdkToken: stringify(td[K.sdkTokenField]),
-                           sdkExpire: stringify(td[K.sdkTokenExpire]),
-                           asdId: stringify(td[K.userId]),
-                           dtspId: stringify(td[K.dtspUserId]),
+                           accessExpireAt: accessExpireAt,
+                           refreshExpireAt: refreshExpireAt,
+                           sdkToken: derived.sdkToken,
+                           sdkExpire: derived.sdkExpire,
+                           asdId: derived.asdId,
+                           dtspId: derived.dtspId,
                            vin: vin, carName: carName, plate: plate,
                            modelLine: modelLine.isEmpty ? nil : modelLine,
                            channel: channel, platform: platform,
@@ -420,6 +474,182 @@ enum CheryAPI {
             await LionAPI.verifyToken(sess)
         }
         return sess
+    }
+
+    // MARK: - 会话续期（v198）
+
+    /// 到期串宽容解析（与 CarIntents.isExpired 同口径）：毫秒
+    /// 时间戳 / 秒时间戳 / 日期串都试；解析不出返回 nil =
+    /// 未知，不据此判过期
+    static func expiryDate(_ raw: String) -> Date? {
+        let s = raw.trimmingCharacters(in: .whitespaces)
+        if s.isEmpty { return nil }
+        if let v = Double(s) {
+            if v > 1_000_000_000_000 { return Date(timeIntervalSince1970: v / 1000) }
+            if v > 1_000_000_000 { return Date(timeIntervalSince1970: v) }
+            return nil
+        }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        for fmt in ["yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm:ss",
+                    "yyyy-MM-dd'T'HH:mm:ss.SSS", "yyyy-MM-dd'T'HH:mm:ssXXXXX",
+                    "yyyy-MM-dd"] {
+            f.dateFormat = fmt
+            if let d = f.date(from: s) { return d }
+        }
+        return nil
+    }
+
+    /// 主动续期判据：sdkToken 或登录令牌任一已过期或距到期
+    /// < 48 小时。两个到期都未知（v198 前老会话）→ false，
+    /// 不误判，靠 999 反应式兜底
+    static func sessionNearExpiry(_ sess: Session) -> Bool {
+        let horizon = Date().addingTimeInterval(48 * 3600)
+        if let d = expiryDate(sess.sdkExpire), d <= horizon { return true }
+        if let d = expiryDate(sess.accessExpireAt), d <= horizon { return true }
+        return false
+    }
+
+    enum RenewOutcome {
+        case notNeeded
+        case renewed(Session)
+        case transientFailure
+        case expired
+    }
+
+    /// 主动续期入口（Store 刷新链调用）：临期才动网络；失败
+    /// 不抛——瞬时失败静默降级（当次照常用旧会话、由服务端
+    /// 结果说话），只有服务端判死才回 .expired 让上层落重登
+    static func renewIfNeeded(_ sess: Session) async -> RenewOutcome {
+        guard sessionNearExpiry(sess) else { return .notNeeded }
+        do {
+            return .renewed(try await renewSession(sess))
+        } catch is SessionExpiredError {
+            return .expired
+        } catch {
+            return .transientFailure
+        }
+    }
+
+    /// 续期被节流（上次瞬时失败 < 1 小时）：内部信号，不外显
+    private struct RenewDeferredError: Error {}
+
+    /// 单飞闸：同一时刻只允许一条续期在飞，后到者搭同一班
+    /// 车（前台轮询的主动续期与 999 反应式可能同时触发）。
+    /// 在飞任务的清理挂在任务自身的 defer 上——发起方被取消
+    /// 也不会把还在飞的续期误清掉、放出第二条并行续期
+    private final class RenewFlight: @unchecked Sendable {
+        let lock = NSLock()
+        var task: Task<Session, Error>?
+        var serial = 0
+    }
+    private static let renewFlight = RenewFlight()
+    private static let renewFailKey = "session.renewFailAt"
+
+    /// 续期主入口（单飞 + 瞬时失败 1 小时节流）：成功清节流
+    /// 戳；判死抛 SessionExpiredError；其余失败记戳后原样抛
+    static func renewSession(_ sess: Session) async throws -> Session {
+        renewFlight.lock.lock()
+        if let t = renewFlight.task {
+            renewFlight.lock.unlock()
+            return try await t.value
+        }
+        if let last = UserDefaults.standard.object(forKey: renewFailKey) as? Double,
+           Date().timeIntervalSince1970 - last < 3600 {
+            renewFlight.lock.unlock()
+            throw RenewDeferredError()
+        }
+        renewFlight.serial += 1
+        let serial = renewFlight.serial
+        let t = Task {
+            defer { finishFlight(serial: serial) }
+            return try await performRenewal(sess)
+        }
+        renewFlight.task = t
+        renewFlight.lock.unlock()
+        do {
+            let s = try await t.value
+            UserDefaults.standard.removeObject(forKey: renewFailKey)
+            return s
+        } catch {
+            let cancelled = error is CancellationError
+                || (error as? URLError)?.code == .cancelled
+            if !(error is SessionExpiredError), !cancelled {
+                UserDefaults.standard.set(Date().timeIntervalSince1970,
+                                          forKey: renewFailKey)
+            }
+            throw error
+        }
+    }
+
+    private static func finishFlight(serial: Int) {
+        renewFlight.lock.lock()
+        if renewFlight.serial == serial { renewFlight.task = nil }
+        renewFlight.lock.unlock()
+    }
+
+    /// refreshToken 被服务端判死的关键词族（FULL-DIG §5.4
+    /// EXPIRED_HINTS 定版 8 条，小写包含匹配）
+    private static let expiredHints = ["invalid_grant", "invalid_token",
+                                       "refresh_token_expired", "refresh_token_invalid",
+                                       "访问令牌查询失败", "刷新令牌已失效",
+                                       "刷新令牌已过期", "刷新令牌不存在"]
+
+    /// 续期本体（hajirui renewThenDerive 同链，FULL-DIG
+    /// §5.4）：refresh-token 换新登录令牌 → 重跑
+    /// getTspSdkToken 派生 → 合并落盘。车辆与通道字段不重
+    /// 拉、不覆盖；derive 响应自带的 id 更新照收
+    private static func performRenewal(_ sess: Session) async throws -> Session {
+        guard !sess.refreshToken.isEmpty else {
+            throw SessionExpiredError(message: "登录已过期，请重新登录")
+        }
+        let r = try await http("\(uaa)\(K.refreshPath)",
+                               method: "POST",
+                               headers: ["Content-Type": "application/json",
+                                         "accept-language": "zh-CN,zh"],
+                               body: orderedJSON([(K.grantType, K.refreshTokenSnake),
+                                                  (K.refreshTokenSnake, sess.refreshToken)]))
+        // 判死分类（FULL-DIG §5.4）：HTTP 401 / 信封 status
+        // 401 / 消息命中过期关键词族 → 会话判死；其余失败
+        // （网络、5xx、形状异常）一律按瞬时失败，不判死
+        if r.status == 401 {
+            throw SessionExpiredError(message: "登录已过期（HTTP 401）")
+        }
+        let statusRaw = r.json?[K.status]
+        if (statusRaw as? NSNumber)?.intValue == 401
+            || (statusRaw as? String) == "401" {
+            throw SessionExpiredError(message: "登录已过期（服务端判定）")
+        }
+        let prose = (stringify(r.json?[K.message]) + " "
+            + stringify(r.json?[K.error])).lowercased()
+        if expiredHints.contains(where: { prose.contains($0) }) {
+            throw SessionExpiredError(message: "登录已过期（服务端判定）")
+        }
+        guard let json = r.json, is200(json[K.status]),
+              let data = json[K.dataKey] as? [String: Any],
+              !stringify(data[K.accessToken]).isEmpty else {
+            throw APIError(message: serverMessage(r.json, fallback: "会话续期失败"))
+        }
+        var merged = sess
+        merged.accessToken = stringify(data[K.accessToken])
+        // 新 RT 非空才换（服务端轮换口径，FULL-DIG §5.4）
+        let newRT = stringify(data[K.refreshToken])
+        if !newRT.isEmpty { merged.refreshToken = newRT }
+        let exp = resolveAccessExpiry(data)
+        if !exp.isEmpty { merged.accessExpireAt = exp }
+        let rexp = stringify(data[K.refreshExpireAt])
+        if !rexp.isEmpty { merged.refreshExpireAt = rexp }
+        // 先把已轮换的令牌对落盘再派生：派生段网络失败时新
+        // RT 不至于丢（旧 RT 可能已被服务端作废），下轮主动
+        // 续期直接补派生；成功路径的最终落盘与单次合并一致
+        saveSession(merged)
+        let derived = try await fetchSdkToken(accessToken: merged.accessToken)
+        merged.sdkToken = derived.sdkToken
+        merged.sdkExpire = derived.sdkExpire
+        if !derived.asdId.isEmpty { merged.asdId = derived.asdId }
+        if !derived.dtspId.isEmpty { merged.dtspId = derived.dtspId }
+        saveSession(merged)
+        return merged
     }
 
     // MARK: - 每日签到（消费端任务中心，v149）
@@ -720,11 +950,33 @@ enum CheryAPI {
 
     // MARK: - cloudrive（状态 / 控制）
 
-    /// cloudrive 原始信封请求：拼信封 / 向授权服务换签名 / 发请求 / 解析 JSON 信封为止，
-    /// 结果码 校验与 载荷解析留给调用方（cloudrive 与 findCarCommand 共用）。
+    /// cloudrive 信封入口（v198 加反应式续期）：首发回
+    /// resultCode 999 = 车控令牌已死——静默续期一次、用新
+    /// 会话重发一次（仅一次，不循环）。续期判死 →
+    /// SessionExpiredError 原样上抛落重登；续期瞬时失败/
+    /// 被节流 → 回原响应，上层按原 999 口径呈现
     private static func cloudriveEnvelope(_ sess: Session, path: String,
                                           dataPairs: [(String, Any)],
                                           extraRetry: Bool = false) async throws -> [String: Any] {
+        let json = try await sendEnvelope(sess, path: path,
+                                          dataPairs: dataPairs, extraRetry: extraRetry)
+        guard stringify(json[K.resultCode]) == "999" else { return json }
+        do {
+            let renewed = try await renewSession(sess)
+            return try await sendEnvelope(renewed, path: path,
+                                          dataPairs: dataPairs, extraRetry: extraRetry)
+        } catch let e as SessionExpiredError {
+            throw e
+        } catch {
+            return json
+        }
+    }
+
+    /// cloudrive 原始信封请求：拼信封 / 向授权服务换签名 / 发请求 / 解析 JSON 信封为止，
+    /// 结果码 校验与 载荷解析留给调用方（cloudrive 与 findCarCommand 共用）。
+    private static func sendEnvelope(_ sess: Session, path: String,
+                                     dataPairs: [(String, Any)],
+                                     extraRetry: Bool = false) async throws -> [String: Any] {
         let data = orderedJSON(dataPairs)
         let requestId = Crypto.randomHex(32)
         let sign = try await fetchSign(sess, data: data, requestId: requestId, extraRetry: extraRetry)

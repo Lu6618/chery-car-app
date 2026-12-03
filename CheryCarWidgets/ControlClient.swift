@@ -819,8 +819,10 @@ enum WidgetCarClient {
             if c.channel == "asc" {
                 try await ntspVCAndConfirm(c, path: K.ascEngineControlPath, jtwToken: token,
                                            fields: [(K.controlType, "1"), (K.times, 15)]) {
-                    let es = stringify($0[K.engineState])
-                    return !es.isEmpty && es != "0"
+                    // v198：启动确认改正向判定（== "1" 才算
+                    // 已启动，与全端统一；原负向规则会把哨
+                    // 兵值误确认成启动成功）
+                    stringify($0[K.engineState]) == "1"
                 }
                 return
             }
@@ -1104,8 +1106,8 @@ enum WidgetCarClient {
             return snapshotField(K.airState) == "0"
                 ? ("关空调", "snowflake") : ("开空调", "snowflake")
         case "engine":
-            let es = snapshotField(K.engineState)
-            let running = !es.isEmpty && es != "0" && es != "-"
+            // v198：正向判定（== "1" 才算运行中，与全端统一）
+            let running = snapshotField(K.engineState) == "1"
             return running ? ("熄火", "power") : ("启动", "power")
         case "windows":
             return snapshotField("windowsClosed") == "1"
@@ -1140,12 +1142,12 @@ enum WidgetCarClient {
     }
 
     /// 发动机开关（合并远程启动 / 熄火）：运行中 → 熄火，否则启动。
-    /// 状态口径与首页大按钮一致：发动机字段 有值且非 "0" = 运行中，
-    /// "0" / 无数据 = 未启动
+    /// 状态口径与首页大按钮一致（v198 正向判定）：发动机字段
+    /// == "1" = 运行中，其余（"0" / 无数据 / 哨兵值）= 未启动
     static func performEngineToggle() async throws {
         let running: Bool = try await toggleDirection { fresh, snap in
             let es = fresh != nil ? stringify(fresh?[K.engineState]) : snap(K.engineState)
-            return !es.isEmpty && es != "0" && es != "-"
+            return es == "1"
         }
         if running {
             try await performEngineStop()

@@ -265,13 +265,16 @@ enum LionAPI {
     /// 发动机：engineControl {controlType: "1"=启动 / "0"=熄火
     /// （按 lockType 与 A 线 engineState 的 1=启动类推），
     /// times = 15 分钟（整数，与 A 线 engineTime 同义）。
-    /// 确认看 engineState：启动 = 非空且非 "0"，熄火 = "0"
+    /// 确认看 engineState：启动确认 = 正向判定 == "1"
+    /// （v198 与全端统一，原「非空且非 0」的负向规则会把哨
+    /// 兵值误确认成启动成功）；熄火确认 = "0"（熄火值本身
+    /// 的正向确认，不属负向规则）
     static func engine(_ sess: Session, start: Bool, jtwToken: String?) async throws -> [String: Any] {
         try await vcAndConfirm(sess, path: K.ascEngineControlPath, jtwToken: jtwToken,
                                fields: [(K.controlType, start ? "1" : "0"),
                                         (K.times, 15)]) { cond in
             let es = stringify(cond[K.engineState])
-            return start ? (!es.isEmpty && es != "0") : (es == "0")
+            return start ? (es == "1") : (es == "0")
         }
     }
 

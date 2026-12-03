@@ -356,13 +356,33 @@ final class AppStore: ObservableObject {
     /// 取消类错误（宿主 Task 被取消）一律静默——其 localizedDescription 是
     /// 一句「cancelled」，曾被当失败展示（v98 Lu 报，见 isCancellation）。
     func refresh(silent: Bool = false) async {
-        guard let sess = session, !isRefreshing else { return }
+        guard var sess = session, !isRefreshing else { return }
         // v155：未授权态下轮询直接停——每 3 秒打一次必拒请求是无谓
         // 风暴；恢复走 recheckAuthorization（回前台 / 横幅按钮）
         guard unauthorizedMessage == nil else { return }
         isRefreshing = true
         if !silent { refreshError = nil }
         defer { isRefreshing = false }
+        // v198 会话主动续期：先与钥匙串对齐（反应式续期可能
+        // 已在别的路径换过令牌，内存会话还旧），再按临期静
+        // 默续期——成功换用新会话继续本轮；瞬时失败不阻塞
+        // 当次呈现，照常用旧会话走、由服务端结果说话；判
+        // 死落重登
+        if let fresh = CheryAPI.loadSession(), fresh != sess {
+            session = fresh
+            sess = fresh
+        }
+        switch await CheryAPI.renewIfNeeded(sess) {
+        case .renewed(let s2):
+            session = s2
+            sess = s2
+        case .expired:
+            logout()
+            loginError = "登录已过期，请重新登录"
+            return
+        case .notNeeded, .transientFailure:
+            break
+        }
         do {
             // v161 双通道分发：ASC 车走 lioncloud 实时状态（映射后
             // 的字典与 A 线同形，下游无感知）；A 线行为零改动。
@@ -378,6 +398,11 @@ final class AppStore: ObservableObject {
             // 刷新开始时清，一次失败写下的红字会被后续每 3 秒成功的
             // 静默轮询一直留着，粘在首页不走（诊断实证）
             refreshError = nil
+        } catch is SessionExpiredError {
+            // v198：反应式续期判死上抛——落重登，不写
+            // refreshError（不是网络/车端失败）
+            logout()
+            loginError = "登录已过期，请重新登录"
         } catch {
             // v168 通道自愈：A 线回 620「请先进行车辆绑定」= 这辆车
             // 不在 cloudrive 名下——登录时 platform 字段缺失/异型
@@ -448,6 +473,12 @@ final class AppStore: ObservableObject {
             // v155：未授权不是车端失败——落未授权态由横幅呈现，不把
             // 服务端 message 塞进 doorPhase 失败反馈反复弹
             noteUnauthorized(u.message, reason: u.reason)
+            doorPhase = .idle
+        } else if error is SessionExpiredError {
+            // v198：命令路径的反应式续期判死——落重登，不当
+            // 车端失败弹
+            logout()
+            loginError = "登录已过期，请重新登录"
             doorPhase = .idle
         } else {
             setTerminalPhase(.failed((error as? APIError)?.message ?? error.localizedDescription), clearAfter: 4)
