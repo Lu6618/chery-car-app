@@ -271,13 +271,22 @@ struct TripsView: View {
         // 文字（整卡仍可点进详情）；四个参数改 2×2 模块（第一行
         // 平均速度 / 最高速度，第二行 用油量 / 油耗，缺失或被油量
         // 守卫判不可信时显示「-」）；卡片右侧加轨迹缩略图（见
-        // TripTrackThumb）。卡片头部（时间段、时长胶囊、大里程
-        // 数字）保持不变
+        // TripTrackThumb）
+        // v197 瘦身（Lu 定）：大号里程数字整行取消，里程改与时长
+        // 同款胶囊排进时间行（时间段 → 里程胶囊 → 时长胶囊）；
+        // 轨迹缩略图不再固定 132 高，改为与左侧 2×2 模块块等高
+        // （HStack 内拉伸对齐），整卡随之收矮
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("\(t.startHHmm) → \(t.endHHmm)")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
+                Text(String(format: "%.1f km", t.mileageKm))
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color.titanium)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Capsule().fill(Color.softWhite.opacity(0.10)))
                 Spacer()
                 if !t.durationText.isEmpty {
                     Text(t.durationText)
@@ -289,29 +298,20 @@ struct TripsView: View {
                 }
             }
             HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack(alignment: .firstTextBaseline, spacing: 3) {
-                        Text(String(format: "%.1f", t.mileageKm))
-                            .font(.system(size: 22, weight: .semibold))
-                            .foregroundStyle(Color.softWhite)
-                        Text("km")
-                            .font(.system(size: 12))
-                            .foregroundStyle(Color.titanium)
+                VStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        cardMetric(label: "平均速度", value: t.avgSpeed.isEmpty ? "-" : "\(t.avgSpeed) km/h")
+                        cardMetric(label: "最高速度", value: t.maxSpeed.isEmpty ? "-" : "\(t.maxSpeed) km/h")
                     }
-                    VStack(spacing: 8) {
-                        HStack(spacing: 8) {
-                            cardMetric(label: "平均速度", value: t.avgSpeed.isEmpty ? "-" : "\(t.avgSpeed) km/h")
-                            cardMetric(label: "最高速度", value: t.maxSpeed.isEmpty ? "-" : "\(t.maxSpeed) km/h")
-                        }
-                        HStack(spacing: 8) {
-                            cardMetric(label: "用油量", value: t.fuelL > 0 ? String(format: "%.2f L", t.fuelL) : "-")
-                            cardMetric(label: "油耗", value: t.avgConsumption.map { String(format: "%.1f L/100km", $0) } ?? "-")
-                        }
+                    HStack(spacing: 8) {
+                        cardMetric(label: "用油量", value: t.fuelL > 0 ? String(format: "%.2f L", t.fuelL) : "-")
+                        cardMetric(label: "油耗", value: t.avgConsumption.map { String(format: "%.1f L/100km", $0) } ?? "-")
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 TripTrackThumb(points: t.points)
-                    .frame(width: 100, height: 132)
+                    .frame(width: 100)
+                    .frame(maxHeight: .infinity)
             }
         }
         .padding(16)
