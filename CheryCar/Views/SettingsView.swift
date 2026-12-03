@@ -35,6 +35,11 @@ struct SettingsView: View {
     /// 现状）；CarShowcase 同键订阅、即时生效。注：app.caliperColor 入口
     /// 已删，但已存值保留、上色照旧（本属性留作存储声明，不再有 UI 写它）
     @AppStorage("app.lightCount") private var lightCount = 3
+    /// 展示车型手动覆盖（v199）：存 CarModelKind 的 rawValue，
+    /// 空 = 按登录车辆自动识别；CarModelKind.displayKind 直接读
+    /// 同一 UserDefaults 键，覆盖优先于自动识别（Lu 用它在自己
+    /// 车上预览 PRO 模型；展示与控制分离，不影响车控）
+    @AppStorage("app.displayModelOverride") private var displayModelOverride = ""
     @AppStorage("app.amapKey") private var amapKey = ""
     /// 自定义车名（v118）：非空时全 App 显示它（解析出口 CarNameDisplay）
     @AppStorage("app.customCarName") private var customCarName = ""
@@ -216,14 +221,56 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 模型缓存（v157：原车型 sheet 收敛——只剩艾瑞泽8 单模型）
+    // MARK: 模型缓存（v199：三车型——展示车型切换 + 逐车型缓存管理）
 
-    /// 模型缓存管理（艾瑞泽8 一行：状态 / 下载 / 清除）+ 素材授权
+    /// 当前生效的展示车型（覆盖优先、否则按登录车辆识别）：
+    /// 缓存摘要与姿态预览共用同一解析口，与首页 CarShowcase 一致
+    private var resolvedModelKind: CarModelKind {
+        CarModelKind.displayKind(carName: store.session?.carName ?? "",
+                                 modelLine: store.session?.modelLine ?? "")
+    }
+
+    /// 展示车型行：菜单选「自动（按车辆识别）」或三款模型之一，
+    /// 选自动即清覆盖键；右侧小字显示当前生效车型
+    private var displayModelRow: some View {
+        Menu {
+            Picker("展示车型", selection: $displayModelOverride) {
+                Text("自动（按车辆识别）").tag("")
+                ForEach(CarModelKind.allCases, id: \.self) { kind in
+                    Text(kind.displayName).tag(kind.rawValue)
+                }
+            }
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("展示车型")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                    Text(displayModelOverride.isEmpty
+                         ? "自动识别 · 当前 \(resolvedModelKind.displayName)"
+                         : "手动指定 · \(resolvedModelKind.displayName)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                }
+                Spacer()
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.dimText)
+            }
+            .padding(.vertical, 6)
+            .contentShape(Rectangle())
+        }
+    }
+
+    /// 模型缓存管理（三车型各一行：状态 / 下载 / 清除）+ 素材授权
     /// 入口。模型文件不占安装包，首次展示时联网下载到本机缓存，
     /// 之后离线可用
     private var modelCacheCard: some View {
         VStack(alignment: .leading, spacing: 6) {
+            displayModelRow
             modelCacheRow(.arrizo8)
+            modelCacheRow(.tiggo8)
+            modelCacheRow(.arrizo8pro)
             Text("模型文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
@@ -317,14 +364,17 @@ struct SettingsView: View {
 
     // MARK: 素材授权（v154：CC BY 4.0 署名页）
 
-    /// 署名页：艾瑞泽8 模型列全——作品名、作者、Sketchfab 原页、
-    /// 许可证与改动说明，链接可点。文案保持设置页的平实口吻
+    /// 署名页（v199：三车型全列）——两款社区模型是 Sketchfab
+    /// 作者 GARAGISTA 的作品（CC BY 4.0），艾瑞泽8 PRO 是奇瑞
+    /// 官方车模；出处和改动说明都列在这里
     private var licenseCard: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("App 里的 3D 车模来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用。出处和改动说明都列在这里。")
+            Text("App 里的 3D 车模：艾瑞泽8 与瑞虎8 来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用；艾瑞泽8 PRO 为奇瑞官方车模。出处和改动说明都列在这里。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
             modelLicenseSection(.arrizo8)
+            modelLicenseSection(.tiggo8)
+            modelLicenseSection(.arrizo8pro)
         }
     }
 
@@ -333,25 +383,30 @@ struct SettingsView: View {
             Text(kind.workName)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-            licenseLine(label: "作者", value: "GARAGISTA")
-            HStack(spacing: 6) {
-                Text("来源")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                    .frame(width: 52, alignment: .leading)
-                Link("Sketchfab 原作品页", destination: kind.sourcePageURL)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.mint)
-            }
-            HStack(spacing: 6) {
-                Text("许可证")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                    .frame(width: 52, alignment: .leading)
-                Link("Creative Commons Attribution 4.0",
-                     destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Color.mint)
+            if kind == .arrizo8pro {
+                // 官方车模：无社区作者 / 许可证链接，只列来源与改动
+                licenseLine(label: "来源", value: "奇瑞官方 3D 车模")
+            } else {
+                licenseLine(label: "作者", value: "GARAGISTA")
+                HStack(spacing: 6) {
+                    Text("来源")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .frame(width: 52, alignment: .leading)
+                    Link("Sketchfab 原作品页", destination: kind.sourcePageURL)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.mint)
+                }
+                HStack(spacing: 6) {
+                    Text("许可证")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .frame(width: 52, alignment: .leading)
+                    Link("Creative Commons Attribution 4.0",
+                         destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(Color.mint)
+                }
             }
             licenseLine(label: "改动", value: kind.modificationNote)
         }
@@ -670,9 +725,10 @@ struct SettingsView: View {
     /// 拖动中只改草稿值驱动实时预览，松手写 @AppStorage 并立刻直渲
     /// 一次组件车图（renderPoseProduct，不依赖首页更新周期），
     /// 成品图回填卡内展示；首页 SceneCarView 的去重重渲链保留为兜底
-    /// v154：姿态预览针对艾瑞泽8 模型（与首页同口径，未下载先走下载）
-    /// v157：姿态预览针对的车型恒为艾瑞泽8（车型测试已移除）
-    private var poseKind: CarModelKind { .arrizo8 }
+    /// v154：姿态预览与组件车图共用管线，针对当前生效的展示
+    /// 车型（与首页同口径，未下载先走下载）
+    /// v199：跟随展示车型解析（覆盖优先），不再恒为艾瑞泽8
+    private var poseKind: CarModelKind { resolvedModelKind }
 
     private var carPoseCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -1172,9 +1228,9 @@ struct SettingsView: View {
         (poseYaw == 0 && posePitch == 0) ? "默认角度" : "已自定义"
     }
 
-    /// 模型缓存条目摘要（v157）：艾瑞泽8 单模型缓存的当前状态
+    /// 模型缓存条目摘要（v199）：当前生效展示车型的缓存状态
     private var modelCacheSummary: String {
-        switch modelStore.phase(for: .arrizo8) {
+        switch modelStore.phase(for: resolvedModelKind) {
         case .ready: return "已下载"
         case .downloading(let p): return "下载中 \(Int((p * 100).rounded()))%"
         case .missing: return "未下载"

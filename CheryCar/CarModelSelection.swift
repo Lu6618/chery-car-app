@@ -1,21 +1,42 @@
 import Foundation
 
-/// 展示车型（v157 收敛为单一车型）：Lu 定版 App 只做艾瑞泽8 一辆
-/// 车——v153 的手动强制选型与按账号车型自动识别、v153/v154 的
-/// 瑞虎8 展示模型整条线全部移除。渲染层（首页 SceneCarView、组件
-/// 车图、姿态预览）仍按 CarModelKind 取模型，值恒为 .arrizo8；
-/// 车控目标永远是账号实际绑定的车辆，与本文件的展示选择无关。
+/// 展示车型（v199 起三车型）：艾瑞泽8（Sketchfab 社区模型）、
+/// 瑞虎8（Sketchfab 社区模型）与艾瑞泽8 PRO（奇瑞官方车模，
+/// 全量原版 + 官方动画参数驱动），均为在线下载 + 本地缓存，
+/// 不进安装包。展示哪辆由 displayKind 决定：登录会话的车型名
+/// 自动识别 + 设置页手动覆盖（app.displayModelOverride）——
+/// 展示与控制分离，车控目标永远是账号实际绑定的车辆，与本
+/// 文件的展示选择无关。
+/// 艾瑞泽8 PRO 的全部配置款共用同一车身造型，一律映射到
+/// 同一个 .arrizo8pro 模型，不按配置款拆分。
 enum CarModelKind: String, CaseIterable {
     case arrizo8
+    case tiggo8
+    case arrizo8pro
 
-    var displayName: String { "艾瑞泽8" }
+    var displayName: String {
+        switch self {
+        case .arrizo8: return "艾瑞泽8"
+        case .tiggo8: return "瑞虎8"
+        case .arrizo8pro: return "艾瑞泽8 PRO"
+        }
+    }
 
     /// 缓存文件名（Application Support/models/ 下，与旧包内名一致）
     var cacheFileName: String { "\(rawValue).usdz" }
 
     /// CDN 期望字节数（下载落盘与缓存命中的双重校验值，与图床仓
-    /// 里实际文件逐字节对齐：arrizo8 10,991,055）
-    var expectedBytes: Int { 10_991_055 }
+    /// 里实际文件逐字节对齐：arrizo8 10,991,055；tiggo8
+    /// 8,331,755；arrizo8pro 14,455,932——v199 换装官方 GLB 全量
+    /// 直转版（424,608 面、未减面），上传后经 GitHub API 直读
+    /// 校验 sha 与本地逐字节一致）
+    var expectedBytes: Int {
+        switch self {
+        case .arrizo8: return 10_991_055
+        case .tiggo8: return 8_331_755
+        case .arrizo8pro: return 14_455_932
+        }
+    }
 
     /// CDN 下载地址（Lu6618/tubiao 图床仓经 gh-proxy 反代的固定地址）
     var remoteURL: URL {
@@ -31,24 +52,53 @@ enum CarModelKind: String, CaseIterable {
          URL(string: "https://cdn.jsdelivr.net/gh/Lu6618/tubiao@main/file/\(cacheFileName)")!]
     }
 
-    // MARK: 素材授权（CC BY 4.0 署名要素：作品名 / 原页 / 改动说明）
+    // MARK: 素材授权（署名要素：作品名 / 原页 / 改动说明）
 
-    /// Sketchfab 上的原始作品名
-    var workName: String { "2023 Chery Arrizo 8 290T" }
+    /// 原始作品名（艾瑞泽8 / 瑞虎8 = Sketchfab 作品名；
+    /// 8 PRO = 奇瑞官方车模）
+    var workName: String {
+        switch self {
+        case .arrizo8: return "2023 Chery Arrizo 8 290T"
+        case .tiggo8: return "Chery Tiggo 8 2025"
+        case .arrizo8pro: return "艾瑞泽8 PRO 官方 3D 车模"
+        }
+    }
 
-    /// Sketchfab 原作品页（署名出处链接）
+    /// 出处链接（两款社区模型 = Sketchfab 原作品页；8 PRO 官方
+    /// 模型无公开原页，指发布页占位）
     var sourcePageURL: URL {
-        URL(string: "https://sketchfab.com/3d-models/2023-chery-arrizo-8-290t-56d37b95ec1e4cae982d8d01e97a01b2")!
+        switch self {
+        case .arrizo8:
+            return URL(string: "https://sketchfab.com/3d-models/2023-chery-arrizo-8-290t-56d37b95ec1e4cae982d8d01e97a01b2")!
+        case .tiggo8:
+            return URL(string: "https://sketchfab.com/3d-models/chery-tiggo-8-2025-0e2e99ef1fe04bf1b57cff764c6b24b9")!
+        case .arrizo8pro:
+            return URL(string: "https://app.698668.xyz/")!
+        }
     }
 
-    /// 署名小字（车型行下方展示）：作品 · 作者 · 来源 · 许可证
+    /// 署名小字（车型行下方展示）
     var attributionLine: String {
-        "模型：\(workName) · 作者 GARAGISTA · 来源 Sketchfab · CC BY 4.0"
+        switch self {
+        case .arrizo8:
+            return "模型：\(workName) · 作者 GARAGISTA · 来源 Sketchfab · CC BY 4.0"
+        case .tiggo8:
+            return "模型：\(workName) · 作者 GARAGISTA · 来源 Sketchfab · CC BY 4.0"
+        case .arrizo8pro:
+            return "模型：艾瑞泽8 PRO 官方车模 · 经格式转换后提供下载"
+        }
     }
 
-    /// 改动说明（CC BY 要求注明改动；内容按实际处理如实写）
+    /// 改动说明（按实际处理如实写）
     var modificationNote: String {
-        "已做改动：车轮拆分为独立部件；车漆、内饰、轮毂与玻璃材质按 App 外观参数重新染色。车身造型未改。"
+        switch self {
+        case .arrizo8:
+            return "已做改动：车轮拆分为独立部件；车漆、内饰、轮毂与玻璃材质按 App 外观参数重新染色。车身造型未改。"
+        case .tiggo8:
+            return "已做改动：几何减面后转制为 USDZ，材质按 glTF 参数重建。车身造型未改。"
+        case .arrizo8pro:
+            return "已做改动：官方 GLB 直转 USDZ（几何全量保留、未减面）；修复源文件个别坏索引与坏顶点；车门、车窗、天窗、后备箱等动画改由官方动画参数在 App 内驱动。车身造型未改。"
+        }
     }
 
     /// 本车型的模型文件（v154 起只认 ModelStore 的本地缓存：
@@ -59,6 +109,35 @@ enum CarModelKind: String, CaseIterable {
     }
 
     /// 从已加载的模型 URL 反推车型（渲染管线内部按 URL 携带，
-    /// 保证 rig 门控与实际所载模型一致；v157 起恒为艾瑞泽8）
-    static func from(url: URL) -> CarModelKind { .arrizo8 }
+    /// 保证 rig 门控与实际所载模型一致）：按缓存文件名判断
+    static func from(url: URL) -> CarModelKind {
+        switch url.lastPathComponent {
+        case "arrizo8pro.usdz": return .arrizo8pro
+        case "tiggo8.usdz": return .tiggo8
+        default: return .arrizo8
+        }
+    }
+
+    /// 当前应展示的车型（调用方传登录会话的 carName / modelLine）。
+    /// 手动覆盖优先：UserDefaults "app.displayModelOverride" 存
+    /// kind 的 rawValue，空 / 无效 = 自动识别（Lu 用它在自己车上
+    /// 预览 PRO 模型）。
+    /// 自动规则（Lu 定版）：待扫名字串（carName + modelLine）拼
+    /// 接、去掉全部空格、大写后比对——① 含「艾瑞泽8PRO」→
+    /// .arrizo8pro（PRO 全部配置款共用一个车身一个模型）；
+    /// ② 含「瑞虎」→ .tiggo8（一律不命中 PRO：车系锚定，只认
+    /// 「艾瑞泽8PRO」连写，不拿 "8 PRO" 子串乱配）；③ 其余
+    /// .arrizo8。
+    static func displayKind(carName: String, modelLine: String) -> CarModelKind {
+        if let override = UserDefaults.standard.string(forKey: "app.displayModelOverride"),
+           let kind = CarModelKind(rawValue: override) {
+            return kind
+        }
+        let squashed = (carName + " " + modelLine)
+            .filter { !$0.isWhitespace }
+            .uppercased()
+        if squashed.contains("艾瑞泽8PRO") { return .arrizo8pro }
+        if squashed.contains("瑞虎") { return .tiggo8 }
+        return .arrizo8
+    }
 }

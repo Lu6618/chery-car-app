@@ -91,9 +91,13 @@ struct CarShowcase: View {
     /// 打包逻辑 v142 抽到 CarModelState.real(from:)，与组件车图渲染共用同一份。
     private var modelState: CarModelState { CarModelState.real(from: store) }
 
-    /// v157：展示车型恒为艾瑞泽8（车型测试整条线已移除，只留
-    /// 一辆车）；只决定下面加载哪个模型文件，不影响车控
-    private var modelKind: CarModelKind { .arrizo8 }
+    /// v199：展示车型三选——登录会话车型名自动识别 + 设置页
+    /// 手动覆盖（app.displayModelOverride，覆盖优先）；只决定
+    /// 下面加载哪个模型文件，不影响车控
+    private var modelKind: CarModelKind {
+        CarModelKind.displayKind(carName: store.session?.carName ?? "",
+                                 modelLine: store.session?.modelLine ?? "")
+    }
 
     var body: some View {
         // v154：按生效车型的缓存阶段分流——就绪才建 3D 场景；
@@ -1334,6 +1338,14 @@ private struct SceneCarView: UIViewRepresentable {
         @discardableResult
         func rebuildAppearance(_ root: SCNNode, paint: UIColor,
                                appearance: ModelAppearance) -> [SCNMaterial] {
+            // v199：PRO 官方模型材质保持作者原样，不走下面的
+            // 分类染色——分类键是艾瑞泽8 的材质 / 节点名口径，
+            // 套到官方材质名上会误染（Car_Int / Car_Leather 含
+            // "car" 会被车漆分支抢走、M_Ext_Wheel 会被轮毂分支
+            // 抹掉贴图、M_Ext_CarShadow 的地面阴影会被写成不
+            // 透明车漆）。PRO 的车漆 / 玻璃 / 内饰一律用官方
+            // GLB 转换的原始材质，paintMaterials 恒空
+            guard modelKind != .arrizo8pro else { return [] }
             var paintMats: [SCNMaterial] = []
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
@@ -2020,6 +2032,31 @@ private struct SceneCarView: UIViewRepresentable {
         private var sunroofSlide: Float = 0
         private var trunkPivot: SCNNode?
         private var hoodPivot: SCNNode?
+
+        // MARK: PRO 官方动画（v199：参数表驱动，与艾瑞泽8 的合成
+        // pivot rig 完全分家——官方枢轴 + 官方轨道，见 ProAnimation）
+
+        /// 一条 PRO clip 的驱动盒：目标节点 + 轨道 + 当前进度。
+        /// 进度由 SCNAction 逐帧回写（渲染线程）与状态层读取
+        /// （主线程）共享，故用类盒单例持有，字典本身只在
+        /// setupProRig 时整体换新
+        private final class ProDriver {
+            let node: SCNNode
+            let track: ProAnimationTable.Track
+            var current: Float = 0
+            init(node: SCNNode, track: ProAnimationTable.Track) {
+                self.node = node
+                self.track = track
+            }
+        }
+
+        /// 全部 PRO 驱动盒（key = clip 名）；空 = 非 PRO 车型 /
+        /// 参数表缺失，PRO 状态应用整体 no-op
+        private var proDrivers: [String: ProDriver] = [:]
+        /// PRO 目标节点导入时的 local TRS（home）：在 normalize
+        /// 之后、任何驱动之前捕获——仅作落位基准记录，驱动写
+        /// 的是参数表绝对值（首帧 = rest，与 home 等价）
+        private var proHome: [String: (pos: SCNVector3, ori: SCNQuaternion)] = [:]
         // 车灯自建材质 lampMats 声明在外观区（currentLightsOn 旁，v78）
         /// 氛围灯光带（v73）：五条光带共用的一个专用材质（发光只动它，
         /// 与外观重建完全隔离——重建按节点名 ambientStrip 前缀跳过光带节点）
@@ -2100,6 +2137,124 @@ private struct SceneCarView: UIViewRepresentable {
             return pivot
         }
 
+        // MARK: PRO 官方动画驱动（v199）
+
+        /// PRO rig 建置：按名直达 17 个官方 Xform 组（名字在全
+        /// 模型各出现恰好一次，已离线核过），捕获其导入后 local
+        /// TRS 为 home。不调 makePivot、不合成铰链——枢轴就是
+        /// 作者建在铰链处的节点本身。油箱盖节点一并登记（参数
+        /// 表里有它的 clip），但 CarModelState 无对应状态字段，
+        /// 本版不驱动（MAP §4：不要硬塞进现有状态）。
+        private func setupProRig(_ carRoot: SCNNode) {
+            proDrivers = [:]
+            proHome = [:]
+            let names = ["Door_LF", "Door_RF", "Door_LB", "Door_RB",
+                         "Door_LF_Window", "Door_RF_Window",
+                         "Door_LB_Window", "Door_RB_Window",
+                         "Door_LF_Handle", "Door_RF_Handle",
+                         "Door_LB_Handle", "Door_RB_Handle",
+                         "Door_LF_RearviewMirror", "Door_RF_RearviewMirror",
+                         "Roof_Sunroof", "Trunk_Body", "Body_FuelTankCap"]
+            for name in names {
+                guard let node = carRoot.childNode(withName: name, recursively: true),
+                      let track = ProAnimationTable.track(name) else { continue }
+                proHome[name] = (node.position, node.orientation)
+                proDrivers[name] = ProDriver(node: node, track: track)
+            }
+        }
+
+        /// 把一条 clip 驱动到目标 progress：首次 / 不动画时直接
+        /// 采样落位；动画时用 SCNAction.customAction 从当前进度
+        /// 沿官方轨道推进 / 回退（时长 = 进度差 × clip 时长，
+        /// 天窗三态的过渡时长天然按轨道弧长：关↔翘起 0.3333 秒、
+        /// 翘起↔打开 1.1667 秒）。禁用 SCNTransaction 的
+        /// easeInEaseOut + 端点 euler 写法——会抹掉官方剖面
+        /// （车窗 key20 速率切换、天窗两段式），且 euler 口径对
+        /// 右门镜像组是错的（MAP §6.2）
+        private func proDrive(_ clip: String, toProgress target: Float,
+                              animated: Bool) {
+            guard let driver = proDrivers[clip] else { return }
+            let node = driver.node
+            node.removeAction(forKey: "pro_" + clip)
+            let from = driver.current
+            guard animated, from != target else {
+                driver.current = target
+                ProAnimationTable.apply(driver.track, progress: target, to: node)
+                return
+            }
+            let duration = TimeInterval(abs(target - from)) * TimeInterval(driver.track.duration)
+            node.runAction(SCNAction.customAction(duration: duration) { node, elapsed in
+                let p = duration > 0
+                    ? from + (target - from) * Float(elapsed / CGFloat(duration))
+                    : target
+                driver.current = p
+                ProAnimationTable.apply(driver.track, progress: p, to: node)
+            }, forKey: "pro_" + clip)
+        }
+
+        /// 门把手瞬时轨道：首末帧都是 rest、峰值在 0.5 秒——
+        /// 只能作开关门切换时的伴随动作，触发后独立跑完 1 秒
+        /// 自回位，不参与 progress 状态机（MAP §4）
+        private func proPlayHandle(_ clip: String) {
+            guard let driver = proDrivers[clip] else { return }
+            let node = driver.node
+            node.removeAction(forKey: "pro_" + clip)
+            driver.current = 0
+            let duration = TimeInterval(driver.track.duration)
+            node.runAction(SCNAction.customAction(duration: duration) { node, elapsed in
+                let p = duration > 0 ? min(Float(elapsed / CGFloat(duration)), 1) : 1
+                driver.current = p
+                ProAnimationTable.apply(driver.track, progress: p, to: node)
+            }, forKey: "pro_" + clip)
+        }
+
+        /// PRO 状态应用（applyEffectiveState 的 PRO 分支）：绑定
+        /// 口径见 ANIMATION-MAP §4——门 0/1 沿轨道、窗 progress
+        /// 直接采样官方耦合轨道（不做端点混合）、镜 0/1、天窗
+        /// 三态 = 轨道时间 0 / 0.3333 / 1.5 秒（progress =
+        /// 时间 / 1.5；翘起停在 key 10 的官方姿态，不是整条的
+        /// 1/3）、后备箱 0/1。引擎盖无官方 clip（真实快照恒
+        /// false），不驱动
+        private func applyProState(_ s: CarModelState, first: Bool,
+                                   prev: CarModelState?) {
+            let doorClips = ["Door_LF", "Door_RF", "Door_LB", "Door_RB"]
+            let windowClips = ["Door_LF_Window", "Door_RF_Window",
+                               "Door_LB_Window", "Door_RB_Window"]
+            let handleClips = ["Door_LF_Handle", "Door_RF_Handle",
+                               "Door_LB_Handle", "Door_RB_Handle"]
+            for i in 0..<4 {
+                if i < s.doors.count, first || prev?.doors[i] != s.doors[i] {
+                    proDrive(doorClips[i], toProgress: s.doors[i] ? 1 : 0,
+                             animated: !first)
+                    if !first { proPlayHandle(handleClips[i]) }
+                }
+                if i < s.windows.count, first || prev?.windows[i] != s.windows[i] {
+                    proDrive(windowClips[i], toProgress: s.windows[i],
+                             animated: !first)
+                }
+            }
+            if first || prev?.mirrorsFolded != s.mirrorsFolded {
+                let target: Float = s.mirrorsFolded ? 1 : 0
+                proDrive("Door_LF_RearviewMirror", toProgress: target,
+                         animated: !first)
+                proDrive("Door_RF_RearviewMirror", toProgress: target,
+                         animated: !first)
+            }
+            if first || prev?.sunroof != s.sunroof {
+                let target: Float
+                switch s.sunroof {
+                case 1: target = Float(0.3333333 / 1.5)   // 翘起 = 轨道 0.3333 秒（key 10）
+                case 2: target = 1                        // 打开 = 轨道末帧 1.5 秒
+                default: target = 0
+                }
+                proDrive("Roof_Sunroof", toProgress: target, animated: !first)
+            }
+            if first || prev?.trunkOpen != s.trunkOpen {
+                proDrive("Trunk_Body", toProgress: s.trunkOpen ? 1 : 0,
+                         animated: !first)
+            }
+        }
+
         /// 模型状态动画地基（模型加载完成后调一次）：车门 / 后视镜 / 天窗 /
         /// 后备箱 / 引擎盖 pivot 化。v78 起灯材质也在这里装（setupLampMaterials：代码
         /// 自建材质，与外观重建彻底分家——rebuildAppearance 按 token 跳过
@@ -2112,6 +2267,12 @@ private struct SceneCarView: UIViewRepresentable {
         /// v75 起全部角度常量按标准帧验算取值。后视镜 rig 仍挂门 pivot 内随门联动
         ///（门 pivot 帧已正，关闭时与车空间一致，镜内相对关系不变）。
         func setupModelState(_ carRoot: SCNNode) {
+            // v199：PRO 走独立分支（官方枢轴 + 参数表驱动），
+            // 不进下面的艾瑞泽8 合成 rig
+            if modelKind == .arrizo8pro {
+                setupProRig(carRoot)
+                return
+            }
             // rig 按艾瑞泽8 的分件前缀收集（灯组 token、门/窗/天窗/
             // 后备箱/机盖）；状态应用层（applyEffectiveState）对空
             // rig 全部 no-op，不会崩
@@ -2589,6 +2750,14 @@ private struct SceneCarView: UIViewRepresentable {
             let first = lastEffectiveState == nil
             let prev = lastEffectiveState
             lastEffectiveState = s
+
+            // v199：PRO 车型整段走参数表驱动分支（官方枢轴 +
+            // 官方轨道）；PRO 不装车灯自建材质（lampMats 恒
+            // 空），下面的灯光 / 合成 rig 分支对它都不适用
+            if modelKind == .arrizo8pro {
+                applyProState(s, first: first, prev: prev)
+                return
+            }
 
             // 车灯：未锁点亮 / 已锁熄灭，0.4 秒淡变。触发条件不变（首次 /
             // 有效值变化），v79 起事务内改调 setLights(on:) 收口——与演示

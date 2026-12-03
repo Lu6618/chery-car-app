@@ -88,11 +88,15 @@ struct HomeView: View {
     /// 关 = 用下面初始化的手动值玩，进出都不让模型跳变
     private func enterDemo() {
         guard !demoMode else { return }
-        // v154：艾瑞泽8 模型未下载完时不进演示——双指双击手势本就
+        // v154：展示模型未下载完时不进演示——双指双击手势本就
         // 挂在 SceneCarView 上、无模型时根本触发不到，这里是纵深
         // 防御：万一被触发，先开下载、不进演示（不崩、不空转）
-        guard ModelStore.cachedFileURL(for: .arrizo8) != nil else {
-            ModelStore.shared.ensure(.arrizo8)
+        // v199：守卫对象改为当前生效的展示车型（覆盖优先）
+        let displayKind = CarModelKind.displayKind(
+            carName: store.session?.carName ?? "",
+            modelLine: store.session?.modelLine ?? "")
+        guard ModelStore.cachedFileURL(for: displayKind) != nil else {
+            ModelStore.shared.ensure(displayKind)
             return
         }
         demoDoorsOpen = [K.frontLeftDoor, K.frontRightDoor, K.backLeftDoor, K.backRightDoor]
