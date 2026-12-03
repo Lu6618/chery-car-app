@@ -16,9 +16,14 @@ import Foundation
 ///   返回为空）→ 一切有映射的功能按「不支持」处理：按钮不显示、
 ///   执行入口诚实报错不发命令。
 /// - 表在、能力键不在 → 不支持；表在、键在 → 支持。
-/// - 无映射的功能（防盗提醒 / 一键升温，矩阵里无对应键）：
+/// - 无映射的功能（一键升温，矩阵里无对应键）：
 ///   以「表存在」为最低背书——有表才显示、无表同样藏（详见
 ///   Store.unmappedFeatureVisible 与交付报告）。
+/// - 发动机启动 / 熄火合并为一项能力（v187，Lu 裁「有启动
+///   肯定就有熄火」）：权限树常只下发 20301 不下发 20303，
+///   derive 时两键互补（见 paired）。只合并这一对——哨兵 /
+///   方向盘加热的开/关在其树里双双缺失，合并救不了、等
+///   Lu 另行裁决，不动。
 enum Capabilities {
     // MARK: - 能力键（与 hajirui 矩阵键名逐字一致）
 
@@ -54,7 +59,9 @@ enum Capabilities {
     /// 双 id 的四处：trunkOpen（20701 电动尾门 / 20502 后备箱
     /// 解锁——老车只有解锁条目、新车有尾门条目，任一即算能开）、
     /// seatHeatDriver / seatHeatPassenger / seatVentDriver
-    /// （213xx 新条目 / 206xx 空调族旧条目）
+    /// （213xx 新条目 / 206xx 空调族旧条目）。
+    /// engineStart / engineStop 两键在矩阵里仍各挂各的条目，
+    /// 合并发生在 derive 出口（见 paired）
     static let matrix: [String: [String]] = [
         unlock: ["20501"],
         lock: ["20503"],
@@ -91,6 +98,21 @@ enum Capabilities {
         var out = Set<String>()
         for (key, ids) in matrix where ids.contains(where: { grantedIds.contains($0) }) {
             out.insert(key)
+        }
+        return paired(out)
+    }
+
+    /// 发动机启动/熄火互补（v187）：任一键在集内即两键都补齐。
+    /// derive 的出口与 loadSession 的存量会话归一共用这一处
+    /// 规则——v185/186 已落盘的派生集（只有 engineStart 没有
+    /// engineStop）经 loadSession 读回时同样被补齐，不必等
+    /// 重拉权限表；镜像由 saveSession / 启动同步随之更新，
+    /// 主 App 与 appex 全部表面同口径
+    static func paired(_ caps: Set<String>) -> Set<String> {
+        var out = caps
+        if out.contains(engineStart) || out.contains(engineStop) {
+            out.insert(engineStart)
+            out.insert(engineStop)
         }
         return out
     }

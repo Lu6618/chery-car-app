@@ -89,13 +89,6 @@ final class AppStore: ObservableObject {
     private var pendingAirOrders: [AirOrder]?
     private var pendingAirLabel = ""
     private var pendingSentinel: Bool?
-    private var pendingTheft: Bool?
-    /// 防盗提醒当前状态（v184）：不在车况里，靠专用 GET 回读
-    /// （仅 A 线，见 refreshTheftRemind）；nil = 尚未读到，瓷砖
-    /// 显示未知面、不臆测翻面
-    @Published var theftRemindOn: Bool?
-    private var theftVin = ""
-    private var theftFetching = false
 
     init() {
         session = CheryAPI.loadSession()
@@ -433,8 +426,8 @@ final class AppStore: ObservableObject {
         Capabilities.supported(capabilitySet, anyOf: keys)
     }
 
-    /// 无确证映射的功能（防盗提醒 / 一键升温：27 键矩阵里
-    /// 没有对应键）的显隐口径：以「权限表存在」为最低背书
+    /// 无确证映射的功能（一键升温：27 键矩阵里没有对应键）
+    /// 的显隐口径：以「权限表存在」为最低背书
     /// ——有表才显示、无表同样藏（fail-closed 精神下不给
     /// 无背书的功能留例外；Lu 可一句话翻转本口径）
     var unmappedFeatureVisible: Bool { capabilitySet != nil }
@@ -1034,49 +1027,6 @@ final class AppStore: ObservableObject {
         }
     }
 
-    /// 点防盗提醒（控制确认开时先弹确认）：与 requestSentinel 同
-    /// 一套 PIN 门。仅 A 线——ASC 侧 theftAlarm/setSwitch 参数未
-    /// 确证（FULL-DIG §2.2 载荷栏为空），瓷砖在 ASC 车上不出现、
-    /// 本入口不会被 ASC 会话调到（快捷指令侧同口径诚实报错）
-    func requestTheftRemind(on: Bool) {
-        confirmGate(on ? "打开防盗提醒" : "关闭防盗提醒") { [weak self] in self?.performTheftRemind(on: on) }
-    }
-
-    private func performTheftRemind(on: Bool) {
-        guard session != nil else { return }
-        // v155：未授权态下控制全拦（在 PIN 门之前，横幅已呈现原因）
-        guard unauthorizedMessage == nil else { return }
-        if case .running = doorPhase { return }
-        if pinStillValid {
-            Task { await executeTheftRemind(on: on) }
-        } else if let saved = PinVault.load() {
-            pendingTheft = on
-            doorPhase = .running("正在验证车控密码…")
-            submitSavedPinWithGate(saved)
-        } else {
-            pendingTheft = on
-            pinError = nil
-            pinSheetPresented = true
-        }
-    }
-
-    /// 防盗提醒状态回读（v184，仅 A 线）：进控制面板时与每次
-    /// 操作确认后调；GET 失败 / 读不到保持现值（未知面），不臆测
-    /// 翻面。换车（vin 变）先清旧值，避免上一辆车的状态串台
-    func refreshTheftRemind() async {
-        guard let sess = session, sess.channel != .asc else { return }
-        if theftVin != sess.vin {
-            theftVin = sess.vin
-            theftRemindOn = nil
-        }
-        guard !theftFetching else { return }
-        theftFetching = true
-        defer { theftFetching = false }
-        if let v = try? await CheryAPI.theftRemindGet(sess) {
-            theftRemindOn = v
-        }
-    }
-
     /// 点天窗（op = 命令值："1" 打开 / "2" 翘起 / "0" 关闭，name 用于反馈文案；
     /// 控制确认开时先弹确认，确认名按 op 取）：与 requestWindow 同一套 PIN 门
     func requestSunroof(op: String, name: String) {
@@ -1220,7 +1170,6 @@ final class AppStore: ObservableObject {
         pendingSunroof = nil
         pendingAirOrders = nil
         pendingSentinel = nil
-        pendingTheft = nil
         pinSheetPresented = false
         pinError = nil
     }
@@ -1280,7 +1229,6 @@ final class AppStore: ObservableObject {
                 pendingAirOrders = nil
                 pendingTrunk = false
                 pendingSentinel = nil
-                pendingTheft = nil
                 await executeDoor(lock: lock)
             } else if let start = pendingEngine {
                 pendingEngine = nil
@@ -1291,7 +1239,6 @@ final class AppStore: ObservableObject {
                 pendingAirOrders = nil
                 pendingTrunk = false
                 pendingSentinel = nil
-                pendingTheft = nil
                 await executeEngine(start: start)
             } else if let action = pendingWindow {
                 pendingWindow = nil
@@ -1302,7 +1249,6 @@ final class AppStore: ObservableObject {
                 pendingAirOrders = nil
                 pendingTrunk = false
                 pendingSentinel = nil
-                pendingTheft = nil
                 await executeWindow(action)
             } else if let roof = pendingSunroof {
                 pendingSunroof = nil
@@ -1313,7 +1259,6 @@ final class AppStore: ObservableObject {
                 pendingAirOrders = nil
                 pendingTrunk = false
                 pendingSentinel = nil
-                pendingTheft = nil
                 await executeSunroof(op: roof.op, name: roof.name)
             } else if let orders = pendingAirOrders {
                 let label = pendingAirLabel
@@ -1325,7 +1270,6 @@ final class AppStore: ObservableObject {
                 pendingSunroof = nil
                 pendingTrunk = false
                 pendingSentinel = nil
-                pendingTheft = nil
                 await executeAir(orders, label: label)
             } else if pendingFindCar {
                 pendingFindCar = false
@@ -1336,12 +1280,10 @@ final class AppStore: ObservableObject {
                 pendingAirOrders = nil
                 pendingTrunk = false
                 pendingSentinel = nil
-                pendingTheft = nil
                 await executeFindCar()
             } else if pendingTrunk {
                 pendingTrunk = false
                 pendingSentinel = nil
-                pendingTheft = nil
                 pendingLock = nil
                 pendingEngine = nil
                 pendingWindow = nil
@@ -1358,19 +1300,7 @@ final class AppStore: ObservableObject {
                 pendingSunroof = nil
                 pendingAirOrders = nil
                 pendingTrunk = false
-                pendingTheft = nil
                 await executeSentinel(on: on)
-            } else if let on = pendingTheft {
-                pendingTheft = nil
-                pendingLock = nil
-                pendingEngine = nil
-                pendingWindow = nil
-                pendingFindCar = false
-                pendingSunroof = nil
-                pendingAirOrders = nil
-                pendingTrunk = false
-                pendingSentinel = nil
-                await executeTheftRemind(on: on)
             }
         } catch {
             if isCancellation(error) {
@@ -1603,39 +1533,6 @@ final class AppStore: ObservableObject {
             if confirmed {
                 setTerminalPhase(.success(on ? "哨兵模式已打开" : "哨兵模式已关闭"), clearAfter: 2.5)
                 await refresh()
-            } else if let failureMsg {
-                setTerminalPhase(.failed(failureMsg), clearAfter: 4)
-            } else {
-                setTerminalPhase(.failed("执行结果未确认"), clearAfter: 4)
-            }
-        } catch {
-            failOrSilence(error)
-        }
-    }
-
-    /// 防盗提醒执行（v184，仅 A 线）：SET 走 vehicleCommand +
-    /// 结果轮询（同 executeSentinel 口径）；确认成功后立刻 GET
-    /// 回读状态刷新瓷砖面（翻面以 GET 值为准，不用命令结果
-    /// 臆测）
-    private func executeTheftRemind(on: Bool) async {
-        guard let sess = session else { return }
-        doorPhase = .running("\(on ? "打开" : "关闭")防盗提醒指令已下发，等待车辆执行…")
-        do {
-            let seq = try await CheryAPI.theftRemindSet(sess, on: on)
-            var confirmed = false
-            var failureMsg: String?
-            for _ in 0..<10 {
-                await CheryAPI.sleep(ms: 2000)
-                let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
-                if detail.result == 0 { confirmed = true; break }
-                if detail.result == 1, let msg = detail.codeMsg {
-                    failureMsg = msg
-                    break
-                }
-            }
-            if confirmed {
-                setTerminalPhase(.success(on ? "防盗提醒已打开" : "防盗提醒已关闭"), clearAfter: 2.5)
-                await refreshTheftRemind()
             } else if let failureMsg {
                 setTerminalPhase(.failed(failureMsg), clearAfter: 4)
             } else {

@@ -47,6 +47,9 @@ struct SettingsView: View {
     @State private var pinInput = ""
     @State private var pinSaved = false
     @State private var pinNote: String?
+    /// 点选面容模式的即时验证未通过原因（v187）：就地显示在
+    /// 验证方式卡下，模式不切换；通过或切回密码时清空
+    @State private var faceCheckNote: String?
     @State private var activeSheet: SheetKind?
     /// v111 通知设置：「执行结果通知」开关（存 App Group，扩展侧发通知前读；
     /// 缺省 = 开）与系统授权状态（进页 / 开 sheet 时刷新）
@@ -1135,13 +1138,21 @@ struct SettingsView: View {
             verifyOption(id: "pin", title: "控制密码",
                          desc: "需要验证时输入车控密码；已在「车控密码」中保存的，自动验证免输入",
                          disabled: false)
+            // v187（Lu 定）：面容行不再按 Biometrics.available
+            // 置灰禁用——点选那一刻就调起一次面容验证，通过
+            // 才切换并落盘；不可用/未通过就地给原因（见
+            // selectVerifyMethod），用户当场知道为什么，而不是
+            // 选了个永远不触发的模式还蒙在鼓里
             verifyOption(id: "face", title: "面容 ID",
-                         desc: Biometrics.available
-                             ? "需要验证时先过面容，通过后用已保存的车控密码自动完成验证；面容失败可改输密码"
-                             : "本机未录入面容或不支持面容，暂不可用",
-                         disabled: !Biometrics.available)
+                         desc: "点选后先验证一次面容，通过才会切换；控制时先过面容，通过后用已保存的车控密码自动完成验证，面容失败可改输密码",
+                         disabled: false)
+            if let faceCheckNote {
+                Text(faceCheckNote)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.redSoft)
+            }
             if verifyMethod == "face", !pinSaved {
-                Text("面容模式需要已保存的车控密码：输对一次密码后会自动保存，也可以先在「车控密码」里预存。")
+                Text("首次控制时需先输一次 PIN，之后即可用面容（输对后会自动保存，也可以先在「车控密码」里预存）。")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.dimText)
             }
@@ -1151,11 +1162,34 @@ struct SettingsView: View {
         }
     }
 
+    /// 验证方式点选（v187）：切回控制密码直接切、不需要验证；
+    /// 切到面容先即时验证一次——通过才把 verifyMethod 落盘
+    /// 为 face，失败/取消/未录入/策略不可用都不切换，原因经
+    /// faceCheckNote 就地显示。这次验证同时是配置自检：
+    /// 面容策略在本机/本应用到底能不能评估，当场暴露
+    private func selectVerifyMethod(_ id: String) {
+        if id == "pin" {
+            verifyMethod = "pin"
+            faceCheckNote = nil
+            return
+        }
+        guard verifyMethod != "face" else { return }
+        Task {
+            switch await Biometrics.checkForSelection(reason: "验证面容以启用面容 ID 验证方式") {
+            case .passed:
+                verifyMethod = "face"
+                faceCheckNote = nil
+            case .refused(let why):
+                faceCheckNote = why
+            }
+        }
+    }
+
     private func verifyOption(id: String, title: String, desc: String,
                               disabled: Bool) -> some View {
         let selected = verifyMethod == id
         return Button {
-            if !disabled { verifyMethod = id }
+            if !disabled { selectVerifyMethod(id) }
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {

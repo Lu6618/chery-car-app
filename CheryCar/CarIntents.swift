@@ -9,8 +9,9 @@ import Foundation
 /// v183：尾门开/关、方向盘加热开/关的 A 线参数由 hajirui 1.0.4
 /// 未混淆版反编译确证转正（见 CheryAPI.liftgateCommand /
 /// steeringWheelCommand），A 线只剩一键升温开/关仍是占位。
-/// v184：再补哨兵模式开/关（双线确证）与防盗提醒开/关（仅
-/// A 线确证、ASC 执行时诚实报错），共 26 个。
+/// v184：再补哨兵模式开/关（双线确证）等 4 个，共 26 个。
+/// v187：其中一对开关 Intent 整体撤销（Lu 评「没什么用」），
+/// 回到 24 个。
 /// 在 App 进程内独立于 UI 执行——读钥匙串会话 → PIN 静默验证
 /// （PinVault 预存 PIN → 公钥接口 + 车控密码校验路径）→ CheryAPI 发命令 →
 /// 结果查询接口 轮询确认（寻车不轮询，同官方 App 口径，v96 实证）。
@@ -171,22 +172,6 @@ enum CarControlExecutor {
             _ = try await LionAPI.sentinel(sess, on: on, jtwToken: token)
         }, capability: [on ? Capabilities.sentinelOn : Capabilities.sentinelOff]) { sess in
             let seq = try await CheryAPI.sentinelCommand(sess, on: on)
-            try await confirm(sess, seq: seq)
-        }
-    }
-
-    /// 防盗提醒开/关（v184）：只有 A 线有确证参数（SET 走
-    /// vehicleCommand + 结果轮询）；ASC 侧 theftAlarm/setSwitch
-    /// 参数未确证（FULL-DIG §2.2 载荷栏为空），照诚实口径
-    /// 报错、不发任何命令。
-    /// v185：本功能在 27 键能力矩阵里无对应键（无映射）——
-    /// 执行侧不做能力预检（无从查起），显隐只在瓷砖层按
-    /// 「有表才显示」收口（见 TopViewPage.tileVisible）
-    static func theftRemind(on: Bool) async throws {
-        try await run(asc: { _, _ in
-            throw APIError(message: "当前车型通道暂不支持防盗提醒")
-        }) { sess in
-            let seq = try await CheryAPI.theftRemindSet(sess, on: on)
             try await confirm(sess, seq: seq)
         }
     }
@@ -609,28 +594,6 @@ struct SentinelOffIntent: AppIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         try await CarControlExecutor.sentinel(on: false)
         return .result(dialog: "哨兵模式已关闭")
-    }
-}
-
-/// 防盗提醒开/关（v184）：A 线真执行；ASC 会话执行时由执行器
-/// 诚实报错（参数未确证），不发命令
-struct TheftRemindOnIntent: AppIntent {
-    static var title: LocalizedStringResource = "打开防盗提醒"
-    static var description = IntentDescription("开启防盗提醒")
-    static var openAppWhenRun = false
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        try await CarControlExecutor.theftRemind(on: true)
-        return .result(dialog: "防盗提醒已打开")
-    }
-}
-
-struct TheftRemindOffIntent: AppIntent {
-    static var title: LocalizedStringResource = "关闭防盗提醒"
-    static var description = IntentDescription("关闭防盗提醒")
-    static var openAppWhenRun = false
-    func perform() async throws -> some IntentResult & ProvidesDialog {
-        try await CarControlExecutor.theftRemind(on: false)
-        return .result(dialog: "防盗提醒已关闭")
     }
 }
 

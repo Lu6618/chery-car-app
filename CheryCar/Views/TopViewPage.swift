@@ -66,9 +66,11 @@ struct ControlPanelView: View {
         let label: String
     }
 
-    /// 默认顺序（v88 定版的 9 块 + v184 新增哨兵模式 / 防盗提醒
-    /// 2 块，补在末尾——存量用户的已存顺序里没有这两块，按
-    /// orderedTiles 的补尾规则自动出现在最后，不动其既有排布）
+    /// 默认顺序（v88 定版的 9 块 + v184 新增哨兵模式 1 块，
+    /// 补在末尾——存量用户的已存顺序里没有这块，按
+    /// orderedTiles 的补尾规则自动出现在最后，不动其既有排布；
+    /// v187 撤销的那块瓷砖若还留在存量已存顺序里，orderedTiles
+    /// 按 byID 收录时自然忽略未知 ID，无害）
     private static let tileSpecs: [TileSpec] = [
         TileSpec(id: "ac", icon: "fan.fill", label: "空调"),
         TileSpec(id: "find", icon: "speaker.wave.3.fill", label: "寻车"),
@@ -80,22 +82,15 @@ struct ControlPanelView: View {
         TileSpec(id: "seatHeat", icon: "flame.fill", label: "座椅加热"),
         TileSpec(id: "seatVent", icon: "snowflake", label: "座椅通风"),
         TileSpec(id: "sentinel", icon: "eye.fill", label: "哨兵模式"),
-        TileSpec(id: "theft", icon: "bell.fill", label: "防盗提醒"),
     ]
 
-    /// 当前顺序：持久化序优先（只收录仍存在的 ID），未收录的按默认序补尾。
-    /// v184 通道显隐（与 ACView 前除霜/空气净化的按通道做法一致）：
-    /// 防盗提醒只有 A 线有确证参数，ASC 车上整块不出现（哨兵模式
-    /// 双线都有、恒显示）；过滤在排序之前做，持久化序里残留的
-    /// theft 在 ASC 上被 byID 自然滤掉、回 A 线车又原样出现。
-    /// v185 能力显隐叠加在通道过滤之上（tileVisible）：本车
-    /// 权限表不支持的瓷砖整块不出现；过滤只决定「当前显示
-    /// 序」，持久化序不动——能力恢复（补拉到表 / 换车）时
-    /// 瓷砖按原排序位置自动回来
+    /// 当前顺序：持久化序优先（只收录仍存在的 ID——存量顺序
+    /// 里已撤销功能的 ID 在此自然被忽略），未收录的按默认序补尾。
+    /// v185 能力显隐（tileVisible）：本车权限表不支持的瓷砖
+    /// 整块不出现；过滤只决定「当前显示序」，持久化序不动
+    /// ——能力恢复（补拉到表 / 换车）时瓷砖按原排序位置自动回来
     private var orderedTiles: [TileSpec] {
-        let specs = Self.tileSpecs.filter {
-            ($0.id != "theft" || !store.isASC) && tileVisible($0.id)
-        }
+        let specs = Self.tileSpecs.filter { tileVisible($0.id) }
         let byID = Dictionary(uniqueKeysWithValues: specs.map { ($0.id, $0) })
         var seen = Set<String>()
         var out: [TileSpec] = []
@@ -112,9 +107,7 @@ struct ControlPanelView: View {
     /// 任一命中即显示（执行方向由状态决定，两向都得有权限
     /// 才完整，但只剩单向权限时藏掉整块更误事——与矩阵
     /// ANY 语义同精神）；seatHeat 瓷砖是主+副驾成对开关，
-    /// 任一座有加热权限即显示。防盗提醒在矩阵里无对应键
-    /// （无映射），按 Store.unmappedFeatureVisible 口径：
-    /// 有权限表才显示
+    /// 任一座有加热权限即显示
     private func tileVisible(_ id: String) -> Bool {
         switch id {
         case "ac": return store.capabilityOK([Capabilities.climateOn, Capabilities.climateOff])
@@ -127,7 +120,6 @@ struct ControlPanelView: View {
         case "seatHeat": return store.capabilityOK([Capabilities.seatHeatDriver, Capabilities.seatHeatPassenger])
         case "seatVent": return store.capabilityOK([Capabilities.seatVentDriver])
         case "sentinel": return store.capabilityOK([Capabilities.sentinelOn, Capabilities.sentinelOff])
-        case "theft": return store.unmappedFeatureVisible
         default: return store.unmappedFeatureVisible
         }
     }
@@ -152,9 +144,6 @@ struct ControlPanelView: View {
             .padding(.top, 10)
             .padding(.horizontal, 16)
             .padding(.bottom, 16)
-            // v184：防盗提醒状态不在车况里，进面板时 GET 回读一次
-            // （仅 A 线，Store 内按通道拦截；操作确认后另有回读）
-            .task { await store.refreshTheftRemind() }
     }
 
     // MARK: 全部控制项（3×3，长按拖动换位）
@@ -190,8 +179,8 @@ struct ControlPanelView: View {
         }
     }
 
-    /// 当前顺序按每行 3 块切行（A 线 11 块 = 3+3+3+2；ASC 无
-    /// 防盗瓷砖 10 块 = 3+3+3+1，切行逻辑本身与块数无关）
+    /// 当前顺序按每行 3 块切行（全量 10 块 = 3+3+3+1，
+    /// 切行逻辑本身与块数无关）
     private var tileRows: [[TileSpec]] {
         let tiles = orderedTiles
         return stride(from: 0, to: tiles.count, by: 3).map {
@@ -231,13 +220,6 @@ struct ControlPanelView: View {
             // 空心眼，与 seatHeat 的开=实心/关=空心同语言）
             return store.sentinelOn
                 ? ("eye", "关哨兵模式") : ("eye.fill", "开哨兵模式")
-        case "theft":
-            // v184：面以 GET 回读值为准；尚未读到（nil）显示
-            // 中性面，点按先回读（见 tileAction），不臆测
-            if let on = store.theftRemindOn {
-                return on ? ("bell", "关防盗提醒") : ("bell.fill", "开防盗提醒")
-            }
-            return (spec.icon, spec.label)
         default:
             return (spec.icon, spec.label)
         }
@@ -258,7 +240,6 @@ struct ControlPanelView: View {
         case "sunroof": return store.sunroofOpened
         case "sunroofTilt": return store.sunroofTilted
         case "sentinel": return store.sentinelOn
-        case "theft": return store.theftRemindOn == true
         default: return false
         }
     }
@@ -307,14 +288,6 @@ struct ControlPanelView: View {
             // v184：按回读状态发反向命令（翻面在命令确认 +
             // 车况刷新后随 sentinelOn 变，不做乐观翻面）
             store.requestSentinel(on: !store.sentinelOn)
-        case "theft":
-            // v184：已读到状态 → 发反向 SET；还没读到 → 点按
-            // 只触发一次 GET 回读（不拿未知态猜方向发命令）
-            if let on = store.theftRemindOn {
-                store.requestTheftRemind(on: !on)
-            } else {
-                Task { await store.refreshTheftRemind() }
-            }
         default:
             break
         }

@@ -409,9 +409,7 @@ enum LionAPI {
     /// ——路径与参数型别由 hajirui FULL-DIG §3 的 Lion CommandPlan
     /// 确证（其期望回读谓词同为「哨兵已开/已关」）；确认走状态
     /// 轮询比对 rt/data 的 sentinelMode（"1"=开，FULL-DIG §4.1
-    /// Lion 映射器同口径），与本线 vcAndConfirm 同口径。防盗提醒
-    /// 在 Lion 侧只有 theftAlarm/setSwitch 路径字符串、参数未确证
-    /// （FULL-DIG §2.2 载荷栏为空），本线不接（见 Store 注释）
+    /// Lion 映射器同口径），与本线 vcAndConfirm 同口径
     static func sentinel(_ sess: Session, on: Bool, jtwToken: String?) async throws -> [String: Any] {
         try await vcAndConfirm(sess, path: K.ascSentinelModePath, jtwToken: jtwToken,
                                fields: [(K.controlType, on ? 1 : 0)]) { cond in
