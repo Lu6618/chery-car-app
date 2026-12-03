@@ -10,7 +10,7 @@ import SwiftUI
 /// 在扩展进程凭镜像凭据直接发车控命令、不打开 App（见 ControlClient.swift）；
 /// 同文件还注册控制中心控件（v141 收敛为 10 个：锁车/空调/发动机/车窗/
 /// 天窗/座椅加热 6 个开关 Toggle + 寻车/车窗通风/天窗翘起/解锁后备箱
-/// 4 个 Button；v184 补哨兵模式 Toggle，共 11 个）。
+/// 4 个 Button）。
 
 // MARK: - 快照（与主 App WidgetBridge.write 的 JSON 字段一一对应）
 
@@ -41,8 +41,6 @@ struct Snapshot: Codable {
     /// v171：天窗跨车型判定合判字段（旧快照无此键也能解码）
     var sunroofState: String?
     var dSeatHeatingState: String?
-    /// v184：哨兵模式状态（车况 sentinelMode，"1"=开）；可选兼容旧快照
-    var sentinelMode: String?
     var windowsClosed: Bool
     var online: Bool
     var updatedAt: Double
@@ -95,8 +93,6 @@ struct Snapshot: Codable {
         sunroofPose == 2 || sunroofPose == 1
     }
     var seatHeatOn: Bool { (Int(dSeatHeatingState ?? "") ?? 0) > 0 }
-    /// v184：哨兵模式开面判定（与主 App sentinelOn 同口径）
-    var sentinelOn: Bool { sentinelMode == "1" }
     var fuelRangeText: String { "油量 \(oilSurplus)% · 续航 \(mileageSurplus) km" }
 
     // MARK: v140 可配置数据网格（设置页「组件数据」选定项 → 网格格子；
@@ -220,7 +216,7 @@ struct Provider: TimelineProvider {
     static func busyActions() -> Set<String> {
         var map: [String: Double]?
         if let defaults = UserDefaults(suiteName: groupID) {
-            map = defaults.dictionary(forKey: AppexExecutor.busyKey)
+            map = defaults.dictionary(forKey: WidgetCarClient.busyKey)
                 as? [String: Double]
         }
         // v160 兜底：组读不到 → 钥匙串副本（markBusy/clearBusy 双写）
@@ -238,7 +234,7 @@ struct Provider: TimelineProvider {
     /// 「刚翻面」窗口，getTimeline 跳过自拉（见彼处根因注释）
     static func lastActionAt() -> Double {
         let g = UserDefaults(suiteName: groupID)?
-            .double(forKey: AppexExecutor.lastActionKey) ?? 0
+            .double(forKey: WidgetCarClient.lastActionKey) ?? 0
         if g > 0 { return g }
         // v160 兜底：组里没有 → 钥匙串副本（clearBusy 双写）
         if let s = SharedKeychain.load(account: SharedKeychain.lastActionAccount),
@@ -259,44 +255,13 @@ struct Provider: TimelineProvider {
     static let knownButtons: Set<String> = ["lock", "air", "engine", "find",
                                             "windows", "windowVentilate",
                                             "sunroof", "sunroofTilt",
-                                            "trunk", "seatHeat", "sentinel"]
+                                            "trunk", "seatHeat"]
     static let legacyButtonMap: [String: String] = [
         "start": "engine", "engineStop": "engine",
         "windowOpen": "windows", "windowClose": "windows",
         "sunroofOpen": "sunroof", "sunroofClose": "sunroof",
         "seatHeatOn": "seatHeat", "seatHeatOff": "seatHeat",
     ]
-    /// 按钮 ↔ 能力键映射（v185，与主 App WidgetButtonsConfig
-    /// .capabilityKeys 同一份口径，两边一致）：开关型按钮任一
-    /// 向有权限即算支持
-    static let buttonCapabilityKeys: [String: [String]] = [
-        "lock": ["lock", "unlock"],
-        "air": ["climateOn", "climateOff"],
-        "engine": ["engineStart", "engineStop"],
-        "find": ["findCar"],
-        "windows": ["windowOpen", "windowClose"],
-        "windowVentilate": ["windowVent"],
-        "sunroof": ["sunroofOpen", "sunroofClose"],
-        "sunroofTilt": ["sunroofTilt"],
-        "trunk": ["trunkOpen"],
-        "seatHeat": ["seatHeatDriver"],
-        "sentinel": ["sentinelOn", "sentinelOff"],
-    ]
-
-    /// 按车能力渲染过滤（v185，fail-closed）：能力集读凭据
-    /// 镜像（主 App 拉权限表派生后同步）；镜像没能力集
-    /// （还没表 / 凭据未同步）→ 全部剔除，一个按钮都不渲染；
-    /// 有表 → 只留任一能力键命中的。存储的选择不动，能力
-    /// 恢复后原样回来
-    static func capabilityFiltered(_ ids: [String]) -> [String] {
-        guard let caps = AppexExecutor.loadCreds()?.capabilities else { return [] }
-        let set = Set(caps)
-        return ids.filter { id in
-            guard let keys = buttonCapabilityKeys[id] else { return false }
-            return keys.contains { set.contains($0) }
-        }
-    }
-
     static func loadButtons() -> [String] {
         var stored: [String]?
         if let defaults = UserDefaults(suiteName: groupID) {
@@ -308,7 +273,7 @@ struct Provider: TimelineProvider {
            let data = json.data(using: .utf8) {
             stored = (try? JSONSerialization.jsonObject(with: data)) as? [String]
         }
-        guard let arr = stored else { return capabilityFiltered(defaultButtons) }
+        guard let arr = stored else { return defaultButtons }
         var seen = Set<String>()
         var out: [String] = []
         for raw in arr {
@@ -316,7 +281,7 @@ struct Provider: TimelineProvider {
             guard knownButtons.contains(id) else { continue }
             if seen.insert(id).inserted { out.append(id) }
         }
-        return capabilityFiltered(out)
+        return out
     }
 
     /// v140 可配置数据（设置页「组件数据」写 App Group，主 App 侧
@@ -342,10 +307,8 @@ struct Provider: TimelineProvider {
     }
 
     func placeholder(in context: Context) -> Entry {
-        // v185：占位条目同样过能力过滤（口径与正式条目一致）
         Entry(date: Date(), snap: nil, car: nil, busy: [],
-              buttons: Self.capabilityFiltered(Self.defaultButtons),
-              dataIDs: Self.defaultDataIDs,
+              buttons: Self.defaultButtons, dataIDs: Self.defaultDataIDs,
               imageless: false)
     }
 
@@ -382,10 +345,10 @@ struct Provider: TimelineProvider {
         } ?? false
         let justActed = Date().timeIntervalSince1970 - Self.lastActionAt() < 30
         if busyNow.isEmpty && !justActed && !snapFresh,
-           let creds = AppexExecutor.loadCreds() {
+           let creds = WidgetCarClient.loadCreds() {
             let sem = DispatchSemaphore(value: 0)
             Task {
-                await AppexExecutor.refreshSnapshotForTimeline(creds)
+                await WidgetCarClient.refreshSnapshotForTimeline(creds)
                 sem.signal()
             }
             _ = sem.wait(timeout: .now() + 9)
@@ -642,7 +605,6 @@ struct WidgetView: View {
         case "sunroofTilt": return "roofTilt"
         case "trunk": return "trunk"
         case "seatHeat": return "seatHeat"
-        case "sentinel": return "sentinel"
         default: return id
         }
     }
@@ -662,7 +624,6 @@ struct WidgetView: View {
         case "sunroofTilt": return "sun.haze"
         case "trunk": return "car.rear.fill"
         case "seatHeat": return s.seatHeatOn ? "flame" : "flame.fill"
-        case "sentinel": return s.sentinelOn ? "eye" : "eye.fill"
         default: return "circle"
         }
     }
@@ -681,7 +642,6 @@ struct WidgetView: View {
         case "sunroofTilt": return "翘起"
         case "trunk": return "后备箱"
         case "seatHeat": return s.seatHeatOn ? "加热关" : "加热开"
-        case "sentinel": return s.sentinelOn ? "哨兵关" : "哨兵开"
         default: return ""
         }
     }
@@ -903,8 +863,6 @@ struct WidgetView: View {
             return cell(WidgetTrunkUnlockIntent())
         case "seatHeat":
             return cell(WidgetSeatHeatToggleIntent())
-        case "sentinel":
-            return cell(WidgetSentinelToggleIntent())
         default:
             return AnyView(EmptyView())
         }
@@ -1198,31 +1156,6 @@ struct SeatHeatControl: ControlWidget {
     }
 }
 
-/// 哨兵模式开关（v184 新增第 11 个控件）：状态读快照
-/// sentinelMode（"1" = 开着）
-@available(iOS 18.0, *)
-struct SentinelValueProvider: ControlValueProvider {
-    var previewValue: Bool { false }
-    func currentValue() async throws -> Bool {
-        Provider.load()?.sentinelOn ?? false
-    }
-}
-
-@available(iOS 18.0, *)
-struct SentinelControl: ControlWidget {
-    var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.lu6618.cherycar.controls.sentinel",
-                                   provider: SentinelValueProvider()) { on in
-            ControlWidgetToggle(isOn: on, action: SetSentinelStateIntent()) {
-                Label(on ? "哨兵模式开" : "哨兵模式关",
-                      systemImage: on ? "eye.fill" : "eye")
-            }
-        }
-        .displayName("哨兵模式")
-        .description("哨兵模式开 / 关，不打开 App")
-    }
-}
-
 @main
 struct CheryCarWidgets: WidgetBundle {
     var body: some Widget {
@@ -1239,7 +1172,6 @@ struct CheryCarWidgets: WidgetBundle {
         SunroofTiltControl()
         TrunkControl()
         SeatHeatControl()
-        SentinelControl()
         }
     }
 }

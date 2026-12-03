@@ -1,12 +1,14 @@
 import SwiftUI
 import WebKit
 
-/// 发码滑块验证（v194）：服务端已把短信发码收紧为腾讯云
-/// 验证码硬门——点「获取验证码」先在此页用 WKWebView 拉起
-/// TJCaptcha（popup 形态，与官方 H5 同一 aid），用户滑动
-/// 完成后从 JS 回调取 ticket + randstr，登录页拿票据现拿
-/// 现用去发码（票据一次性，不缓存）。取消/失败均不出票、
-/// 不发码，由登录页给人话提示。
+/// 发码滑块验证（v195 回退版自 v194 移植，呈现按 Lu 定调改
+/// 浮层）：服务端已把短信发码收紧为腾讯云验证码硬门——点
+/// 「获取验证码」后在登录页上方浮起本层：透明宿主 + 变暗
+/// 背景，WKWebView 只承载 TJCaptcha 的 popup 卡片本体（与
+/// 官方 H5 同一 aid），不套整页 sheet。用户滑动完成从 JS
+/// 回调取 ticket + randstr，登录页拿票据现拿现用去发码
+/// （票据一次性，不缓存）。取消/失败均不出票、不发码，由
+/// 登录页给人话提示。
 struct SlideCaptchaView: View {
     enum Outcome {
         case success(ticket: String, randstr: String)
@@ -20,33 +22,19 @@ struct SlideCaptchaView: View {
     @State private var settled = false
 
     var body: some View {
-        NavigationStack {
-            ZStack {
-                Color.bg0.ignoresSafeArea()
-                CaptchaWebView { outcome in
-                    guard !settled else { return }
-                    settled = true
-                    loading = false
-                    onOutcome(outcome)
-                } onLoaded: {
-                    loading = false
-                }
-                if loading {
-                    ProgressView()
-                        .tint(Color.softWhite)
-                }
+        ZStack {
+            CaptchaWebView { outcome in
+                guard !settled else { return }
+                settled = true
+                loading = false
+                onOutcome(outcome)
+            } onLoaded: {
+                loading = false
             }
-            .navigationTitle("滑块验证")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") {
-                        guard !settled else { return }
-                        settled = true
-                        onOutcome(.cancelled)
-                    }
-                    .foregroundStyle(Color.softWhite)
-                }
+            if loading {
+                ProgressView()
+                    .tint(.white)
+                    .scaleEffect(1.2)
             }
         }
     }
@@ -54,7 +42,8 @@ struct SlideCaptchaView: View {
 
 /// WKWebView 承载：本地宿主页只做一件事——装载腾讯
 /// TJCaptcha.js 并以官方 aid 拉起 popup 校验，结果经
-/// slideCaptcha 消息通道回传。baseURL 指向官方入口页，
+/// slideCaptcha 消息通道回传。宿主页与 WebView 全透明，
+/// 屏幕上只浮出验证码卡片本体。baseURL 指向官方入口页，
 /// 使验证码侧采集的 entry_url 与官方流程一致（ANALYSIS §2）
 private struct CaptchaWebView: UIViewRepresentable {
     var onOutcome: (SlideCaptchaView.Outcome) -> Void
@@ -78,6 +67,7 @@ private struct CaptchaWebView: UIViewRepresentable {
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
+        webView.scrollView.isScrollEnabled = false
         webView.loadHTMLString(Self.hostHTML, baseURL: Self.entryURL)
         return webView
     }
@@ -96,7 +86,7 @@ private struct CaptchaWebView: UIViewRepresentable {
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
-        <style>html,body{margin:0;padding:0;background:#111111;height:100%;}</style>
+        <style>html,body{margin:0;padding:0;background:transparent;height:100%;}</style>
         <script src="https://turing.captcha.qcloud.com/TJCaptcha.js"></script>
         </head>
         <body>

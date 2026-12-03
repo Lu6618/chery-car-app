@@ -3,23 +3,18 @@ import UIKit
 import Photos
 
 /// 未授权门页（v156 进门硬门，v157 按状态分流，v158 统一自助
-/// 布局，v182 关闭分支）：有会话但未过授权核对时停在这里，主
-/// 界面（MainShellView）不实例化。品牌页口径：固定深石墨径向
-/// 底，不随 BgChoice 主题变。按 Store 的 unauthorizedReason
-/// （服务端 error 码）分三支呈现：
-/// - 已停止对外开放（v182，仅 unauthorized = 不在名单）：关闭
-///   告知布局——标题「已停止对外开放」+ 一行说明，不展示收款
-///   码、不展示保存二维码按钮，服务端 message 不在此显眼透传
-///   （以关闭文案为准）；保留「重新检查」与「退出登录」——管理
-///   员后台手动加号后，用户点重新检查即可进入（链路必须通）
-/// - 被拒（expired / disabled / device_mismatch 及无码兜底）：
-///   统一自助授权布局——收款二维码卡 + 保存/复检双钮，标题下
-///   方一行服务端 message 原文说明具体状态；其中 disabled /
-///   device_mismatch 光付钱解决不了，按钮区下方再保留管理员
-///   微信复制胶囊（还要管理员解封/解绑）
+/// 布局）：有会话但未过授权核对时停在这里，主界面
+/// （MainShellView）不实例化。品牌页口径：固定深石墨径向底，
+/// 不随 BgChoice 主题变。按 Store 的 unauthorizedReason
+/// （服务端 error 码）分两支呈现：
+/// - 被拒（unauthorized / expired / disabled / device_mismatch
+///   及无码兜底）：统一自助授权布局——收款二维码卡 + 保存/复检
+///   双钮，标题下方一行服务端 message 原文说明具体状态；
+///   其中 disabled / device_mismatch 光付钱解决不了，按钮区
+///   下方再保留管理员微信复制胶囊（还要管理员解封/解绑）
 /// - 核对中（尚无结论：首检中，或服务不可达且无 24 小时宽限
 ///   记录）：灰色徽章 + 自绘细环旋转，不冒充未授权
-/// 三支都有「重新检查」（走 Store.recheckAuthorization，通过后
+/// 两支都有「重新检查」（走 Store.recheckAuthorization，通过后
 /// RootView 自动换主界面）与「退出登录」
 struct UnauthorizedGateView: View {
     @EnvironmentObject private var store: AppStore
@@ -29,13 +24,10 @@ struct UnauthorizedGateView: View {
     @State private var qrSaved = false
     @State private var qrSaveTick = 0
 
-    private enum Branch { case selfService, closed, pending }
+    private enum Branch { case selfService, pending }
 
     private var branch: Branch {
-        guard store.unauthorizedMessage != nil else { return .pending }
-        // v182：仅 unauthorized（不在名单）走关闭告知布局；
-        // expired / disabled / device_mismatch 维持自助布局
-        return store.unauthorizedReason == "unauthorized" ? .closed : .selfService
+        store.unauthorizedMessage != nil ? .selfService : .pending
     }
 
     /// 停用 / 设备不一致：自助开通之外还要管理员解封 / 解绑，
@@ -68,7 +60,6 @@ struct UnauthorizedGateView: View {
 
                 switch branch {
                 case .selfService: selfServiceContent
-                case .closed: closedContent
                 case .pending: pendingContent
                 }
 
@@ -143,35 +134,6 @@ struct UnauthorizedGateView: View {
                 .multilineTextAlignment(.center)
                 .lineSpacing(5)
                 .padding(.top, 16)
-        }
-    }
-
-    // MARK: 分支 A2 · 已停止对外开放（v182，仅 unauthorized）
-
-    /// 关闭告知布局：无收款码、无保存按钮；底部走 fullBottomBar
-    /// （重新检查 + 退出登录）——管理员后台加号后复检即放行
-    private var closedContent: some View {
-        VStack(spacing: 0) {
-            Text("授权状态")
-                .font(.system(size: 10.5))
-                .tracking(3)
-                .foregroundStyle(.white.opacity(0.38))
-                .padding(.top, 34)
-
-            Text("已停止对外开放")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(.white.opacity(0.94))
-                .multilineTextAlignment(.center)
-                .lineSpacing(6)
-                .padding(.top, 12)
-
-            Text("本应用已停止对外开放，暂不接受新用户。")
-                .font(.system(size: 12.5))
-                .foregroundStyle(.white.opacity(0.45))
-                .multilineTextAlignment(.center)
-                .lineSpacing(5)
-                .padding(.top, 10)
-                .padding(.horizontal, 12)
         }
     }
 

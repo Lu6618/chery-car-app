@@ -88,14 +88,11 @@ struct HomeView: View {
     /// 关 = 用下面初始化的手动值玩，进出都不让模型跳变
     private func enterDemo() {
         guard !demoMode else { return }
-        // v154：当前展示车型模型未下载完时不进演示——双指双击手势本就
+        // v154：艾瑞泽8 模型未下载完时不进演示——双指双击手势本就
         // 挂在 SceneCarView 上、无模型时根本触发不到，这里是纵深
         // 防御：万一被触发，先开下载、不进演示（不崩、不空转）
-        // v175：车型按会话识别（displayKind），不再写死艾瑞泽8
-        let kind = CarModelKind.displayKind(carName: store.session?.carName ?? "",
-                                            modelLine: store.session?.modelLine ?? "")
-        guard ModelStore.cachedFileURL(for: kind) != nil else {
-            ModelStore.shared.ensure(kind)
+        guard ModelStore.cachedFileURL(for: .arrizo8) != nil else {
+            ModelStore.shared.ensure(.arrizo8)
             return
         }
         demoDoorsOpen = [K.frontLeftDoor, K.frontRightDoor, K.backLeftDoor, K.backRightDoor]
@@ -327,17 +324,17 @@ struct HomeView: View {
 
     // MARK: 顶部胎压条（v118 曾常驻；v126 改与油量状态卡同槽互换：仅展开态显示）
 
-    /// 四轮胎压一条横排（数据与详情页同源；缺数据该轮显 —）。
-    /// 样式与状态卡同语言（tile 底 + 发丝描边）
+    /// 四轮胎压 + 胎温一条横排（数据与详情页同源：胎压全名键 + 胎温
+    /// 短键；缺数据该轮显 —）。样式与状态卡同语言（tile 底 + 发丝描边）
     private var tireStrip: some View {
         HStack(spacing: 0) {
-            tireCell("左前", kpaKey: K.leftFrontTyrekPa, barKey: K.lFrontTyre)
+            tireCell("左前", kpaKey: K.leftFrontTyrekPa, barKey: K.lFrontTyre, tempKey: K.lFrontTyreTemp)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("右前", kpaKey: K.rightFrontTyrekPa, barKey: K.rFrontTyre)
+            tireCell("右前", kpaKey: K.rightFrontTyrekPa, barKey: K.rFrontTyre, tempKey: K.rFrontTyreTemp)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("左后", kpaKey: K.leftRearTyrekPa, barKey: K.lRearTyre)
+            tireCell("左后", kpaKey: K.leftRearTyrekPa, barKey: K.lRearTyre, tempKey: K.lRearTyreTemp)
             Divider().overlay(Color.hairline).frame(height: 26)
-            tireCell("右后", kpaKey: K.rightRearTyrekPa, barKey: K.rRearTyre)
+            tireCell("右后", kpaKey: K.rightRearTyrekPa, barKey: K.rRearTyre, tempKey: K.rRearTyreTemp)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
@@ -345,9 +342,9 @@ struct HomeView: View {
         .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hairline, lineWidth: 1))
     }
 
-    private func tireCell(_ label: String, kpaKey: String, barKey: String) -> some View {
+    private func tireCell(_ label: String, kpaKey: String, barKey: String, tempKey: String) -> some View {
         let p = store.tyreBarText(kpaKey: kpaKey, barKey: barKey)
-        // v189 收口：胎温不在他的 Snapshot 模型里，胎压条只显气压
+        let t = store.condStr(tempKey)
         // v171：窄屏机型（390/375pt）与系统大字体下每格只剩八十余
         // pt，原布局内容近 90pt 被截断挤压（Lu 13:22 报）。标签与
         // 单位保完整（fixedSize），数值与胎温可缩放至下限，任何
@@ -372,6 +369,13 @@ struct HomeView: View {
                     .font(.system(size: 8))
                     .foregroundStyle(Color.dimText)
                     .fixedSize(horizontal: true, vertical: false)
+            }
+            if t != "-" {
+                Text("\(t)°")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.dimText)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
             }
         }
         .lineLimit(1)
@@ -556,9 +560,9 @@ struct HomeView: View {
     }
 
     private var cellStatusText: String {
-        guard store.snapshot != nil else { return "连接中" }
-        // v189 收口：充电状态不在他的 Snapshot 模型里，状态格
-        // 不再有「充电中」分支（蓝图已定，Lu 拍板全换）
+        guard store.condition != nil else { return "连接中" }
+        // v169：充电中优先于驻车/解锁（混动车主最关心的状态）
+        if store.energy.charging == true { return "充电中" }
         let engine = store.condStr(K.engineState)
         if engine != "0" && engine != "-" { return "发动机运行中" }
         return store.condStr(K.doorLock) == "0" ? "已驻车" : "已解锁"
@@ -731,23 +735,12 @@ struct HomeView: View {
     // 即发即走不轮询），不再是占位。
 
     private var heroControls: some View {
-        // v185：三主钮与九宫格同口径按车能力显隐（fail-closed：
-        // 无权限表时整组不显示，表到达后随会话刷新自动回来）。
-        // 映射：闪灯鸣笛 = findCar；启动大钮 = engineStart /
-        // engineStop 任一；锁钮 = lock / unlock 任一（开关型
-        // 控件任一向有权限即显示，与瓷砖同口径）
         HStack(alignment: .center, spacing: 0) {
-            if store.capabilityOK([PCCapabilities.findCar]) {
-                sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛") { store.requestFindCar() }
-            }
+            sideButton(icon: "speaker.wave.3.fill", label: "闪灯鸣笛") { store.requestFindCar() }
             Spacer()
-            if store.capabilityOK([PCCapabilities.engineStart, PCCapabilities.engineStop]) {
-                bigStartButton
-            }
+            bigStartButton
             Spacer()
-            if store.capabilityOK([PCCapabilities.lock, PCCapabilities.unlock]) {
-                lockSideButton
-            }
+            lockSideButton
         }
         .padding(.horizontal, 22)
         .padding(.vertical, 16)

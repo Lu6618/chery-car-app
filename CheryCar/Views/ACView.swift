@@ -197,25 +197,19 @@ struct ACControlCard: View {
                     powerCell
                     // v165：ASC 线前除霜/空气净化已有参数（airControl
                     // 联动字段）→ 真钮（本地开关态）；A 线仍未抓包，
-                    // 保持占位钮。
-                    // v185：两钮再叠一层按车能力显隐（矩阵确证键
-                    // frontDefrost / airPurify，两线共用同一张表）：
-                    // 本车权限表没这两项就不显示（真钮与占位钮
-                    // 同口径）；无表时同样不显示（fail-closed）
-                    // v189：显隐走他的三层口径（Guard ∩ 能力表 ∩
-                    // Plan）——前除霜 / 空气净化在他设计里只有 Lion
-                    // 通道有 Plan，Vck 通道不显示（不再留占位钮）
-                    if store.isASC, store.capabilityOK([PCCapabilities.frontDefrost]) {
+                    // 保持占位钮
+                    if store.isASC {
                         ascToggleButton(icon: "windshield.front.and.heat.waves", label: "前除霜", isOn: defrostOn) {
                             defrostOn.toggle()
                             store.requestFrontDefrost(on: defrostOn)
                         }
-                    }
-                    if store.isASC, store.capabilityOK([PCCapabilities.airPurify]) {
                         ascToggleButton(icon: "leaf", label: "空气净化", isOn: purifyOn) {
                             purifyOn.toggle()
                             store.requestAirPurify(on: purifyOn)
                         }
+                    } else {
+                        placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
+                        placeholderButton(icon: "leaf", label: "空气净化")
                     }
                 }
                 .padding(.top, 12)

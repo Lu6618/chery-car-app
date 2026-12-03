@@ -5,7 +5,7 @@ import Foundation
 /// 扩展独占）：与小组件按钮 Intent 的分工不变——控件走系统自有呈现，
 /// 不带忙碌标记、也不带灵动岛包装，perform 继续在扩展进程执行
 /// （本文件不进主 App target，这批 Intent 不遵循「换宿主」路径）。
-/// 执行体仍是 ControlClient.swift 的 AppexExecutor（双 target
+/// 执行体仍是 ControlClient.swift 的 WidgetCarClient（双 target
 /// 共享，扩展侧照常可见），命令语义与拆分前逐字一致。
 
 /// 锁车开关的 SetValueIntent（控制中心 Toggle 用）：value = 目标锁止状态
@@ -20,9 +20,9 @@ struct SetLockStateIntent: SetValueIntent, LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         if value {
-            try await AppexExecutor.performLock()
+            try await WidgetCarClient.performLock()
         } else {
-            try await AppexExecutor.performUnlock()
+            try await WidgetCarClient.performUnlock()
         }
         return .result()
     }
@@ -39,7 +39,7 @@ struct SetAirStateIntent: SetValueIntent, LiveActivityIntent {
     var value: Bool
 
     func perform() async throws -> some IntentResult {
-        try await AppexExecutor.performAir(on: value)
+        try await WidgetCarClient.performAir(on: value)
         return .result()
     }
 }
@@ -49,7 +49,7 @@ struct FindCarWidgetIntent: LiveActivityIntent {
     static var openAppWhenRun = false
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
-        try await AppexExecutor.performFindCar()
+        try await WidgetCarClient.performFindCar()
         return .result()
     }
 }
@@ -67,9 +67,9 @@ struct SetEngineStateIntent: SetValueIntent, LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         if value {
-            try await AppexExecutor.performEngineStart()
+            try await WidgetCarClient.performEngineStart()
         } else {
-            try await AppexExecutor.performEngineStop()
+            try await WidgetCarClient.performEngineStop()
         }
         return .result()
     }
@@ -88,9 +88,9 @@ struct SetWindowStateIntent: SetValueIntent, LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         if value {
-            try await AppexExecutor.performWindowOpen()
+            try await WidgetCarClient.performWindowOpen()
         } else {
-            try await AppexExecutor.performWindowClose()
+            try await WidgetCarClient.performWindowClose()
         }
         return .result()
     }
@@ -109,9 +109,9 @@ struct SetSunroofStateIntent: SetValueIntent, LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         if value {
-            try await AppexExecutor.performSunroofOpen()
+            try await WidgetCarClient.performSunroofOpen()
         } else {
-            try await AppexExecutor.performSunroofClose()
+            try await WidgetCarClient.performSunroofClose()
         }
         return .result()
     }
@@ -129,24 +129,7 @@ struct SetSeatHeatStateIntent: SetValueIntent, LiveActivityIntent {
     var value: Bool
 
     func perform() async throws -> some IntentResult {
-        try await AppexExecutor.performDriverSeatHeat(on: value)
-        return .result()
-    }
-}
-
-/// 哨兵模式开关的 SetValueIntent（v184，控制中心 Toggle 用）：
-/// value = 目标开启状态；双线执行在 AppexExecutor.performSentinel
-@available(iOS 18.0, *)
-struct SetSentinelStateIntent: SetValueIntent, LiveActivityIntent {
-    static var title: LocalizedStringResource = "哨兵模式开关"
-    static var openAppWhenRun = false
-    static var isDiscoverable = false
-
-    @Parameter(title: "开启")
-    var value: Bool
-
-    func perform() async throws -> some IntentResult {
-        try await AppexExecutor.performSentinel(on: value)
+        try await WidgetCarClient.performDriverSeatHeat(on: value)
         return .result()
     }
 }
@@ -156,7 +139,7 @@ struct WindowVentilateIntent: LiveActivityIntent {
     static var openAppWhenRun = false
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
-        try await AppexExecutor.performWindowVentilate()
+        try await WidgetCarClient.performWindowVentilate()
         return .result()
     }
 }
@@ -166,7 +149,7 @@ struct SunroofTiltIntent: LiveActivityIntent {
     static var openAppWhenRun = false
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
-        try await AppexExecutor.performSunroofTilt()
+        try await WidgetCarClient.performSunroofTilt()
         return .result()
     }
 }
@@ -176,7 +159,7 @@ struct TrunkUnlockIntent: LiveActivityIntent {
     static var openAppWhenRun = false
     static var isDiscoverable = false
     func perform() async throws -> some IntentResult {
-        try await AppexExecutor.performTrunkUnlock()
+        try await WidgetCarClient.performTrunkUnlock()
         return .result()
     }
 }

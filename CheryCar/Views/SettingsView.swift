@@ -47,9 +47,6 @@ struct SettingsView: View {
     @State private var pinInput = ""
     @State private var pinSaved = false
     @State private var pinNote: String?
-    /// 点选面容模式的即时验证未通过原因（v187）：就地显示在
-    /// 验证方式卡下，模式不切换；通过或切回密码时清空
-    @State private var faceCheckNote: String?
     @State private var activeSheet: SheetKind?
     /// v111 通知设置：「执行结果通知」开关（存 App Group，扩展侧发通知前读；
     /// 缺省 = 开）与系统授权状态（进页 / 开 sheet 时刷新）
@@ -66,11 +63,6 @@ struct SettingsView: View {
     /// 存储值——CarShowcase 收到变化才重渲组件车图，不逐帧重渲
     @AppStorage("app.widgetPoseYaw") private var poseYaw = 0.0
     @AppStorage("app.widgetPosePitch") private var posePitch = 0.0
-    /// v175 展示车型手动覆盖："" = 自动识别 / "arrizo8" /
-    /// "arrizo8pro" / "tiggo8pro"（v177 追加瑞虎8 PRO；
-    /// UserDefaults 键 app.displayModelOverride，
-    /// CarModelKind.displayKind 读取；只换展示模型，不影响车控）
-    @AppStorage("app.displayModelOverride") private var displayModelOverride = ""
     @State private var poseDraftYaw = 0.0
     @State private var poseDraftPitch = 0.0
     @State private var poseDragStart: (yaw: Double, pitch: Double)?
@@ -81,11 +73,6 @@ struct SettingsView: View {
     /// v141：拖动中切回实时预览，松手直渲完成后切回成品图
     @State private var poseDragging = false
     @State private var authStatus: UNAuthorizationStatus = .notDetermined
-    /// v181 车模诊断导出：生成中 / 待分享文件 / 失败提示
-    @State private var diagExporting = false
-    @State private var diagShareItem: ModelDiagnostics.ShareItem?
-    @State private var diagError: String?
-    @State private var diagErrorPresented = false
 
     /// 结果通知开关的 App Group 落点（与扩展 ControlClient 同组同键）
     private static let notifyGroupID = "group.8c6ed0795f944b89.5"
@@ -95,7 +82,7 @@ struct SettingsView: View {
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim
         case plate, pin, verifyMethod, background, amap, notify, carName, shortcuts, widgetButtons
-        case widgetData, carPose, modelCache, license, experiments
+        case widgetData, carPose, modelCache, license
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -117,7 +104,6 @@ struct SettingsView: View {
             case .carPose: return "车模姿态"
             case .modelCache: return "模型缓存"
             case .license: return "素材授权"
-            case .experiments: return "实验功能"
             }
         }
     }
@@ -169,14 +155,6 @@ struct SettingsView: View {
                     menuRow("模型缓存", value: modelCacheSummary) {
                         activeSheet = .modelCache
                     }
-                    // v191 实验功能区（协议全换第三步）：他的
-                    // Lion 长尾目录，仅 Lion 通道车辆显示入口
-                    if store.isASC {
-                        menuRow("实验功能", value: "长尾目录 · 待实车验证") {
-                            activeSheet = .experiments
-                        }
-                    }
-                    permissionRow
                 }
                 .entrance(2)
             }
@@ -199,14 +177,6 @@ struct SettingsView: View {
         }
         .sheet(item: $activeSheet) { kind in
             sheetContent(kind)
-        }
-        .sheet(item: $diagShareItem) { item in
-            ModelShareSheet(urls: item.urls)
-        }
-        .alert("导出失败", isPresented: $diagErrorPresented) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text(diagError ?? "")
         }
     }
 
@@ -246,70 +216,18 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 模型缓存（v175：双车型——艾瑞泽8 + 艾瑞泽8 PRO）
+    // MARK: 模型缓存（v157：原车型 sheet 收敛——只剩艾瑞泽8 单模型）
 
-    /// 展示车型切换 + 模型缓存管理（双车型各一行：状态 / 下载 /
-    /// 清除）+ 素材授权入口。模型文件不占安装包，首次展示时
-    /// 联网下载到本机缓存，之后离线可用
+    /// 模型缓存管理（艾瑞泽8 一行：状态 / 下载 / 清除）+ 素材授权
+    /// 入口。模型文件不占安装包，首次展示时联网下载到本机缓存，
+    /// 之后离线可用
     private var modelCacheCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            // v175：展示车型手动切换——自动 = 按登录车辆识别；
-            // 手动指定只换首页 / 组件的展示模型，车控仍是账号
-            // 绑定的车（展示与控制分离，Lu 用它在自己车上切
-            // PRO 模型测试）
-            VStack(alignment: .leading, spacing: 6) {
-                Text("展示车型")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(Color.softWhite)
-                Picker("展示车型", selection: $displayModelOverride) {
-                    Text("自动").tag("")
-                    Text("艾瑞泽8").tag("arrizo8")
-                    Text("艾瑞泽8 PRO").tag("arrizo8pro")
-                    Text("瑞虎8 PRO").tag("tiggo8pro")
-                }
-                .pickerStyle(.segmented)
-                Text("自动按车辆识别，也可手动指定；只换展示模型，不影响车控。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.dimText)
-            }
-            .padding(.vertical, 6)
             modelCacheRow(.arrizo8)
-            modelCacheRow(.arrizo8pro)
-            modelCacheRow(.tiggo8pro)
             Text("模型文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
                 .padding(.top, 4)
-            // v181 车模诊断导出：车模显示问题（玻璃不透、零件
-            // 发白之类）排查用——把每个已下载车模按首页同管线
-            // 离屏重建，逐零件的分类与材质参数导出成 txt
-            Button {
-                startModelDiagnosticExport()
-            } label: {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("导出车模诊断")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(Color.softWhite)
-                        Text("排查车模显示问题用：导出各零件的分类与材质参数文件，导出后请把文件发回。")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.dimText)
-                    }
-                    Spacer()
-                    if diagExporting {
-                        ProgressView()
-                            .tint(Color.dimText)
-                    } else {
-                        Image(systemName: "square.and.arrow.up")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundStyle(Color.dimText)
-                    }
-                }
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableButtonStyle())
-            .disabled(diagExporting)
             // 素材授权入口（CC BY 4.0 署名页）
             Button {
                 activeSheet = .license
@@ -397,43 +315,16 @@ struct SettingsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    /// v181 车模诊断导出启动：外观参数与首页同源（同一批
-    /// @AppStorage 设置），后台生成、完成回主线程弹分享面板；
-    /// 失败原因直接弹给用户，不静默
-    private func startModelDiagnosticExport() {
-        diagExporting = true
-        let paint = (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor
-        let appearance = ModelAppearance(
-            interior: InteriorTint(rawValue: interiorTint) ?? .original,
-            ambient: AmbientColor(rawValue: ambientColor) ?? .off,
-            rim: RimColor(rawValue: rimColor) ?? .silver,
-            caliper: CaliperColor(rawValue: caliperColor) ?? .original)
-        ModelDiagnostics.export(paint: paint, appearance: appearance) { result in
-            diagExporting = false
-            switch result {
-            case .success(let urls):
-                diagShareItem = ModelDiagnostics.ShareItem(urls: urls)
-            case .failure(let err):
-                diagError = err.message
-                diagErrorPresented = true
-            }
-        }
-    }
-
     // MARK: 素材授权（v154：CC BY 4.0 署名页）
 
-    /// 署名页：双车型各一节——艾瑞泽8 列全作品名、作者、
-    /// Sketchfab 原页、许可证与改动说明，链接可点；艾瑞泽8
-    /// PRO 是奇瑞官方车模，列来源与改动说明。文案保持设置页
-    /// 的平实口吻
+    /// 署名页：艾瑞泽8 模型列全——作品名、作者、Sketchfab 原页、
+    /// 许可证与改动说明，链接可点。文案保持设置页的平实口吻
     private var licenseCard: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("App 里的 3D 车模：艾瑞泽8 来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用；艾瑞泽8 PRO 为奇瑞官方车模；瑞虎8 PRO 为 3D66 购置模型。出处和改动说明都列在这里。")
+            Text("App 里的 3D 车模来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用。出处和改动说明都列在这里。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
             modelLicenseSection(.arrizo8)
-            modelLicenseSection(.arrizo8pro)
-            modelLicenseSection(.tiggo8pro)
         }
     }
 
@@ -442,29 +333,25 @@ struct SettingsView: View {
             Text(kind.workName)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-            if kind == .arrizo8 {
-                licenseLine(label: "作者", value: "GARAGISTA")
-                HStack(spacing: 6) {
-                    Text("来源")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.dimText)
-                        .frame(width: 52, alignment: .leading)
-                    Link("Sketchfab 原作品页", destination: kind.sourcePageURL)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.mint)
-                }
-                HStack(spacing: 6) {
-                    Text("许可证")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.dimText)
-                        .frame(width: 52, alignment: .leading)
-                    Link("Creative Commons Attribution 4.0",
-                         destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.mint)
-                }
-            } else {
-                licenseLine(label: "来源", value: kind.attributionLine)
+            licenseLine(label: "作者", value: "GARAGISTA")
+            HStack(spacing: 6) {
+                Text("来源")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                    .frame(width: 52, alignment: .leading)
+                Link("Sketchfab 原作品页", destination: kind.sourcePageURL)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.mint)
+            }
+            HStack(spacing: 6) {
+                Text("许可证")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                    .frame(width: 52, alignment: .leading)
+                Link("Creative Commons Attribution 4.0",
+                     destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.mint)
             }
             licenseLine(label: "改动", value: kind.modificationNote)
         }
@@ -556,46 +443,6 @@ struct SettingsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    /// 功能权限状态行（v186）：按车能力集的拉取状态摆在
-    /// 明面上——已获取 N 项 / 获取失败 / 未获取，下面一行
-    /// 是最近一次拉取的脱敏摘要（通道 / 结果码 / 条目数），
-    /// 右侧「重新获取」绕过节流强制重拉。v185 拉不到表时
-    /// 静默失败、按钮全藏却无从定位，补此行防再盲猜
-    private var permissionRow: some View {
-        HStack(spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text("功能权限")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Text(store.capFetchSummary.isEmpty
-                     ? "本车功能按钮按服务端权限表显示"
-                     : store.capFetchSummary)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.dimText)
-                    .lineLimit(2)
-            }
-            Spacer()
-            Text(store.permissionStatusText)
-                .font(.system(size: 12))
-                .foregroundStyle(Color.dimText)
-                .lineLimit(1)
-            if store.capFetchState == .fetching {
-                ProgressView()
-                    .tint(Color.dimText)
-            } else {
-                Button("重新获取") { store.retryCapabilities() }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.mint)
-                    .buttonStyle(PressableButtonStyle())
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
-        .contentShape(RoundedRectangle(cornerRadius: 20))
-    }
-
     /// 整行开关（v118 控制确认）：与 menuRow 同容器样式，右侧换成开关
     private func toggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 12) {
@@ -648,7 +495,6 @@ struct SettingsView: View {
             case .carPose: carPoseCard
             case .modelCache: modelCacheCard
             case .license: licenseCard
-            case .experiments: ExperimentView()
             }
             Spacer(minLength: 0)
         }
@@ -687,21 +533,8 @@ struct SettingsView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.dimText)
                     .tracking(1.2)
-                // v185：可选池按本车能力集过滤——权限表不支持的
-                // 按钮不列（已选但不支持的不在此列、组件渲染时
-                // 也会被剔除，存储的选择不动，换回支持的车 /
-                // 能力恢复后原样回来）；无权限表时池为空
-                // （fail-closed），下方给一行说明免得看着像坏了
-                if store.capabilitySet == nil {
-                    Text("未获取到本车功能权限，暂无可选按钮（联网后自动刷新）")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.dimText)
-                        .padding(.vertical, 6)
-                }
                 VStack(spacing: 8) {
-                    ForEach(WidgetButtonsConfig.pool.filter {
-                        WidgetButtonsConfig.isSupported($0.id, caps: store.capabilitySet)
-                    }) { item in
+                    ForEach(WidgetButtonsConfig.pool) { item in
                         widgetButtonRow(item, selected: widgetButtonIDs.contains(item.id))
                     }
                 }
@@ -837,12 +670,9 @@ struct SettingsView: View {
     /// 拖动中只改草稿值驱动实时预览，松手写 @AppStorage 并立刻直渲
     /// 一次组件车图（renderPoseProduct，不依赖首页更新周期），
     /// 成品图回填卡内展示；首页 SceneCarView 的去重重渲链保留为兜底
-    /// v154：姿态预览针对当前展示车型（与首页同口径，未下载先走下载）
-    /// v175：车型改按会话识别 + 手动覆盖（displayKind），不再写死
-    private var poseKind: CarModelKind {
-        CarModelKind.displayKind(carName: store.session?.carName ?? "",
-                                 modelLine: store.session?.modelLine ?? "")
-    }
+    /// v154：姿态预览针对艾瑞泽8 模型（与首页同口径，未下载先走下载）
+    /// v157：姿态预览针对的车型恒为艾瑞泽8（车型测试已移除）
+    private var poseKind: CarModelKind { .arrizo8 }
 
     private var carPoseCard: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -989,7 +819,7 @@ struct SettingsView: View {
     /// 成品图回填卡内展示。渲染是重活（载模 + 两帧离屏），放
     /// 全局队列，不卡设置页的手势收尾
     private func renderPoseProduct(yaw: Double, pitch: Double) {
-        // v154：只认当前展示车型（poseKind）自身缓存；未就绪直接跳过（组件保持旧图）
+        // v154：只认艾瑞泽8 自身缓存；未就绪直接跳过（组件保持旧图）
         guard let url = poseKind.modelURL() else { return }
         let paint = (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor
         let plate = posePlate
@@ -1147,21 +977,13 @@ struct SettingsView: View {
             verifyOption(id: "pin", title: "控制密码",
                          desc: "需要验证时输入车控密码；已在「车控密码」中保存的，自动验证免输入",
                          disabled: false)
-            // v187（Lu 定）：面容行不再按 Biometrics.available
-            // 置灰禁用——点选那一刻就调起一次面容验证，通过
-            // 才切换并落盘；不可用/未通过就地给原因（见
-            // selectVerifyMethod），用户当场知道为什么，而不是
-            // 选了个永远不触发的模式还蒙在鼓里
             verifyOption(id: "face", title: "面容 ID",
-                         desc: "点选后先验证一次面容，通过才会切换；控制时先过面容，通过后用已保存的车控密码自动完成验证，面容失败可改输密码",
-                         disabled: false)
-            if let faceCheckNote {
-                Text(faceCheckNote)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.redSoft)
-            }
+                         desc: Biometrics.available
+                             ? "需要验证时先过面容，通过后用已保存的车控密码自动完成验证；面容失败可改输密码"
+                             : "本机未录入面容或不支持面容，暂不可用",
+                         disabled: !Biometrics.available)
             if verifyMethod == "face", !pinSaved {
-                Text("首次控制时需先输一次 PIN，之后即可用面容（输对后会自动保存，也可以先在「车控密码」里预存）。")
+                Text("面容模式需要已保存的车控密码：输对一次密码后会自动保存，也可以先在「车控密码」里预存。")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.dimText)
             }
@@ -1171,34 +993,11 @@ struct SettingsView: View {
         }
     }
 
-    /// 验证方式点选（v187）：切回控制密码直接切、不需要验证；
-    /// 切到面容先即时验证一次——通过才把 verifyMethod 落盘
-    /// 为 face，失败/取消/未录入/策略不可用都不切换，原因经
-    /// faceCheckNote 就地显示。这次验证同时是配置自检：
-    /// 面容策略在本机/本应用到底能不能评估，当场暴露
-    private func selectVerifyMethod(_ id: String) {
-        if id == "pin" {
-            verifyMethod = "pin"
-            faceCheckNote = nil
-            return
-        }
-        guard verifyMethod != "face" else { return }
-        Task {
-            switch await Biometrics.checkForSelection(reason: "验证面容以启用面容 ID 验证方式") {
-            case .passed:
-                verifyMethod = "face"
-                faceCheckNote = nil
-            case .refused(let why):
-                faceCheckNote = why
-            }
-        }
-    }
-
     private func verifyOption(id: String, title: String, desc: String,
                               disabled: Bool) -> some View {
         let selected = verifyMethod == id
         return Button {
-            if !disabled { selectVerifyMethod(id) }
+            if !disabled { verifyMethod = id }
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -1373,10 +1172,9 @@ struct SettingsView: View {
         (poseYaw == 0 && posePitch == 0) ? "默认角度" : "已自定义"
     }
 
-    /// 模型缓存条目摘要（v175）：当前展示车型（poseKind =
-    /// displayKind）模型缓存的当前状态
+    /// 模型缓存条目摘要（v157）：艾瑞泽8 单模型缓存的当前状态
     private var modelCacheSummary: String {
-        switch modelStore.phase(for: poseKind) {
+        switch modelStore.phase(for: .arrizo8) {
         case .ready: return "已下载"
         case .downloading(let p): return "下载中 \(Int((p * 100).rounded()))%"
         case .missing: return "未下载"

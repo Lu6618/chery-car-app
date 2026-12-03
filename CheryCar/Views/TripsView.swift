@@ -1,36 +1,60 @@
 import SwiftUI
 import MapKit
 
-/// v189：行程模型换 ProtocolCore 的 PCTripRecord / PCTripPoint
-/// （他的 Trip 域模型 1:1 移植：无 elecKwh；fuel 只在可信时
-/// 有值——不可信记录不显示用油量/油耗，定版结论见
-/// PCTripMapper.credibleFuel）。本文件只留展示层派生量
-extension PCTripPoint {
+/// 轨迹点（官方 points 元素：只有经纬度字符串，无时间戳）
+struct TripPoint {
+    let lat: Double
+    let lon: Double
     var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude: lat, longitude: lon) }
 }
 
-extension PCTripRecord {
+/// 一段行程（官方 行程接口 的 行程列表字段 元素，字段经抓包实证）。
+/// v58 起带完整轨迹点，点卡片进详情看轨迹线。
+/// 注意官方还有个 distance 字段语义不明（数值与轨迹点量级接近），展示里程只用 mileage。
+struct TripRecord: Identifiable {
+    let id: String
+    let startTime: String   // "yyyy-MM-dd HH:mm:ss"
+    let endTime: String
+    let mileageKm: Double
+    let fuelL: Double
+    /// 单次用电量 kWh（v170 候选键猜测，混动行程才有；0 = 无数据）
+    let elecKwh: Double
+    let avgSpeed: String    // km/h
+    let maxSpeed: String    // km/h
+    let points: [TripPoint]
+
     var pointCount: Int { points.count }
-    var startHHmm: String { startAt.count >= 16 ? String(startAt.dropFirst(11).prefix(5)) : startAt }
-    var endHHmm: String { endAt.count >= 16 ? String(endAt.dropFirst(11).prefix(5)) : endAt }
-    /// 时长文案（他的 minutes 字段：Lion 读 runningTime、
-    /// Vck 读 distance，都是分钟数）
+
+    /// 百公里油耗 L/100km（用油量 ÷ 里程 × 100，Lu v62 要的口径）；无油量/里程时为 nil
+    var avgConsumption: Double? {
+        guard mileageKm > 0, fuelL > 0 else { return nil }
+        return fuelL / mileageKm * 100
+    }
+
+    /// 百公里电耗 kWh/100km（口径同油耗）；无电量/里程时为 nil
+    var avgElecConsumption: Double? {
+        guard mileageKm > 0, elecKwh > 0 else { return nil }
+        return elecKwh / mileageKm * 100
+    }
+
+    var startHHmm: String { startTime.count >= 16 ? String(startTime.dropFirst(11).prefix(5)) : startTime }
+    var endHHmm: String { endTime.count >= 16 ? String(endTime.dropFirst(11).prefix(5)) : endTime }
+
     var durationText: String {
-        let m = max(0, Int(minutes.rounded()))
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        guard let s = f.date(from: startTime), let e = f.date(from: endTime) else { return "" }
+        let m = max(0, Int(e.timeIntervalSince(s)) / 60)
         return m >= 60 ? "\(m / 60) 小时 \(m % 60) 分" : "\(m) 分钟"
     }
-}
-
-/// 速度展示：整数去掉小数尾（他的 speedScale 已在映射层处理）
-private func fmtSpeed(_ v: Double) -> String {
-    v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
 }
 
 /// 行程记录页（v57，入口 = 详情页）：按天翻看官方行程。
 struct TripsView: View {
     @EnvironmentObject private var store: AppStore
     @State private var day = Calendar.current.startOfDay(for: Date())
-    @State private var selected: PCTripRecord?
+    @State private var selected: TripRecord?
 
     private var isToday: Bool { Calendar.current.isDateInToday(day) }
 
@@ -204,13 +228,17 @@ struct TripsView: View {
     // MARK: 当日汇总
 
     private var summaryCard: some View {
-        let totalKm = store.trips.reduce(0) { $0 + $1.km }
-        // 总用油量只累计可信段（fuel 为 nil 的段不计入，与详情同口径）
-        let totalFuel = store.trips.reduce(0) { $0 + ($1.fuel ?? 0) }
+        let totalKm = store.trips.reduce(0) { $0 + $1.mileageKm }
+        let totalFuel = store.trips.reduce(0) { $0 + $1.fuelL }
+        let totalElec = store.trips.reduce(0) { $0 + $1.elecKwh }
         return HStack(spacing: 0) {
             summaryGroup(value: String(format: "%.1f", totalKm), unit: "km", label: "总里程")
             Spacer()
             summaryGroup(value: String(format: "%.2f", totalFuel), unit: "L", label: "总用油量")
+            if totalElec > 0 {
+                Spacer()
+                summaryGroup(value: String(format: "%.2f", totalElec), unit: "kWh", label: "总用电量")
+            }
             Spacer()
             summaryGroup(value: "\(store.trips.count)", unit: "段", label: "行程")
         }
@@ -238,12 +266,14 @@ struct TripsView: View {
 
     // MARK: 单段行程卡
 
-    private func tripCard(_ t: PCTripRecord) -> some View {
+    private func tripCard(_ t: TripRecord) -> some View {
         var stats: [String] = []
-        if let avg = t.avgSpeed { stats.append("平均 \(fmtSpeed(avg)) km/h") }
-        if let max = t.maxSpeed { stats.append("最高 \(fmtSpeed(max)) km/h") }
-        if let f = t.fuel { stats.append("用油量 \(String(format: "%.2f", f)) L") }
-        if let avg = t.fuelPer100km { stats.append("油耗 \(String(format: "%.1f", avg)) L/100km") }
+        if !t.avgSpeed.isEmpty { stats.append("平均 \(t.avgSpeed) km/h") }
+        if !t.maxSpeed.isEmpty { stats.append("最高 \(t.maxSpeed) km/h") }
+        if t.fuelL > 0 { stats.append("用油量 \(String(format: "%.2f", t.fuelL)) L") }
+        if let avg = t.avgConsumption { stats.append("油耗 \(String(format: "%.1f", avg)) L/100km") }
+        if t.elecKwh > 0 { stats.append("用电量 \(String(format: "%.2f", t.elecKwh)) kWh") }
+        if let avgE = t.avgElecConsumption { stats.append("电耗 \(String(format: "%.1f", avgE)) kWh/100km") }
         if t.pointCount > 0 { stats.append("轨迹点 \(t.pointCount)") }
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
@@ -266,7 +296,7 @@ struct TripsView: View {
                 }
             }
             HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(String(format: "%.1f", t.km))
+                Text(String(format: "%.1f", t.mileageKm))
                     .font(.system(size: 22, weight: .semibold))
                     .foregroundStyle(Color.softWhite)
                 Text("km")
@@ -289,7 +319,7 @@ struct TripsView: View {
 // MARK: - 行程详情（轨迹线地图 + 起终点地名）
 
 struct TripDetailView: View {
-    let trip: PCTripRecord
+    let trip: TripRecord
     @Environment(\.dismiss) private var dismiss
     @State private var camera: MapCameraPosition = .automatic
     @State private var startName: String?
@@ -336,14 +366,15 @@ struct TripDetailView: View {
                 VStack(spacing: 0) {
                     StatusRow(label: "时间", value: "\(trip.startHHmm) → \(trip.endHHmm)（\(trip.durationText)）")
                     Divider().overlay(Color.hairline)
-                    StatusRow(label: "里程", value: String(format: "%.1f km", trip.km))
+                    StatusRow(label: "里程", value: String(format: "%.1f km", trip.mileageKm))
                     Divider().overlay(Color.hairline)
-                    // 用油量/油耗只在 fuel 可信时显示；不可信
-                    // 记录两行都 "-"（绝不拿存量量级的值冒充
-                    // 本程油耗——Lu 2026-12-03 定版）
-                    StatusRow(label: "用油量", value: trip.fuel.map { String(format: "%.2f L", $0) } ?? "-")
+                    StatusRow(label: "用油量", value: trip.fuelL > 0 ? String(format: "%.2f L", trip.fuelL) : "-")
                     Divider().overlay(Color.hairline)
-                    StatusRow(label: "油耗", value: trip.fuelPer100km.map { String(format: "%.1f L/100km", $0) } ?? "-")
+                    StatusRow(label: "油耗", value: trip.avgConsumption.map { String(format: "%.1f L/100km", $0) } ?? "-")
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "用电量", value: trip.elecKwh > 0 ? String(format: "%.2f kWh", trip.elecKwh) : "-")
+                    Divider().overlay(Color.hairline)
+                    StatusRow(label: "电耗", value: trip.avgElecConsumption.map { String(format: "%.1f kWh/100km", $0) } ?? "-")
                     Divider().overlay(Color.hairline)
                     StatusRow(label: "起点", value: placeText(startName))
                     Divider().overlay(Color.hairline)
@@ -377,10 +408,10 @@ struct TripDetailView: View {
     }
 
     private func loadNames() async {
-        if let first = trip.points.first ?? trip.startPlace {
+        if let first = trip.points.first {
             startName = await PlaceName.resolve(lat: first.lat, lon: first.lon)
         }
-        if let last = trip.points.last ?? trip.endPlace {
+        if let last = trip.points.last {
             endName = await PlaceName.resolve(lat: last.lat, lon: last.lon)
         }
         namesResolved = true
