@@ -95,7 +95,7 @@ struct SettingsView: View {
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim
         case plate, pin, verifyMethod, background, amap, notify, carName, shortcuts, widgetButtons
-        case widgetData, carPose, modelCache, license
+        case widgetData, carPose, modelCache, license, experiments
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -117,6 +117,7 @@ struct SettingsView: View {
             case .carPose: return "车模姿态"
             case .modelCache: return "模型缓存"
             case .license: return "素材授权"
+            case .experiments: return "实验功能"
             }
         }
     }
@@ -167,6 +168,13 @@ struct SettingsView: View {
                     }
                     menuRow("模型缓存", value: modelCacheSummary) {
                         activeSheet = .modelCache
+                    }
+                    // v191 实验功能区（协议全换第三步）：他的
+                    // Lion 长尾目录，仅 Lion 通道车辆显示入口
+                    if store.isASC {
+                        menuRow("实验功能", value: "长尾目录 · 待实车验证") {
+                            activeSheet = .experiments
+                        }
                     }
                     permissionRow
                 }
@@ -640,6 +648,7 @@ struct SettingsView: View {
             case .carPose: carPoseCard
             case .modelCache: modelCacheCard
             case .license: licenseCard
+            case .experiments: ExperimentView()
             }
             Spacer(minLength: 0)
         }

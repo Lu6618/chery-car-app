@@ -503,6 +503,10 @@ final class AppStore: ObservableObject {
     /// 的显隐口径：以「权限表存在」为最低背书——有表才显示
     var unmappedFeatureVisible: Bool { capabilitySet != nil }
 
+    /// 权限条目 id 原始集（v191，catalog 条目级门控用；
+    /// nil = 还没拉到权限表，fail-closed）
+    var grantedPermissionIdSet: Set<String>? { creds?.permissionIdSet }
+
     private var capFetchInFlight = false
     private var lastCapAttemptAt: Date?
 
@@ -616,6 +620,7 @@ final class AppStore: ObservableObject {
         let derived = PCCapabilities.derive(grantedIds: ids)
         target.capabilities = derived.sorted()
         target.permissionEntries = ids.count
+        target.permissionIds = ids.sorted()
         applyCreds(target)
         recordCapSummary("\(result.summary)，派生能力 \(derived.count) 项")
         capFetchState = .loaded
@@ -907,6 +912,41 @@ extension AppStore {
             pendingAction = pending
             pinError = nil
             pinSheetPresented = true
+        }
+    }
+
+    /// 强制验密门（v191，catalog dangerous 条目专用）：他的
+    /// 口径——危险动作「需要先验证车控密码」，不吃现行票据
+    /// 缓存：先清票据，再走一次显性验证（面容模式先过面容
+    /// 再静默提交预存 PIN；其余情形一律弹 PIN sheet 手动
+    /// 输入，哪怕本机存有 PIN 也不静默带过）
+    func gateAndRunVerified(_ pending: PendingAction) {
+        guard let creds else { return }
+        guard unauthorizedMessage == nil else { return }
+        if case .running = doorPhase { return }
+        PCTicketStore.shared.clear(phone: creds.phone)
+        pendingAction = pending
+        let method = UserDefaults.standard.string(forKey: "app.verifyMethod") ?? "pin"
+        if method == "face", Biometrics.available, PinVault.load() != nil {
+            doorPhase = .running("正在验证车控密码…")
+            submitSavedPinWithGate(PinVault.load()!)
+        } else {
+            pinError = nil
+            pinSheetPresented = true
+        }
+    }
+
+    /// 实验功能区执行入口（v191）：普通条目走常规 PIN 门；
+    /// dangerous 条目走强制验密门（他的「需验密」口径）
+    func runCatalog(_ entry: PCCatalogEntry, params: [String: PCCatalogValue]) {
+        let pending = PendingAction(
+            actions: [.catalog(entry.id, params)],
+            runningText: "\(entry.label)指令已下发，等待车辆执行…",
+            successText: "\(entry.label)执行成功")
+        if entry.dangerous {
+            gateAndRunVerified(pending)
+        } else {
+            gateAndRun(pending)
         }
     }
 

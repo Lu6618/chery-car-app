@@ -157,8 +157,13 @@ enum PCLionPlan {
             return .init(path: K.ascSentinelModePath, fields: [(K.controlType, 1)], expectation: exp)
         case .sentinelOff:
             return .init(path: K.ascSentinelModePath, fields: [(K.controlType, 0)], expectation: exp)
-        case .catalog(let id):
-            throw PCError(message: "未收录的长尾车控指令：\(id)")
+        case .catalog(let id, let params):
+            // 第三步：catalogPlan 校验链组装（路径白名单 /
+            // 字段 / 类型 / 必填 / 枚举 / 防覆盖，PCCatalog）；
+            // 目录动作无 Expectation——走同一 Lion 确认机，
+            // 终局 Ok/LegacyOk 即成（他的口径）
+            let built = try PCCatalog.plan(id: id, params: params)
+            return .init(path: built.path, fields: built.fields, expectation: nil)
         }
     }
 }
@@ -264,7 +269,9 @@ enum PCVckPlan {
         case .sentinelOff:
             return .init(path: PCK.pSentinel, pairs: tail + [(K.switchState, 0)],
                          confirm: .pollResult, expectation: exp)
-        case .catalog(let id):
+        case .catalog(let id, _):
+            // Vck 无 catalogPlan（Guard 层已按老车控通道口径
+            // 拒绝，此处为兜底）
             throw PCError(message: "未收录的长尾车控指令：\(id)")
         }
     }

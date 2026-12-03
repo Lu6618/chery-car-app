@@ -115,6 +115,10 @@ struct StoredCredentials: Codable, Equatable {
     // 我方本地状态（非协议字段）
     var capabilities: [String]? = nil
     var permissionEntries: Int? = nil
+    /// 权限条目 id 原始全集（v191）：catalog 条目级门控
+    /// （vehicle_standby 的 permissionIds）要对原始 id 判定，
+    /// 派生能力键表达不了矩阵外的 id，故随会话一并落盘
+    var permissionIds: [String]? = nil
 
     var channel: PCChannel { PCChannel.from(platform: platform) }
 
@@ -135,6 +139,11 @@ struct StoredCredentials: Codable, Equatable {
     /// 能力集（nil = 无表，fail-closed）
     var capabilitySet: Set<String>? {
         capabilities.map { Set($0) }
+    }
+
+    /// 权限条目 id 原始集（nil = 无表，fail-closed）
+    var permissionIdSet: Set<String>? {
+        permissionIds.map { Set($0) }
     }
 
     /// 会话是否已过期（他的 SessionCache 口径）：已知任一到期

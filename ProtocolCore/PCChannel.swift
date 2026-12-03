@@ -98,8 +98,10 @@ enum PCGuard {
                 break
             }
         }
-        // Catalog 动作第一步一律未收录（第三步实验功能区接入）
-        if case .catalog(let id) = action {
+        // Catalog 动作（第三步）：catalogPlan 仅存在于 Lion
+        // 通道；其余通道维持未收录（Vck 已在上方按老车控
+        // 通道口径拒绝、走不到这里）
+        if case .catalog(let id, _) = action, channel != .lion {
             return "未收录的长尾车控指令：\(id)"
         }
         return nil

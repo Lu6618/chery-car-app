@@ -1,0 +1,656 @@
+{
+  "version": 1,
+  "platform": 0,
+  "controls": {
+    "charge_start_stop_control": {
+      "label": "充电启停",
+      "category": "energy",
+      "path": "/asc/v1/vc/chargeStartStopControl",
+      "dangerous": true,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "charging_flap_control": {
+      "label": "充电口盖",
+      "category": "energy",
+      "path": "/asc/v1/vc/chargingFlapControl",
+      "dangerous": true,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "charging_gun_control": {
+      "label": "充电枪锁",
+      "category": "energy",
+      "path": "/asc/v1/vc/chargingGunControl",
+      "dangerous": true,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "lockType": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "charge_depth_control": {
+      "label": "充电深度",
+      "category": "energy",
+      "path": "/asc/v1/vc/chargeDepthControl",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "depth": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "battery_pack_heat": {
+      "label": "电池包加热",
+      "category": "energy",
+      "path": "/asc/v1/vc/batteryPackHeat",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "switchState": {
+          "type": "string",
+          "required": true
+        },
+        "startTime": {
+          "type": "integer",
+          "required": false
+        }
+      },
+      "liveVerified": false
+    },
+    "battery_appointment_control": {
+      "label": "电池保温预约",
+      "category": "energy",
+      "path": "/asc/v3/vc/battery/keep",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "string",
+          "required": true
+        },
+        "startTime": {
+          "type": "integer",
+          "required": false
+        }
+      },
+      "liveVerified": false
+    },
+    "battery_equal": {
+      "label": "电池均衡",
+      "category": "energy",
+      "path": "/sacs/v1/vc/send/command",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {
+        "code": "batteryEqualization"
+      },
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "value": {
+          "type": "string",
+          "required": true,
+          "allowedValues": [
+            "1",
+            "2"
+          ]
+        }
+      },
+      "liveVerified": false
+    },
+    "supply_power_supply": {
+      "label": "补电",
+      "category": "energy",
+      "path": "/sacs/v1/vc/send/command",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {
+        "code": "powerSupply",
+        "value": "0"
+      },
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "value": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "voltage": {
+      "label": "高压电源",
+      "category": "energy",
+      "path": "/asc/v3/vc/voltage",
+      "dangerous": true,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "back_lock_control": {
+      "label": "后门锁",
+      "category": "body",
+      "path": "/asc/v1/vc/backLockControl",
+      "dangerous": true,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {},
+      "liveVerified": false
+    },
+    "front_trunk_control": {
+      "label": "前备厢",
+      "category": "body",
+      "path": "/asc/v1/vc/frontTrunkControl",
+      "dangerous": true,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {},
+      "liveVerified": false
+    },
+    "frunk_control": {
+      "label": "电动前备厢",
+      "category": "body",
+      "path": "/asc/v1/vc/powered/frunk",
+      "dangerous": true,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "integer",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "fridge_door": {
+      "label": "冰箱门",
+      "category": "body",
+      "path": "/asc/v1/vc/fridge/door",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "integer",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "sun_shade_control": {
+      "label": "遮阳帘",
+      "category": "cabin",
+      "path": "/asc/v1/vc/sunshade",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "integer",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "rear_window_defrosting": {
+      "label": "后窗除霜",
+      "category": "cabin",
+      "path": "/asc/v1/vc/rear/window/defrosting",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "integer",
+          "required": true
+        },
+        "times": {
+          "type": "integer",
+          "required": false
+        }
+      },
+      "liveVerified": false
+    },
+    "refrigerator_control": {
+      "label": "冰箱",
+      "category": "cabin",
+      "path": "/asc/v3/vc/refrigerator",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "string",
+          "required": false
+        },
+        "temperature": {
+          "type": "string",
+          "required": false
+        },
+        "times": {
+          "type": "string",
+          "required": false
+        },
+        "uvDisinfection": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "liveVerified": false
+    },
+    "pet_mode": {
+      "label": "宠物模式",
+      "category": "cabin",
+      "path": "/asc/v3/vc/pet/mode",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "integer",
+          "required": true
+        },
+        "temperature": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "warm_power": {
+      "label": "保持温度",
+      "category": "cabin",
+      "path": "/sacs/v1/vc/send/command",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {
+        "code": "keepWarm"
+      },
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "value": {
+          "type": "string",
+          "required": true,
+          "allowedValues": [
+            "1",
+            "2"
+          ]
+        }
+      },
+      "liveVerified": false
+    },
+    "cooling_control": {
+      "label": "一键降温",
+      "category": "cabin",
+      "path": "/asc/v1/vc/coolingControl",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "mainSwitch": {
+          "type": "integer",
+          "required": false
+        },
+        "duration": {
+          "type": "integer",
+          "required": false
+        },
+        "airType": {
+          "type": "integer",
+          "required": false
+        },
+        "airControlType": {
+          "type": "integer",
+          "required": false
+        },
+        "temperature": {
+          "type": "string",
+          "required": false
+        },
+        "mSeatAiry": {
+          "type": "string",
+          "required": false
+        },
+        "pSeatAiry": {
+          "type": "string",
+          "required": false
+        },
+        "blSeatAiry": {
+          "type": "string",
+          "required": false
+        },
+        "brSeatAiry": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "liveVerified": false
+    },
+    "heating_control": {
+      "label": "一键加热",
+      "category": "cabin",
+      "path": "/asc/v1/vc/heatingControl",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "mainSwitch": {
+          "type": "integer",
+          "required": false
+        },
+        "duration": {
+          "type": "integer",
+          "required": false
+        },
+        "airType": {
+          "type": "integer",
+          "required": false
+        },
+        "airControlType": {
+          "type": "integer",
+          "required": false
+        },
+        "temperature": {
+          "type": "string",
+          "required": false
+        },
+        "mSeatHeating": {
+          "type": "string",
+          "required": false
+        },
+        "pSeatHeating": {
+          "type": "string",
+          "required": false
+        },
+        "blSeatHeating": {
+          "type": "string",
+          "required": false
+        },
+        "brSeatHeating": {
+          "type": "string",
+          "required": false
+        },
+        "steerWheelHeatSwitch": {
+          "type": "string",
+          "required": false
+        },
+        "frontWindshieldHeat": {
+          "type": "string",
+          "required": false
+        },
+        "backDefrosting": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "liveVerified": false
+    },
+    "vehicle_standby": {
+      "label": "立即备车",
+      "category": "cabin",
+      "path": "/asc/v3/vc/easy/travel",
+      "dangerous": false,
+      "permissionIds": [
+        "2261",
+        "2262",
+        "2263"
+      ],
+      "constants": {
+        "type": "3"
+      },
+      "fields": {
+        "type": {
+          "type": "string",
+          "required": true
+        },
+        "prepareCarSwitch": {
+          "type": "string",
+          "required": true
+        },
+        "startTime": {
+          "type": "string",
+          "required": false
+        },
+        "airControlType": {
+          "type": "integer",
+          "required": false
+        },
+        "airType": {
+          "type": "integer",
+          "required": false
+        },
+        "temperature": {
+          "type": "string",
+          "required": false
+        },
+        "frontDefrosting": {
+          "type": "integer",
+          "required": false
+        },
+        "backDefrosting": {
+          "type": "integer",
+          "required": false
+        },
+        "mSeatHeating": {
+          "type": "integer",
+          "required": false
+        },
+        "pSeatHeating": {
+          "type": "integer",
+          "required": false
+        },
+        "mSeatAiry": {
+          "type": "integer",
+          "required": false
+        },
+        "pSeatAiry": {
+          "type": "integer",
+          "required": false
+        },
+        "blSeatAiry": {
+          "type": "integer",
+          "required": false
+        },
+        "brSeatAiry": {
+          "type": "integer",
+          "required": false
+        },
+        "blSeatHeating": {
+          "type": "integer",
+          "required": false
+        },
+        "brSeatHeating": {
+          "type": "integer",
+          "required": false
+        },
+        "steeringWheelControlType": {
+          "type": "integer",
+          "required": false
+        },
+        "steeringWheelLevel": {
+          "type": "integer",
+          "required": false
+        },
+        "code": {
+          "type": "string",
+          "required": false
+        },
+        "batteryWarm": {
+          "type": "string",
+          "required": false
+        }
+      },
+      "liveVerified": false
+    },
+    "quick_go_home": {
+      "label": "快速回家",
+      "category": "cabin",
+      "path": "/sacs/v1/vc/send/command",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {
+        "code": "quickGoHome",
+        "value": "0"
+      },
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "value": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "receive_visitors": {
+      "label": "迎宾接待",
+      "category": "cabin",
+      "path": "/sacs/v1/vc/send/command",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {
+        "code": "receiveVisitors",
+        "value": "0"
+      },
+      "fields": {
+        "code": {
+          "type": "string",
+          "required": true
+        },
+        "value": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "low_beam_control": {
+      "label": "近光灯",
+      "category": "assist",
+      "path": "/asc/v1/vc/low/beam",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "integer",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "welcome_light_control": {
+      "label": "迎宾灯",
+      "category": "assist",
+      "path": "/asc/v1/vc/welcomeLightControl",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "string",
+          "required": true
+        },
+        "mode": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "eagle_eye": {
+      "label": "鹰眼功能",
+      "category": "assist",
+      "path": "/asc/v1/vc/eagle/eye",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "sentinel_booking": {
+      "label": "预约哨兵",
+      "category": "assist",
+      "path": "/asc/v1/vc/sentinel/book",
+      "dangerous": false,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {
+        "controlType": {
+          "type": "integer",
+          "required": true
+        },
+        "executeTime": {
+          "type": "string",
+          "required": true
+        }
+      },
+      "liveVerified": false
+    },
+    "vehicle_start_control": {
+      "label": "车辆上电启动",
+      "category": "assist",
+      "path": "/asc/v1/vc/vehicleStartControl",
+      "dangerous": true,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {},
+      "liveVerified": false
+    },
+    "vehicle_temp_start": {
+      "label": "临时启动",
+      "category": "assist",
+      "path": "/asc/v3/vc/temp/start",
+      "dangerous": true,
+      "permissionIds": [],
+      "constants": {},
+      "fields": {},
+      "liveVerified": false
+    }
+  }
+}

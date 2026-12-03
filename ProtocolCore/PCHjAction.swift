@@ -25,7 +25,8 @@ enum PCFindCarMode: Equatable {
 /// AirPurify、Seat(slot,mode,level)、SteeringHeat/SteeringOff、
 /// SentinelOn/Off、SunroofOpen/Close/Tilt、Catalog(controlId)。
 /// 一键升温（heating_control）与充电预约（battery_appointment_
-/// control）都是 Catalog 项（第三步），不在第一步动作面。
+/// control）都是 Catalog 项：v191 第三步起经实验功能区以
+/// Catalog(controlId, params) 形态下发（Lion 专属）。
 enum HjAction: Equatable {
     case lock
     case unlock
@@ -51,7 +52,9 @@ enum HjAction: Equatable {
     case sunroofOpen
     case sunroofClose
     case sunroofTilt
-    case catalog(String)
+    /// 长尾目录动作（v191 第三步）：controlId + 用户参数
+    /// （hajirui HjAction.Catalog(controlId, params) 口径）
+    case catalog(String, [String: PCCatalogValue])
 
     /// 动作的中文名（确认弹窗 / 结果通知 / 岛标题共用）
     var label: String {
@@ -89,7 +92,7 @@ enum HjAction: Equatable {
         case .sunroofOpen: return "打开天窗"
         case .sunroofClose: return "关闭天窗"
         case .sunroofTilt: return "天窗翘起"
-        case .catalog(let id): return "实验功能 \(id)"
+        case .catalog(let id, _): return "实验功能 · \(PCCatalog.label(for: id))"
         }
     }
 
