@@ -24,9 +24,68 @@ import UIKit
 /// 安全纪律：设备身份（deviceId + RSA teeUUID + EC CSR 密钥）一律
 /// 本次运行内全新生成、只存内存，绝不使用官方 App 的既有设备
 /// 身份/钥匙材料。本探针只验领证一步，不做 BLE 连接/开锁。
+///
+/// v212 修正（真机实测 v211 三步全回 999「access_token无效或已
+/// 过期」后的逐字段 diff 结论）：v211 的 op 00 没带 authorization
+/// 头——而全部已证可用的基准请求（capture-21 + phone-test 的
+/// 00/01/62）都带着 SDK 存量 VCK 令牌（Authorization: Bearer
+/// <INGEEK.A.T 签发、内层 sub="VCK USER" 的 access token，op 00
+/// 的职责是刷新它而非凭空引导）。999 点名的 access_token 就是
+/// 这张令牌：槽位缺席 → 第一步即判死。v212 回归基准组装：op 00
+/// 起全程携带 VCK 令牌（值取基准会话 blob，即 SDK 的 VCKUserInfo
+/// 等价物；内层 exp 2027-05-28，仍在有效期内），op 00 若下发新
+/// 令牌则后续换用新值、未下发则沿用基准值；抓包 cookie 亦按
+/// 基准带回。app-token / parameters 明文字段 / publicData /
+/// 签名公式经 diff 与基准逐项一致，不动；x-ingeek-deviceid 基准
+/// 虽为官方注册值，但 op 01f 实证该头与 parameters 内设备 id
+/// 不一致照样 code 0（受检身份在 parameters），故保持本次全新
+/// deviceId 口径——这是与基准唯一有意保留的不对齐点。
 enum DkProbe {
     static let appIdXingfen = "9e8213d97817eb44"
     static let appIdOfficial = "cb54653a1e3d6f6e"
+
+    private static let baselineSessionB64 =
+        "eyJoZWFkZXJzIjp7ImFwcGlkIjoiY2I1NDY1M2ExZTNkNmY2ZSIsImFwcC10b2tlbiI6Ik5UU1BleUpoYkdjaU9pSklVekkxTmlJ" +
+        "c0luUjVjQ0k2SWtwWFZDSjkuZXlKbGVIQWlPakUzT1Rjd09ERXpNeklzSW5WelpYSmZibUZ0WlNJNkludGNJbU5vWVc1dVpXeERi" +
+        "MlJsWENJNlhDSmphR1Z5ZVZ3aUxGd2laSFJ6Y0ZWelpYSkpaRndpT2x3aU1qZzBNemMyTmx3aUxGd2lkSGx3WlZ3aU9sd2lRVkJR" +
+        "WENJc1hDSjFjMlZ5U1dSY0lqcGNJalkxTVRVeE5Gd2lmU0lzSW1GMWRHaHZjbWwwYVdWeklqcGJJaW82S2pvcUlsMHNJbXAwYVNJ" +
+        "NklrcFJhUzFCWms5MU5uQnVZVmRvV25Sd2FtSmZhRFpTTFdoQ1FTSXNJbU5zYVdWdWRGOXBaQ0k2SW01MGMzQXRZWEJ3SWl3aWMy" +
+        "TnZjR1VpT2xzaVlXeHNJbDE5LklKM2dmNHhuMkNwWGlGOTAtcXE1Z2tjbjQ5eFl0ZzdCVFNFdkJSa25DX0kiLCJ4LWluZ2Vlay1z" +
+        "ZGstdmVyc2lvbiI6IkNIRVJZLTMuMC4xMSIsIngtaW5nZWVrLXVzZXJpZCI6IjI4NDM3NjYiLCJ4LWluZ2Vlay1jb2xvciI6Im9y" +
+        "YW5nZSIsIngtaW5nZWVrLXJvb3RpZCI6ImRlZmF1bHQtMjg0Mzc2Ni00OTg4NjctMCIsImNvbXBhbnlpZCI6IjEiLCJhdXRob3Jp" +
+        "emF0aW9uIjoiQmVhcmVyIGV5SmhiR2NpT2lKSVV6STFOaUo5LmV5SnpkV0lpT2lKbGVVcHdZek5OYVU5cFNrcFVhMlJHVWxWemRW" +
+        "RlROVlZKYVhkcFl6TldhVWxxYjJsV2EwNU1TVVpXVkZKV1NXbE1RMHBvWkZkUmFVOXBTWGxQUkZGNlRucFpNa2xwZDJsYVdHaDNT" +
+        "V3B2ZUU5RVJYaE9WRmwzVFZSVk1FNXFSWGxNUTBwMVdXMVphVTlwU2sxVU1HUktWR2xDUjFOV1NsUldRMGx6U1cxc2FHUkRTVFpO" +
+        "VkdNMVRsUnJlVTFVWXpGT1JGbDRUV2wzYVdGdVVuQkphbTlwVDBSTmVscHFRbWhPYWtrd1QwZFdhazVFV214TlZHZDZUbTFhYUZw" +
+        "VVp6SmFha3BxV2xkYWJWcHFVV2xNUTBwNVdsZE5hVTlwU1hoT2VrbDNUVlJGTUU1RVozaFBRMGx6U1c1S2RtSkhWV2xQYVVwV1ZU" +
+        "QldVMGx1TUQwaUxDSmxlSEFpT2pFNE1URTFOakF4TlRSOS5BNHY1cDZRWk5FVDF1SnpJT2tiLVRzZURFdUpGTTdCUUNMaUlpUFVQ" +
+        "NU9RIiwieC1pbmdlZWstZGV2aWNlaWQiOiIxNTU3NEYyMi0zN0M2LTRGMzYtQUI2RC0wQzc4ODBDRTJBQ0MiLCJhY2NlcHQtbGFu" +
+        "Z3VhZ2UiOiJ6aC1DTix6aC1IYW5zO3E9MC45IiwidXNlci1hZ2VudCI6ImluZ2Vlay52Y2siLCJ4LWluZ2Vlay1kYXRlIjoiMjAy" +
+        "NjExMjkiLCJzaWduYXR1cmUiOiI5MkMxNDcwMUQzMDhBMTRDQUYwOEQzMzA5NUVEMTRCMDIyMEY2ODMyQUVDQUIwQTFFQjdCNjFG" +
+        "MEI5RDI0NzJFIiwibm9uY2UiOiIxQ0VBMDlDNUY4RTNEQjYwQTUwOUU4MUM0MkM3QTkyMERBMUEzMjE1MzUzOTExQjAwMERCNkZC" +
+        "MzQ5OTJFNDNCMjg2N0IxQ0ZGN0RGMkJGRkY2ODVGMjE1OTY4MzU4NDMiLCJhY2NlcHQiOiIqLyoiLCJjb250ZW50LXR5cGUiOiJh" +
+        "cHBsaWNhdGlvbi9qc29uIiwiYWNjZXB0LWVuY29kaW5nIjoiZ3ppcCwgZGVmbGF0ZSIsImNvb2tpZSI6IkhXV0FGU0VTSUQ9Mjk3" +
+        "NTQxMDE4NWExMWRjYmM4ODg7IEhXV0FGU0VTVElNRT0xNzk1OTIxOTA0ODIxIn0sInB1YmxpY0RhdGEiOnsidXNlcmlkIjoiMjg0" +
+        "Mzc2NiIsIm1vYmlsZU5vIjoiMTcyMDExNDQ4MTgifX0="
+
+    /// 基准会话 blob 的请求头模板（与 v108 DkLive 同一份抓包数据）：
+    /// 本类只读其中 authorization（VCK 令牌）与 cookie 两项——它们
+    /// 是抓包死值、运行时无从现生成（VCK 令牌由服务端在 op 00
+    /// 下发/刷新，SDK 存 VCKUserInfo 复用）；其余头一律用当前
+    /// 会话现值组装，不读 blob。
+    private static var baselineHeaders: [String: String]? {
+        guard let blob = Data(base64Encoded: baselineSessionB64),
+              let obj = try? JSONSerialization.jsonObject(with: blob) as? [String: Any],
+              let headers = obj["headers"] as? [String: String] else { return nil }
+        return headers
+    }
+
+    /// 基准 VCK 令牌（完整头值，含 "Bearer " 前缀；内层 exp
+    /// 2027-05-28）。探针全程携带，op 00 下发新值时换用新值。
+    static var baselineAuthorization: String? { baselineHeaders?["authorization"] }
+    private static var baselineCookie: String? { baselineHeaders?["cookie"] }
+    /// 自检展示用：基准 authorization 头值长度（不含明文）。
+    static var baselineAuthorizationLength: Int { baselineAuthorization?.count ?? 0 }
 
     private static let endpoint = "https://cloudrivechery.mychery.com/cheryAppData/DKtrans/business"
     private static let aesKey = "1234567887654321"
@@ -79,24 +138,32 @@ enum DkProbe {
     static func runProbe(appId: String, label: String, session: Session) async -> String {
         guard let id = identity else { return "ERROR: 全新设备身份生成失败（密钥生成失败）" }
         var out = "==== 探针 \(label) ====\nappId: \(appId)\ndeviceId: \(id.deviceId)\nvin: \(session.vin)\n"
+        // 自检（只出元信息，绝不输出令牌明文）：截图判读时先看这段，
+        // 确认两张令牌的种类/来源与基准组装一致
+        out += "--- 自检 ---\n"
+        out += "app-token: NTSP + sdkToken（当前会话 getTspSdkToken），sdkToken 长度 \(session.sdkToken.count)，sdkExpire: \(session.sdkExpire)\n"
+        out += "authorization: 基准 VCK 令牌（抓包会话 blob，内层 exp 2027-05-28），头值长度 \(baselineAuthorizationLength)\n"
+        out += "deviceId/teeUUID: 本次运行全新生成（仅内存）\n"
         let model = deviceModel()
         let system = UIDevice.current.systemVersion
 
-        // op 00：引导步，取 VCK Authorization（响应头下发，SDK 后续复用）
+        // op 00：刷新 VCK Authorization——请求须携带存量 VCK 令牌
+        // （基准组装，v212 修正点）；响应头下发新值则后续换用新值，
+        // 未下发则沿用基准值（与 SDK 的 VCKUserInfo 复用语义一致）
+        var auth = baselineAuthorization
         let p00 = orderedJSON([
             ("deviceId", id.deviceId), ("system", system), ("taUUID", taUUID),
             ("mobileNo", session.phone), ("userid", session.dtspId),
             ("model", model), ("brand", "iPhone"), ("teeUUID", id.teeUUID),
         ])
         let r00 = await send(op: "00", appId: appId, plainParams: p00,
-                             session: session, deviceId: id.deviceId, authorization: nil)
+                             session: session, deviceId: id.deviceId, authorization: auth)
         out += "\n--- op 00 requestAccessToken ---\n" + r00.text
-        var auth = r00.authorizationFromHeader
-        if let a = auth {
-            out += "\n[op 00 已下发 Authorization，已带入后续请求]"
-            if !a.lowercased().hasPrefix("bearer ") { auth = "Bearer " + a }
+        if let a = r00.authorizationFromHeader {
+            auth = a.lowercased().hasPrefix("bearer ") ? a : "Bearer " + a
+            out += "\n[op 00 已下发新 Authorization，后续请求改用新值]"
         } else {
-            out += "\n[op 00 未下发 Authorization，后续请求不带该头]"
+            out += "\n[op 00 未下发新 Authorization，后续请求沿用基准 VCK 令牌]"
         }
 
         // op 01：新建钥匙记录（响应 resData 含服务端分配的 keyId）
@@ -163,6 +230,8 @@ enum DkProbe {
         }
         headers["nonce"] = nonce
         if let authorization { headers["authorization"] = authorization }
+        // 抓包基准全程携带的 WAF cookie（v212 按基准带回）
+        if let cookie = baselineCookie { headers["cookie"] = cookie }
 
         let bodyObj: [String: Any] = [
             "operation": op,

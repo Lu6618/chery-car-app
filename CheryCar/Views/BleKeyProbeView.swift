@@ -80,6 +80,10 @@ struct BleKeyProbeView: View {
             StatusRow(label: "VIN", value: store.session?.vin ?? "-")
             rowDivider
             StatusRow(label: "userid", value: store.session?.dtspId ?? "-")
+            rowDivider
+            StatusRow(label: "app-token", value: store.session.map { "sdkToken · 长 \($0.sdkToken.count) · 到期 \($0.sdkExpire)" } ?? "-")
+            rowDivider
+            StatusRow(label: "authorization", value: "VCK 令牌（基准抓包值） · 头长 \(DkProbe.baselineAuthorizationLength)")
         }
     }
 
