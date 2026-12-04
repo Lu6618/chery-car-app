@@ -40,7 +40,7 @@ struct BleKeyProbeView: View {
             Text("实验探针：验证领证通道")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-            Text("本页生成一把全新的设备身份（与奇瑞官方 App 里的钥匙互不影响），分别用两个 appId 向奇瑞 DKtrans 服务申请数字钥匙证书，只验证「领证」这一步能不能过；不做蓝牙连接、不开锁。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
+            Text("本页生成一把全新的设备身份（与奇瑞官方 App 里的钥匙互不影响），先向 STSP 网关 sdkAuth 用当前会话现场铸造一份会话，再分别用两个 appId 向奇瑞 DKtrans 服务申请数字钥匙证书，只验证「领证」这一步能不能过；不做蓝牙连接、不开锁。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(4)
@@ -83,7 +83,7 @@ struct BleKeyProbeView: View {
             rowDivider
             StatusRow(label: "app-token", value: store.session.map { "sdkToken · 长 \($0.sdkToken.count) · 到期 \($0.sdkExpire)" } ?? "-")
             rowDivider
-            StatusRow(label: "authorization", value: "VCK 令牌（基准抓包值） · 头长 \(DkProbe.baselineAuthorizationLength)")
+            StatusRow(label: "authorization", value: "sdkAuth 现铸（v213）· 点探针后见自检段")
         }
     }
 
@@ -93,7 +93,7 @@ struct BleKeyProbeView: View {
         VStack(spacing: 12) {
             probeButton(tag: "A", title: "探针 A：星粉 appId", appId: DkProbe.appIdXingfen, accent: true)
             probeButton(tag: "B", title: "探针 B：官方 appId（对照组）", appId: DkProbe.appIdOfficial, accent: false)
-            Text("每个探针依次发 op 00（取令牌）→ op 01（建钥匙记录）→ op 62（申请签发）；两个探针共用同一把设备身份，唯一变量是 appId。")
+            Text("每个探针先调 sdkAuth 现铸会话，再依次发 op 00（取令牌）→ op 01（建钥匙记录）→ op 62（申请签发）；两个探针共用同一把设备身份，唯一变量是 DKtrans 的 appId。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(3)

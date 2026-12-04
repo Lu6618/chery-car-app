@@ -40,9 +40,28 @@ import UIKit
 /// 虽为官方注册值，但 op 01f 实证该头与 parameters 内设备 id
 /// 不一致照样 code 0（受检身份在 parameters），故保持本次全新
 /// deviceId 口径——这是与基准唯一有意保留的不对齐点。
+///
+/// v213（v212 真机实测：全程带基准 VCK 令牌 + 当前会话 sdkToken、
+/// 组装与 v108 逐项对齐，三步仍全回 999）：借来的 VCK 令牌与铸造
+/// 它的会话/设备记录在服务端绑定，换会话即作废——本版默认停用
+/// （baselineEnabled=false，代码保留）。改为每条探针先走 sdkAuth
+/// 现场铸造：构造从星粉 APK 的宿主类 a/h 静态提取（a0 调用门 /
+/// b0 信封 / n1.n 签名 / s 执行器，详见 StspAuth 段注释）——POST
+/// https://jetour.mychery.com:86/app-vehicle/v1/appKey/sdkAuth，
+/// body={userId,phoneSn,osType,osVersion,deviceToken} 经 stspPublicKey
+/// RSA 加密、信封以 stspSecret 按 A 线同族公式签名；响应 body 为
+/// 服务端私钥加密、stspPublicKey 公钥恢复，解出会话 {userId,
+/// aesKey, aesMaterial}。现铸会话的 aesMaterial 作为 DKtrans 三步的
+/// authorization 头值（原始值、无 Bearer 前缀），op 00 若下发新值
+/// 仍换新。链式：sdkAuth → op 00 → op 01 → op 62。
 enum DkProbe {
     static let appIdXingfen = "9e8213d97817eb44"
     static let appIdOfficial = "cb54653a1e3d6f6e"
+
+    /// 借来的基准 VCK 令牌开关：v212 真机实证其与原会话/设备记录
+    /// 绑定、换会话作废（带它与不带它三步同回 999），v213 起默认
+    /// 停用；置 true 可恢复 v212 行为做对照。
+    static let baselineEnabled = false
 
     private static let baselineSessionB64 =
         "eyJoZWFkZXJzIjp7ImFwcGlkIjoiY2I1NDY1M2ExZTNkNmY2ZSIsImFwcC10b2tlbiI6Ik5UU1BleUpoYkdjaU9pSklVekkxTmlJ" +
@@ -138,19 +157,31 @@ enum DkProbe {
     static func runProbe(appId: String, label: String, session: Session) async -> String {
         guard let id = identity else { return "ERROR: 全新设备身份生成失败（密钥生成失败）" }
         var out = "==== 探针 \(label) ====\nappId: \(appId)\ndeviceId: \(id.deviceId)\nvin: \(session.vin)\n"
-        // 自检（只出元信息，绝不输出令牌明文）：截图判读时先看这段，
-        // 确认两张令牌的种类/来源与基准组装一致
+
+        // 前置步：sdkAuth 现场铸造会话（v213 新增，构造提取自星粉
+        // 宿主类 a/h）。铸出的 aesMaterial 作 DKtrans 三步的
+        // authorization；借来的基准 VCK 令牌已默认停用（见类头注）。
+        let minted = await runSdkAuth(session: session)
+
+        // 自检（只出元信息，绝不输出令牌明文）：截图判读时先看这段
         out += "--- 自检 ---\n"
         out += "app-token: NTSP + sdkToken（当前会话 getTspSdkToken），sdkToken 长度 \(session.sdkToken.count)，sdkExpire: \(session.sdkExpire)\n"
-        out += "authorization: 基准 VCK 令牌（抓包会话 blob，内层 exp 2027-05-28），头值长度 \(baselineAuthorizationLength)\n"
+        if let m = minted.aesMaterial {
+            out += "authorization: sdkAuth 现铸 aesMaterial（来源 sdkAuth 解密会话，无 Bearer 前缀），长度 \(m.count)\n"
+        } else {
+            out += "authorization: 无（sdkAuth 未铸出会话材料，见下方 sdkAuth 原始响应；本链不带 authorization，与 v211 同口径）\n"
+        }
+        out += "sdkBinding: Base64(SHA-256(sdkToken))，长度 \(sdkBinding(session: session).count)（sdkAuth 侧会话绑定口径，仅自检展示）\n"
+        out += "基准 VCK 令牌: 已停用（v213 起默认不走，baselineEnabled=false）\n"
         out += "deviceId/teeUUID: 本次运行全新生成（仅内存）\n"
+        out += "\n--- sdkAuth 现铸（前置步） ---\n" + minted.text
         let model = deviceModel()
         let system = UIDevice.current.systemVersion
 
-        // op 00：刷新 VCK Authorization——请求须携带存量 VCK 令牌
-        // （基准组装，v212 修正点）；响应头下发新值则后续换用新值，
-        // 未下发则沿用基准值（与 SDK 的 VCKUserInfo 复用语义一致）
-        var auth = baselineAuthorization
+        // op 00：用现铸 authorization 刷新/换取 DKtrans Authorization；
+        // 响应头下发新值则后续换用新值，未下发则沿用现铸值
+        // （baselineEnabled=true 时恢复 v212 口径：全程带基准令牌）
+        var auth: String? = baselineEnabled ? baselineAuthorization : minted.aesMaterial
         let p00 = orderedJSON([
             ("deviceId", id.deviceId), ("system", system), ("taUUID", taUUID),
             ("mobileNo", session.phone), ("userid", session.dtspId),
@@ -162,8 +193,10 @@ enum DkProbe {
         if let a = r00.authorizationFromHeader {
             auth = a.lowercased().hasPrefix("bearer ") ? a : "Bearer " + a
             out += "\n[op 00 已下发新 Authorization，后续请求改用新值]"
+        } else if auth != nil {
+            out += "\n[op 00 未下发新 Authorization，后续请求沿用 sdkAuth 现铸 authorization]"
         } else {
-            out += "\n[op 00 未下发新 Authorization，后续请求沿用基准 VCK 令牌]"
+            out += "\n[op 00 未下发新 Authorization，后续请求不带 authorization]"
         }
 
         // op 01：新建钥匙记录（响应 resData 含服务端分配的 keyId）
@@ -230,8 +263,9 @@ enum DkProbe {
         }
         headers["nonce"] = nonce
         if let authorization { headers["authorization"] = authorization }
-        // 抓包基准全程携带的 WAF cookie（v212 按基准带回）
-        if let cookie = baselineCookie { headers["cookie"] = cookie }
+        // 抓包基准的 WAF cookie 属于借来会话的一部分，v213 随基准
+        // 令牌一并默认停用（baselineEnabled=true 时才按 v212 带回）
+        if baselineEnabled, let cookie = baselineCookie { headers["cookie"] = cookie }
 
         let bodyObj: [String: Any] = [
             "operation": op,
@@ -442,5 +476,393 @@ enum DkProbe {
             idx = nxt
         }
         return out
+    }
+
+    // MARK: - sdkAuth 现铸（v213 前置步；构造提取自星粉宿主类 a/h）
+    //
+    // 提取出处（classes.dex，静态反汇编实证）：
+    // · 调用门 a/h.a0：仅当渠道字段 c==2 且车辆 platform==2（STSP
+    //   车）才走；先查缓存 'stsp_session'（sdkBinding 匹配 +
+    //   expiresAt > now+120s + userId/aesMaterial 非空才复用）。
+    // · sdkBinding = Base64(NoWrap, SHA-256(sdk_token 的 UTF-8))。
+    // · body 明文 JSON（a0 组装）：{userId, phoneSn, osType, osVersion,
+    //   deviceToken:""}——userId 取 NTSP 身份（会话 ntspUserId 或
+    //   E() 从 sdk_token 的 JWT payload.user_name.userId 解出；本
+    //   App 对应 session.asdId）；osType="ANDROID"、osVersion=
+    //   SDK_INT（整数）。本探针在 iOS 上如实填 IOS / 系统版本串、
+    //   phoneSn 填本次全新 deviceId（宿主侧字段，iOS 无对应物）。
+    // · 信封 a/h.b0（配置取自 protocol.json 的 exeed{}）：TreeMap
+    //   {apiCode:"v1/appKey/sdkAuth", appId:stspAppId, body, randomstr:
+    //   UUID, timestamp:"yyyyMMddHHmmss"(Asia/Shanghai), transationid:
+    //   stspAppId+timestamp+%08d 随机} → sign = a/n1.n(map, stspSecret)
+    //   = UPPER(Base64(SHA-256(按 key 升序 k=v& 拼接（跳过 sign 与
+    //   空值、value 先 trim）+ "secretKey=<secret>")))——与 A 线
+    //   cloudrive sign 同族公式。注意：签名对明文 body 计算，其后
+    //   body 才被替换为密文（b0 @00f3 先签、@010e 后加密）。
+    // · body 密文 = Base64(RSA/ECB/PKCS1Padding 以 stspPublicKey
+    //   加密 body 明文)（a/n1.t 由 Base64 SPKI 构造公钥）。
+    // · 请求头（a/i1.d）：Access_token、channelCode、X-BIZ-BRAND 等
+    //   （Access_token 的确切取值寄存器来源被混淆遮蔽，本探针填
+    //   当前会话 accessToken；channelCode 填 "chery"）。
+    // · 执行 a/h.s：POST stspBaseUrl + path（stspModule=/app-vehicle
+    //   与 path 前缀同为 /app-vehicle，URL 拼接口径取 base+path）。
+    // · 响应（a0 解析）：{errorCode:"200", body:"<Base64>"} → Base64
+    //   解码（长度须为 256 的倍数、≤16384）→ RSA/ECB/PKCS1Padding
+    //   以 stspPublicKey 公钥恢复（服务端私钥加密）逐 256B 块 →
+    //   UTF-8 JSON {userId, aesKey(≤256 字符), aesMaterial(≤4096
+    //   字符)} → 落盘会话 {userId, aesMaterial, sdkBinding,
+    //   expiresAt = now + 1,200,000ms}。
+    // · appId 口径：sdkAuth 的 appId 槽位是 stspAppId（202559382883084599，
+    //   与 stspSecret 配对签名），不是 DKtrans 的两个 appId——故
+    //   A/B 两条探针共用同一次现铸（铸造在 runProbe 内、每条探针
+    //   各铸一次），单变量仍只落在 DKtrans appId 上。protocol.json
+    //   的 ingeekAppId(9b1668a095ad05c7) 是 Ingeek SDK 初始化 appId、
+    //   sdkConfig 快照的 9e8213d97817eb44 是 M36T 车辆配置 appId，
+    //   均不是 sdkAuth 的参数。
+
+    struct MintedSession {
+        var text: String
+        var aesMaterial: String?
+        var userId: String?
+    }
+
+    private enum StspAuth {
+        static let appId = "202559382883084599"
+        static let secret = "t4z2qdut6z5qs6qpkibnk415qa0xy8rh0k2ydwxu5blyr8sfwg90vhtq4cs9ugz1"
+        static let publicKeyB64 = "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAup00Mu+ZQfjkDt44y6+MGvsbziyVOFF608hTSZtDRefLF35ghotxhZCqUfO39GBbmQtCUJt1qBAgsO8docZ2j1TV9o+3DmTcU0tetb5yDnuvBkDwbJ42UPfVA6F6Vn4I3k7QQoEl+PWJ+BhFYFckaqej2nD89ASOHKuT4EE6iSmpsSSTYpSQBp83SEgUJPoC2GhZ51YHm7Cv9AqwuIS6Af+L4tF8pKu9QvWjCpVxeG/nMzfGFXGVuV6odV1a1/CcJ9wG6M7e8W5AIoaWXa0Ua7i8ea/6u8G3S9sZ9PUBaMjkoZLtu52C6D1wSfzixJJYmHoLajG9A9nYel26RcttXwIDAQAB"
+        static let url = "https://jetour.mychery.com:86/app-vehicle/v1/appKey/sdkAuth"
+        static let apiCode = "v1/appKey/sdkAuth"
+    }
+
+    /// sdkBinding（a/h.a0 口径）：Base64(SHA-256(sdk_token UTF-8))
+    static func sdkBinding(session: Session) -> String {
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        let d = Data(session.sdkToken.utf8)
+        d.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG(d.count), &digest) }
+        return Data(digest).base64EncodedString()
+    }
+
+    private static func stspTimestamp() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        f.dateFormat = "yyyyMMddHHmmss"
+        return f.string(from: Date())
+    }
+
+    /// a/n1.n 签名：升序 k=v&（跳过 sign/空值、value trim）+
+    /// "secretKey=<secret>" → UPPER(Base64(SHA-256))
+    private static func stspSign(params: [(String, String)], secret: String) -> String {
+        var msg = ""
+        for (k, v) in params.filter({ $0.0.lowercased() != "sign" && !$0.1.isEmpty })
+                            .sorted(by: { $0.0 < $1.0 }) {
+            msg += "\(k)=\(v.trimmingCharacters(in: .whitespaces))&"
+        }
+        msg += "secretKey=\(secret)"
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        let d = Data(msg.utf8)
+        d.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG(d.count), &digest) }
+        return Data(digest).base64EncodedString().uppercased()
+    }
+
+    /// 跑一次 sdkAuth 现铸，返回全量回显文本 + 解出的会话材料。
+    static func runSdkAuth(session: Session) async -> MintedSession {
+        var text = "POST \(StspAuth.url)\n"
+        let ts = stspTimestamp()
+        let randomstr = UUID().uuidString.lowercased()
+        let rand8 = String(format: "%08d", Int.random(in: 0..<100_000_000))
+        let transationid = StspAuth.appId + ts + rand8
+        // body 明文字段序按 a0 组装序：userId, phoneSn, osType, osVersion, deviceToken
+        let bodyPlain = "{\"userId\":\"\(session.asdId)\",\"phoneSn\":\"\(identity?.deviceId ?? "")\","
+            + "\"osType\":\"IOS\",\"osVersion\":\"\(UIDevice.current.systemVersion)\",\"deviceToken\":\"\"}"
+        guard let bodyEnc = rsaPublicEncrypt(Data(bodyPlain.utf8), spkiB64: StspAuth.publicKeyB64) else {
+            return MintedSession(text: text + "ERROR: sdkAuth body RSA 加密失败", aesMaterial: nil, userId: nil)
+        }
+        let bodyB64 = bodyEnc.base64EncodedString()
+        // 签名对明文 body 计算（b0 口径），其后 body 换密文发出
+        let sign = stspSign(params: [
+            ("apiCode", StspAuth.apiCode), ("appId", StspAuth.appId), ("body", bodyPlain),
+            ("randomstr", randomstr), ("timestamp", ts), ("transationid", transationid),
+        ], secret: StspAuth.secret)
+        let reqBody = orderedJSON([
+            ("apiCode", StspAuth.apiCode), ("appId", StspAuth.appId), ("body", bodyB64),
+            ("randomstr", randomstr), ("sign", sign), ("timestamp", ts), ("transationid", transationid),
+        ])
+        text += "请求参数: apiCode=\(StspAuth.apiCode), appId=\(StspAuth.appId), timestamp=\(ts), transationid=\(transationid)\n"
+        text += "randomstr=\(randomstr), sign 长度 \(sign.count), body 密文 Base64 长度 \(bodyB64.count)\n"
+        guard let url = URL(string: StspAuth.url) else {
+            return MintedSession(text: text + "ERROR: URL 组装失败", aesMaterial: nil, userId: nil)
+        }
+        var req = URLRequest(url: url)
+        req.httpMethod = "POST"
+        req.timeoutInterval = 30
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        req.setValue(session.accessToken, forHTTPHeaderField: "Access_token")
+        req.setValue("chery", forHTTPHeaderField: "channelCode")
+        req.httpBody = Data(reqBody.utf8)
+        do {
+            let (respData, resp) = try await URLSession.shared.data(for: req)
+            guard let http = resp as? HTTPURLResponse else {
+                return MintedSession(text: text + "ERROR: 非 HTTP 响应", aesMaterial: nil, userId: nil)
+            }
+            text += "STATUS: \(http.statusCode)\n--- BODY ---\n"
+            let bodyStr = String(data: respData, encoding: .utf8) ?? "<非 UTF-8, \(respData.count) B>"
+            text += bodyStr
+            guard let obj = try? JSONSerialization.jsonObject(with: respData) as? [String: Any] else {
+                return MintedSession(text: text + "\n[sdkAuth 响应不是 JSON 对象]", aesMaterial: nil, userId: nil)
+            }
+            let errCode = (obj["errorCode"] as? String) ?? (obj["errorCode"] as? NSNumber)?.stringValue ?? ""
+            guard errCode == "200", let encB64 = obj["body"] as? String,
+                  let encData = Data(base64Encoded: encB64) else {
+                text += "\n[sdkAuth 未成功：errorCode=\(errCode.isEmpty ? "<缺失>" : errCode)，或 body 字段缺失]"
+                return MintedSession(text: text, aesMaterial: nil, userId: nil)
+            }
+            guard let plain = rsaPublicRecover(encData, spkiB64: StspAuth.publicKeyB64),
+                  let plainStr = String(data: plain, encoding: .utf8),
+                  let sessObj = try? JSONSerialization.jsonObject(with: plain) as? [String: Any] else {
+                text += "\n[sdkAuth 响应 body 公钥恢复/解密失败]"
+                return MintedSession(text: text, aesMaterial: nil, userId: nil)
+            }
+            text += "\n--- sdkAuth 解密后会话 ---\n" + plainStr
+            return MintedSession(text: text,
+                                 aesMaterial: sessObj["aesMaterial"] as? String,
+                                 userId: sessObj["userId"] as? String)
+        } catch {
+            return MintedSession(text: text + "ERROR: \(error.localizedDescription)", aesMaterial: nil, userId: nil)
+        }
+    }
+
+    // MARK: - RSA 公钥运算（sdkAuth 用）
+
+    /// 公钥加密（PKCS#1 v1.5，分块 245B）——body 加密方向，系统
+    /// SecKey 原生支持。入参为 SPKI 的 Base64，先剥头取 PKCS#1。
+    private static func rsaPublicEncrypt(_ data: Data, spkiB64: String) -> Data? {
+        guard let spki = Data(base64Encoded: spkiB64),
+              let pkcs1 = rsaPKCS1FromSPKI(spki),
+              let key = SecKeyCreateWithData(pkcs1 as CFData, [
+                  kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+                  kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
+              ] as CFDictionary, nil) else { return nil }
+        let blockSize = SecKeyGetBlockSize(key)
+        guard blockSize > 11 else { return nil }
+        var out = Data()
+        var off = 0
+        while off < data.count {
+            let n = min(blockSize - 11, data.count - off)
+            var err: Unmanaged<CFError>?
+            guard let ct = SecKeyCreateEncryptedBlock(key, .rsaEncryptionPKCS1,
+                                                      data.subdata(in: off..<(off + n)) as CFData, &err) else { return nil }
+            out += ct as Data
+            off += n
+        }
+        return out
+    }
+
+    /// 公钥恢复（服务端私钥加密 → 公钥解出）：Security 框架不提供
+    /// 公钥解密，手动 BigUInt 模幂 + PKCS#1 v1.5 type-1 去填充，
+    /// 逐 256B 块（与 a0 的块循环同口径）。
+    private static func rsaPublicRecover(_ data: Data, spkiB64: String) -> Data? {
+        guard let spki = Data(base64Encoded: spkiB64),
+              let pkcs1 = rsaPKCS1FromSPKI(spki),
+              let (n, e) = rsaModulusExponent(pkcs1: pkcs1) else { return nil }
+        let k = (n.bitLength + 7) / 8
+        guard k > 0, data.count % k == 0 else { return nil }
+        var out = Data()
+        var off = 0
+        while off < data.count {
+            let block = data.subdata(in: off..<(off + k))
+            let m = BigUInt.modExp(BigUInt(dataBE: block), e, n)
+            guard let blockBytes = m.toDataBE(length: k),
+                  let plain = pkcs1Unpad(blockBytes) else { return nil }
+            out += plain
+            off += k
+        }
+        return out
+    }
+
+    /// PKCS#1 v1.5 去填充：00 || BT(01/02) || PS || 00 || D
+    private static func pkcs1Unpad(_ block: Data) -> Data? {
+        let b = [UInt8](block)
+        guard b.count > 11, b[0] == 0x00, b[1] == 0x01 || b[1] == 0x02 else { return nil }
+        var i = 2
+        if b[1] == 0x01 { while i < b.count && b[i] == 0xFF { i += 1 } }
+        else { while i < b.count && b[i] != 0x00 { i += 1 } }
+        guard i < b.count, b[i] == 0x00, i >= 10 else { return nil }
+        return Data(b[(i + 1)...])
+    }
+
+    /// SPKI(DER) → PKCS#1 RSAPublicKey(DER)：外层 SEQ{ SEQ(alg), BITSTRING(00||pkcs1) }
+    private static func rsaPKCS1FromSPKI(_ spki: Data) -> Data? {
+        var r = DERReader(bytes: [UInt8](spki))
+        guard let outer = r.readTLV(), outer.tag == 0x30 else { return nil }
+        var inner = DERReader(bytes: outer.content)
+        guard let _ = inner.readTLV() else { return nil } // alg SEQ
+        guard let bits = inner.readTLV(), bits.tag == 0x03,
+              bits.content.first == 0x00 else { return nil }
+        return Data(bits.content.dropFirst())
+    }
+
+    /// PKCS#1 RSAPublicKey → (modulus, exponent)：SEQ{ INTEGER n, INTEGER e }
+    private static func rsaModulusExponent(pkcs1: Data) -> (BigUInt, BigUInt)? {
+        var r = DERReader(bytes: [UInt8](pkcs1))
+        guard let seq = r.readTLV(), seq.tag == 0x30 else { return nil }
+        var inner = DERReader(bytes: seq.content)
+        guard let nTLV = inner.readTLV(), nTLV.tag == 0x02,
+              let eTLV = inner.readTLV(), eTLV.tag == 0x02 else { return nil }
+        return (BigUInt(dataBE: Data(nTLV.content)), BigUInt(dataBE: Data(eTLV.content)))
+    }
+
+    /// 极简 DER TLV 读取器（sdkAuth 的 RSA 材料解析用）
+    private struct DERReader {
+        var bytes: [UInt8]
+        var pos = 0
+        mutating func readTLV() -> (tag: UInt8, content: [UInt8])? {
+            guard pos + 2 <= bytes.count else { return nil }
+            let tag = bytes[pos]; pos += 1
+            var len = Int(bytes[pos]); pos += 1
+            if len & 0x80 != 0 {
+                let nb = len & 0x7F
+                guard nb >= 1, nb <= 4, pos + nb <= bytes.count else { return nil }
+                len = 0
+                for _ in 0..<nb { len = (len << 8) | Int(bytes[pos]); pos += 1 }
+            }
+            guard pos + len <= bytes.count else { return nil }
+            let content = Array(bytes[pos..<(pos + len)])
+            pos += len
+            return (tag, content)
+        }
+    }
+
+    /// 大整数（小端 [UInt32]）：只做 RSA 公钥模幂所需的
+    /// mul/divmod（长除法）/modExp，2048 位规模足够快。
+    private struct BigUInt {
+        var limbs: [UInt32]
+        init() { limbs = [0] }
+        init(limbs: [UInt32]) { self.limbs = limbs.isEmpty ? [0] : limbs; trim() }
+        init(dataBE: Data) {
+            var ls: [UInt32] = []
+            var acc: UInt32 = 0
+            var nbits = 0
+            for byte in dataBE.reversed() {
+                acc |= UInt32(byte) << nbits
+                nbits += 8
+                if nbits == 32 { ls.append(acc); acc = 0; nbits = 0 }
+            }
+            if nbits > 0 { ls.append(acc) }
+            limbs = ls.isEmpty ? [0] : ls
+            trim()
+        }
+        mutating func trim() { while limbs.count > 1 && limbs.last == 0 { limbs.removeLast() } }
+        var isZero: Bool { limbs.allSatisfy { $0 == 0 } }
+        var bitLength: Int {
+            guard let top = limbs.last, top != 0 else { return 0 }
+            return (limbs.count - 1) * 32 + (32 - top.leadingZeroBitCount)
+        }
+        func bit(_ i: Int) -> Bool {
+            let w = i / 32
+            guard w < limbs.count else { return false }
+            return (limbs[w] >> (i % 32)) & 1 == 1
+        }
+        mutating func setBit(_ i: Int) {
+            let w = i / 32
+            while limbs.count <= w { limbs.append(0) }
+            limbs[w] |= UInt32(1) << (i % 32)
+        }
+        mutating func shl1() {
+            var carry: UInt32 = 0
+            for i in limbs.indices {
+                let c = limbs[i] >> 31
+                limbs[i] = (limbs[i] << 1) | carry
+                carry = c
+            }
+            if carry != 0 { limbs.append(carry) }
+        }
+        static func compare(_ a: BigUInt, _ b: BigUInt) -> Int {
+            if a.limbs.count != b.limbs.count { return a.limbs.count < b.limbs.count ? -1 : 1 }
+            var i = a.limbs.count - 1
+            while i >= 0 {
+                if a.limbs[i] != b.limbs[i] { return a.limbs[i] < b.limbs[i] ? -1 : 1 }
+                i -= 1
+            }
+            return 0
+        }
+        static func sub(_ a: BigUInt, _ b: BigUInt) -> BigUInt { // 需 a >= b
+            var out = [UInt32](repeating: 0, count: a.limbs.count)
+            var borrow = false
+            for i in a.limbs.indices {
+                let bv = i < b.limbs.count ? b.limbs[i] : 0
+                let (d1, o1) = a.limbs[i].subtractingReportingOverflow(bv)
+                let (d2, o2) = d1.subtractingReportingOverflow(borrow ? 1 : 0)
+                out[i] = d2
+                borrow = o1 || o2
+            }
+            return BigUInt(limbs: out)
+        }
+        static func mul(_ a: BigUInt, _ b: BigUInt) -> BigUInt {
+            if a.isZero || b.isZero { return BigUInt() }
+            var out = [UInt32](repeating: 0, count: a.limbs.count + b.limbs.count)
+            for i in a.limbs.indices {
+                var carry: UInt64 = 0
+                let av = UInt64(a.limbs[i])
+                for j in b.limbs.indices {
+                    let t = av * UInt64(b.limbs[j]) + UInt64(out[i + j]) + carry
+                    out[i + j] = UInt32(truncatingIfNeeded: t)
+                    carry = t >> 32
+                }
+                var k = i + b.limbs.count
+                while carry != 0 {
+                    let t = UInt64(out[k]) + carry
+                    out[k] = UInt32(truncatingIfNeeded: t)
+                    carry = t >> 32
+                    k += 1
+                }
+            }
+            return BigUInt(limbs: out)
+        }
+        static func divmod(_ a: BigUInt, _ m: BigUInt) -> (q: BigUInt, r: BigUInt) {
+            if compare(a, m) < 0 { return (BigUInt(), a) }
+            var q = BigUInt()
+            var r = BigUInt()
+            var i = a.bitLength - 1
+            while i >= 0 {
+                r.shl1()
+                if a.bit(i) { r.limbs[0] |= 1 }
+                if compare(r, m) >= 0 {
+                    r = sub(r, m)
+                    q.setBit(i)
+                }
+                i -= 1
+            }
+            q.trim(); r.trim()
+            return (q, r)
+        }
+        static func mulmod(_ a: BigUInt, _ b: BigUInt, _ m: BigUInt) -> BigUInt {
+            divmod(mul(a, b), m).r
+        }
+        static func modExp(_ base: BigUInt, _ e: BigUInt, _ m: BigUInt) -> BigUInt {
+            var result = BigUInt(limbs: [1])
+            let b = divmod(base, m).r
+            let bits = e.bitLength
+            var i = bits - 1
+            while i >= 0 {
+                result = mulmod(result, result, m)
+                if e.bit(i) { result = mulmod(result, b, m) }
+                i -= 1
+            }
+            return result
+        }
+        func toDataBE(length: Int) -> Data? {
+            var be = Data()
+            for limb in limbs.reversed() {
+                be.append(UInt8((limb >> 24) & 0xFF))
+                be.append(UInt8((limb >> 16) & 0xFF))
+                be.append(UInt8((limb >> 8) & 0xFF))
+                be.append(UInt8(limb & 0xFF))
+            }
+            while be.count > length && be.first == 0 { be.removeFirst() }
+            guard be.count <= length else { return nil }
+            if be.count < length { be = Data(repeating: 0, count: length - be.count) + be }
+            return be
+        }
     }
 }
