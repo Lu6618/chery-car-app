@@ -941,6 +941,24 @@ private struct SceneCarView: UIViewRepresentable {
         mat.transparencyMode = .aOne
     }
 
+    /// 瑞虎8 PRO 玻璃保真（v222）：与 applyProGlassOpacity 同款
+    /// 的双通道保险（diffuse / transparent 同图、transparency
+    /// 归 1、.aOne），但不做 alpha 重映射——虎八玻璃贴图是
+    /// 作者原生的深色玻璃观感（RGB 均值近黑、alpha 均值
+    /// 0.283、金属 0.813 / 粗糙 0），PRO 的 0.92 均值标准是按
+    /// 艾瑞泽8 PRO 自家贴图（alpha 均值 0.645）标定的，套到
+    /// 虎八头上会把玻璃抬成近不透明的浅色镜面板（Lu v221
+    /// 实机截图实证）。故虎八只落原图、作者参数整组保留；
+    /// 艾瑞泽8 PRO 仍走 applyProGlassOpacity 原路，一字不动
+    static func applyProGlassAuthored(to mat: SCNMaterial) {
+        if let img = image(fromContents: mat.diffuse.contents) {
+            mat.diffuse.contents = img
+            mat.transparent.contents = img
+        }
+        mat.transparency = 1.0
+        mat.transparencyMode = .aOne
+    }
+
     /// v205：首页主线程导入回合与组件渲染队列都会走到玻璃
     /// 重映射，静态缓存读写加锁收口（重活在锁外算，最坏
     /// 情况重复算一次，不互相踩）
@@ -2134,10 +2152,12 @@ private struct SceneCarView: UIViewRepresentable {
         /// UsdPreviewSurface 导入后本就是该模型，此为双保
         /// 险）；不带参数的选项行为与此前完全一致；
         /// ② 玻璃 M_Ext_Glass（两车型同名）：以 pristine 副本
-        /// 为底，只重映射其自带贴图的 alpha 把整体透度抬到
-        /// 艾瑞泽8 的观感带（见 SceneCarView
-        /// .applyProGlassOpacity）；贴图本体、alpha 的图内分
-        /// 布、金属度 / 粗糙度等作者参数不动。
+        /// 为底处理透度——艾瑞泽8 PRO 重映射其自带贴图的
+        /// alpha 把整体透度抬到艾瑞泽8 的观感带（见
+        /// SceneCarView.applyProGlassOpacity）；瑞虎8 PRO
+        /// 自带贴图已是作者定版的深色玻璃，v222 起只落原图
+        /// 保真、不重映射（见 applyProGlassAuthored）。两路
+        /// 的贴图本体内分布、金属度 / 粗糙度等作者参数不动。
         /// 其余材质一律 pristine 原样复制换新（重建式、无累
         /// 积状态，与非 PRO 同纪律）；车牌几何整跳过（PRO 材
         /// 质归 applyProPlateTexture，同艾瑞泽8 的 chepai 口
@@ -2179,7 +2199,14 @@ private struct SceneCarView: UIViewRepresentable {
                         }
                         paintMats.append(m)
                     } else if name.contains("m_ext_glass"), !deferGlass {
-                        SceneCarView.applyProGlassOpacity(to: m)
+                        // v222：玻璃处理按车型分流——瑞虎8 PRO
+                        // 保作者原图（applyProGlassAuthored），
+                        // 艾瑞泽8 PRO 维持 0.92 重映射原路
+                        if modelKind == .tiggo8pro {
+                            SceneCarView.applyProGlassAuthored(to: m)
+                        } else {
+                            SceneCarView.applyProGlassOpacity(to: m)
+                        }
                     }
                     return m
                 }
@@ -2205,7 +2232,12 @@ private struct SceneCarView: UIViewRepresentable {
                 guard let geo = node.geometry else { continue }
                 for m in geo.materials
                 where (m.name ?? "").lowercased().contains("m_ext_glass") {
-                    SceneCarView.applyProGlassOpacity(to: m)
+                    // v222：与 rebuildProAppearance 同口径分流
+                    if modelKind == .tiggo8pro {
+                        SceneCarView.applyProGlassAuthored(to: m)
+                    } else {
+                        SceneCarView.applyProGlassOpacity(to: m)
+                    }
                 }
             }
             // v207 二分：车牌装饰停用期间返回空（玻璃重映射
