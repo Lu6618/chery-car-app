@@ -42,12 +42,25 @@ import UIKit
 ///   AppId 头、令牌滚动等）不动。每步新增请求回显（信封明文
 ///   全显 + parameters 密文 hex + 日期/签名/Nonce 实值；令牌
 ///   类只显长度），字段级拒绝可直接肉眼对账。
+/// · v216：v215 真机三件套已是真值（Date=当天 yyyyMMdd、
+///   Signature 按公式现算、Nonce 96 位 hex）仍四步 908。
+///   签名公式本身已对抓包 125 号请求复算验真，但抓包签名
+///   的 secretKey 是按 **iOS 官方 appId cb54653a1e3d6f6e**
+///   派生的，v215 却按安卓 ingeekAppId 9b1668a095ad05c7
+///   派生——若服务端按本通道登记的 appId 验签（而非按请求
+///   头现推），908 即验签失败的表象。本版单变量翻转：
+///   AppId 头与签名派生入参同改 cb54653a1e3d6f6e，其余
+///   一字不动。判读：脱 908 = 服务端按 iOS appId 验签
+///   坐实；仍 908 = 此变量排除，下一嫌疑是 Authorization
+///   形态与三件套校验的耦合。
 ///
 /// 头组逐项（generateHeaders 定版，op 102/00/01/62 同形态，
 /// accessSessionId 全链 ""）：Content-type=application/json、
 /// Service-Type=vck.service、User-Agent=vck.product.1.0、
-/// AppId=9b1668a095ad05c7（protocol.json 的 ingeekAppId，SDK
-/// 初始化 appId）、CompanyId/App-Session 空则 "0000"、
+/// AppId=cb54653a1e3d6f6e（iOS 官方 appId；v214/v215 曾用
+/// 星粉 protocol.json 的 ingeekAppId 9b1668a095ad05c7，
+/// v216 翻转，见上方 v216 段）、CompanyId/App-Session
+/// 空则 "0000"、
 /// X-Ingeek-UserId=会话 dtspId、X-Ingeek-DeviceId=本次全新
 /// deviceId、Cookie="userid=<dtspId>; usersig=<sdk_token>"、
 /// X-Ingeek-RootId 按公式现算（"default"+毫秒+"-"+userId+"-"+
@@ -77,9 +90,10 @@ import UIKit
 /// 既有设备身份/钥匙材料；userId/mobileNo/deviceId/taUUID/
 /// teeUUID 整链同一套元组。
 enum DkProbe {
-    /// AppId 头：Ingeek SDK 初始化 appId（星粉 protocol.json 的
-    /// ingeekAppId），全链固定。
-    static let ingeekAppId = "9b1668a095ad05c7"
+    /// AppId 头：v216 起改用 iOS 官方 appId（2026-11-28 抓包
+    /// 定版），全链固定；签名 secretKey 由此值派生（secretKey()
+    /// 取本常量），头与签名同源单变量。
+    static let ingeekAppId = "cb54653a1e3d6f6e"
 
     private static let endpoint = "https://cloudrivechery.mychery.com/cheryAppData/DKtrans/business"
     private static let aesKey = "1234567887654321"
