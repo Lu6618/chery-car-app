@@ -1,30 +1,27 @@
 import SwiftUI
 import UIKit
 
-/// 蓝牙钥匙领证探针页（v211，实验）：验证 DKtrans 领证是否按请求
-/// appId 查 CA 配置——星粉（M36T 项目 appId）能领到艾瑞泽8 的钥匙、
-/// 官方 appId（M1E）此前实测 op 62 回 3003。本页用当前账号会话 +
-/// 一把全新设备身份（进程内生成、与官方 App 的既有钥匙互不影响），
-/// 两个 appId 各跑一遍 op 00 → 01 → 62，服务端原始响应完整回显，
-/// 截图即可判读。本页只验领证一步，不做蓝牙连接/开锁。
+/// 蓝牙钥匙领证探针页（v211 起的实验页；v214 改版）：按 Ingeek
+/// SDK 首次铸令牌的原厂形态验证 DKtrans 领证——本页生成一把
+/// 全新设备身份（与奇瑞官方 App 里的钥匙互不影响），依次发
+/// op 102（版本协商）→ op 00（以当前会话 sdk_token 原文作过门
+/// 凭据、从响应头铸 VCK 令牌）→ op 01（建钥匙记录）→ op 62
+/// （申请签发），只验证「领证」这一步能不能过；不做蓝牙连接、
+/// 不开锁。每次调用的服务端原始响应完整回显，截图即可判读。
 struct BleKeyProbeView: View {
     @EnvironmentObject private var store: AppStore
-    @State private var running: String?
-    @State private var resultA: String?
-    @State private var resultB: String?
-    @State private var copiedTag: String?
+    @State private var running = false
+    @State private var result: String?
+    @State private var copied = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 introCard
                 identityCard
-                probeButtons
-                if let resultA {
-                    resultCard(tag: "A", title: "探针 A：星粉 appId（\(DkProbe.appIdXingfen)）", text: resultA)
-                }
-                if let resultB {
-                    resultCard(tag: "B", title: "探针 B：官方 appId（\(DkProbe.appIdOfficial)）", text: resultB)
+                probeButton
+                if let result {
+                    resultCard(text: result)
                 }
             }
             .padding(.horizontal, Space.pagePad)
@@ -40,7 +37,7 @@ struct BleKeyProbeView: View {
             Text("实验探针：验证领证通道")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-            Text("本页生成一把全新的设备身份（与奇瑞官方 App 里的钥匙互不影响），先向 STSP 网关 sdkAuth 用当前会话现场铸造一份会话，再分别用两个 appId 向奇瑞 DKtrans 服务申请数字钥匙证书，只验证「领证」这一步能不能过；不做蓝牙连接、不开锁。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
+            Text("本页生成一把全新的设备身份（与奇瑞官方 App 里的钥匙互不影响），按 Ingeek SDK 首次铸令牌的原厂形态向奇瑞 DKtrans 服务申请数字钥匙证书：先 op 102 版本协商，再用当前会话的 sdk_token 原文作 op 00 的过门凭据、从响应头铸出 VCK 令牌，然后建钥匙记录、申请签发。只验证「领证」这一步能不能过；不做蓝牙连接、不开锁。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(4)
@@ -81,19 +78,48 @@ struct BleKeyProbeView: View {
             rowDivider
             StatusRow(label: "userid", value: store.session?.dtspId ?? "-")
             rowDivider
-            StatusRow(label: "app-token", value: store.session.map { "sdkToken · 长 \($0.sdkToken.count) · 到期 \($0.sdkExpire)" } ?? "-")
+            StatusRow(label: "sdk_token", value: store.session.map { "长 \($0.sdkToken.count) · 到期 \($0.sdkExpire)" } ?? "-")
             rowDivider
-            StatusRow(label: "authorization", value: "sdkAuth 现铸（v213）· 点探针后见自检段")
+            StatusRow(label: "authorization", value: "op 00 现铸（SDK 首次形态）· 点探针后见自检段")
         }
     }
 
-    // MARK: - 探针按钮
+    // MARK: - 探针按钮（单配置：SDK 首次铸令牌形态）
 
-    private var probeButtons: some View {
+    private var probeButton: some View {
         VStack(spacing: 12) {
-            probeButton(tag: "A", title: "探针 A：星粉 appId", appId: DkProbe.appIdXingfen, accent: true)
-            probeButton(tag: "B", title: "探针 B：官方 appId（对照组）", appId: DkProbe.appIdOfficial, accent: false)
-            Text("每个探针先调 sdkAuth 现铸会话，再依次发 op 00（取令牌）→ op 01（建钥匙记录）→ op 62（申请签发）；两个探针共用同一把设备身份，唯一变量是 DKtrans 的 appId。")
+            Button {
+                runProbe()
+            } label: {
+                HStack(spacing: 10) {
+                    if running {
+                        ProgressView().scaleEffect(0.85)
+                    } else {
+                        Image(systemName: "key.fill")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    Text(running ? "正在请求 DKtrans…" : "开始探针")
+                        .font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Text(DkProbe.ingeekAppId)
+                        .font(.system(size: 11, design: .monospaced))
+                        .opacity(0.75)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .padding(.horizontal, 16)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(hex: 0x25B465), Color(hex: 0x1D9D57)],
+                                             startPoint: .top, endPoint: .bottom))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(PressableButtonStyle())
+            .disabled(running || missingPrecondition != nil)
+            .opacity(missingPrecondition != nil ? 0.45 : 1)
+            Text("探针链依次发 op 102（版本协商）→ op 00（取令牌）→ op 01（建钥匙记录）→ op 62（申请签发）；op 00 的过门凭据是当前会话 sdk_token 原文，VCK 令牌从 op 00 响应头铸出、后续滚动换用。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(3)
@@ -102,59 +128,19 @@ struct BleKeyProbeView: View {
         .padding(.top, 22)
     }
 
-    private func probeButton(tag: String, title: String, appId: String, accent: Bool) -> some View {
-        Button {
-            runProbe(tag: tag, appId: appId)
-        } label: {
-            HStack(spacing: 10) {
-                if running == tag {
-                    ProgressView().scaleEffect(0.85)
-                } else {
-                    Image(systemName: "key.fill")
-                        .font(.system(size: 14, weight: .semibold))
-                }
-                Text(running == tag ? "正在请求 DKtrans…" : title)
-                    .font(.system(size: 15, weight: .semibold))
-                Spacer()
-                Text(appId)
-                    .font(.system(size: 11, design: .monospaced))
-                    .opacity(0.75)
-            }
-            .foregroundStyle(accent ? .white : Color.softWhite)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
-            .padding(.horizontal, 16)
-            .background(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .fill(accent
-                        ? LinearGradient(colors: [Color(hex: 0x25B465), Color(hex: 0x1D9D57)],
-                                         startPoint: .top, endPoint: .bottom)
-                        : LinearGradient(colors: [Color.tile, Color.tile],
-                                         startPoint: .top, endPoint: .bottom))
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-        }
-        .buttonStyle(PressableButtonStyle())
-        .disabled(running != nil || missingPrecondition != nil)
-        .opacity(missingPrecondition != nil ? 0.45 : 1)
-    }
-
-    private func runProbe(tag: String, appId: String) {
+    private func runProbe() {
         guard let session = store.session else { return }
-        running = tag
+        running = true
         Task {
-            let text = await DkProbe.runProbe(appId: appId,
-                                              label: tag == "A" ? "A（星粉 appId）" : "B（官方 appId）",
-                                              session: session)
-            if tag == "A" { resultA = text } else { resultB = text }
-            running = nil
+            result = await DkProbe.runProbe(session: session)
+            running = false
         }
     }
 
     // MARK: - 结果卡
 
-    private func resultCard(tag: String, title: String, text: String) -> some View {
-        groupCard(title) {
+    private func resultCard(text: String) -> some View {
+        groupCard("探针结果（SDK 首次铸令牌形态）") {
             VStack(alignment: .leading, spacing: 10) {
                 Text(text)
                     .font(.system(size: 11, design: .monospaced))
@@ -163,16 +149,16 @@ struct BleKeyProbeView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 Button {
                     UIPasteboard.general.string = text
-                    copiedTag = tag
+                    copied = true
                     Task {
                         try? await Task.sleep(nanoseconds: 1_600_000_000)
-                        if copiedTag == tag { copiedTag = nil }
+                        copied = false
                     }
                 } label: {
                     HStack(spacing: 5) {
-                        Image(systemName: copiedTag == tag ? "checkmark" : "doc.on.doc")
+                        Image(systemName: copied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 12, weight: .semibold))
-                        Text(copiedTag == tag ? "已复制" : "复制全部")
+                        Text(copied ? "已复制" : "复制全部")
                             .font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(Color.mint)
