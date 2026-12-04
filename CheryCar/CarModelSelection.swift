@@ -27,17 +27,20 @@ enum CarModelKind: String, CaseIterable {
 
     /// CDN 期望字节数（下载落盘与缓存命中的双重校验值，与图床仓
     /// 里实际文件逐字节对齐：arrizo8 10,991,055；tiggo8
-    /// 8,331,755；arrizo8pro 14,455,945——v199 换装官方 GLB 全量
-    /// 直转版（424,608 面、未减面），v201 再覆写一版：给全部
-    /// 128 个 mesh 补写 subdivisionScheme=none（原版缺失、USD
-    /// 默认 catmullClark，导入器把 43 万面当待细分曲面求值是
-    /// PRO 导入楔死/巨慢的文件侧根因；与上一版只差这一处标
-    /// 记，几何/材质/贴图/动画组逐项校验一致）
+    /// 8,331,755；arrizo8pro 14,418,379——v199 换装官方 GLB 全量
+    /// 直转版（未减面），v201 覆写 subdivisionScheme 修复版
+    /// （全部 mesh 补写 =none，治导入楔死），v202 再覆写 v2：
+    /// 全部 UV 做 V 翻转（glTF 与 USD 的 V 原点约定相反、直转
+    /// 时漏翻，全车贴图曾上下颠倒采样——车漆鬼影/车牌倒置/
+    /// 明暗错位同根）+ 删除把包围盒撑到 8.18m 的地面阴影面
+    /// prim（车体真实包围盒 2.110×1.498×4.779m，归一化显示随
+    /// 之放大）；面数 430,498、17 个动画组与本地变换、剩余
+    /// 17 张贴图与源 GLB 逐项校验一致）
     var expectedBytes: Int {
         switch self {
         case .arrizo8: return 10_991_055
         case .tiggo8: return 8_331_755
-        case .arrizo8pro: return 14_455_945
+        case .arrizo8pro: return 14_418_379
         }
     }
 
