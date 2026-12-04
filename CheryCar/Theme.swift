@@ -187,7 +187,9 @@ enum BgPalette {
 }
 
 /// 车身颜色（官方艾瑞泽8高能版车漆，共 6 色：钻石银 / 珍珠白 / 石墨黑 / 晶钻灰 / 翡翠绿 / 玛瑙红）。
-/// 模型的车漆为 multiply 染色，取值 ≈ 目标漆色。用户在「我的 → 外观」选择，存 app.paintChoice，默认钻石银。
+/// 模型的车漆为 multiply 染色，取值 ≈ 目标漆色。v220 起选择按展示车型分开管理
+///（CarPaintPalette，本枚举退为各种型色表的种子 + 旧全局键 app.paintChoice 的
+/// 迁移来源）；current 读的仍是旧全局键，仅供 CarPaintPalette 迁移命中用。
 enum PaintChoice: String, CaseIterable {
     case silver, pearlWhite, graphiteBlack, crystalGrey, emerald, agateRed
 

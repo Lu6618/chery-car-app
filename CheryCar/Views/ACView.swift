@@ -25,7 +25,7 @@ struct ACView: View {
     // v205：氛围灯移除——ambient 恒 .off（见 appearance），订阅一并删除
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
-    @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
+    // 车漆（v220 起分车型）：内饰视角恒用艾瑞泽8 模型，读其色表
     @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
@@ -73,7 +73,7 @@ struct ACView: View {
             if case .ready = modelStore.phase(for: .arrizo8) {
                 InteriorSceneView(
                     bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
-                    paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
+                    paint: CarPaintPalette.uiColor(for: .arrizo8),
                     appearance: appearance,
                     airflowOn: airRunning)
             } else {

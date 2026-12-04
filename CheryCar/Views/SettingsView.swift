@@ -39,7 +39,11 @@ struct SettingsView: View {
     let go: (ShellPage) -> Void
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
-    @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
+    /// 车漆选择（v220 起分车型，CarPaintPalette）：当前生效车型
+    /// 的选中色 id 镜像——真实存储在 app.paintChoice.<kind>，
+    /// 本镜像只供本页色圈高亮与预览刷新，进页 / 切换展示车型
+    /// 时从色表回填
+    @State private var paintSelID = ""
     @AppStorage("app.plateNumber") private var plateNumber = ""
     @AppStorage("app.modelScale") private var modelScale = 1.25
     @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
@@ -1048,7 +1052,7 @@ struct SettingsView: View {
                     } else {
                         WidgetCarPosePreview(
                             modelURL: url,
-                            paint: (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor,
+                            paint: CarPaintPalette.uiColor(for: poseKind),
                             plate: posePlate,
                             appearance: poseAppearance,
                             lightCount: lightCount,
@@ -1186,7 +1190,7 @@ struct SettingsView: View {
     private func renderPoseProduct(yaw: Double, pitch: Double) {
         // v154：只认艾瑞泽8 自身缓存；未就绪直接跳过（组件保持旧图）
         guard let url = poseKind.modelURL() else { return }
-        let paint = (PaintChoice(rawValue: paintChoice) ?? .silver).uiColor
+        let paint = CarPaintPalette.uiColor(for: poseKind)
         let plate = posePlate
         let appearance = poseAppearance
         let lights = lightCount
@@ -1255,16 +1259,24 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 车身颜色（官方 6 色）
+    // MARK: 车身颜色（v220 起分车型：只列当前生效车型的色表，
+    // 选择按车型分别记忆，见 CarPaintPalette）
 
     private var paintCard: some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 6), spacing: 8) {
-            ForEach(PaintChoice.allCases, id: \.rawValue) { choice in
-                swatch(ui: choice.uiColor, label: choice.label, size: 36,
-                       selected: paintChoice == choice.rawValue) {
-                    paintChoice = choice.rawValue
+            ForEach(CarPaintPalette.options(for: resolvedModelKind)) { option in
+                swatch(ui: option.uiColor, label: option.name, size: 36,
+                       selected: paintSelID == option.id) {
+                    CarPaintPalette.select(option.id, for: resolvedModelKind)
+                    paintSelID = option.id
                 }
             }
+        }
+        .onAppear {
+            paintSelID = CarPaintPalette.selectedOption(for: resolvedModelKind).id
+        }
+        .onChange(of: displayModelOverride) { _, _ in
+            paintSelID = CarPaintPalette.selectedOption(for: resolvedModelKind).id
         }
     }
 

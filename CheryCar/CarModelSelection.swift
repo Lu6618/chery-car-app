@@ -1,26 +1,36 @@
 import Foundation
+import UIKit
 
-/// 展示车型（v199 起三车型）：艾瑞泽8（Sketchfab 社区模型）、
-/// 瑞虎8（Sketchfab 社区模型）与艾瑞泽8 PRO（奇瑞官方车模，
-/// 全量原版 + 官方动画参数驱动），均为在线下载 + 本地缓存，
-/// 不进安装包。展示哪辆由 displayKind 决定：登录会话的车型名
-/// 自动识别 + 设置页手动覆盖（app.displayModelOverride）——
-/// 展示与控制分离，车控目标永远是账号实际绑定的车辆，与本
-/// 文件的展示选择无关。
+/// 展示车型（v199 起三车型，v220 增至四车型）：艾瑞泽8
+///（Sketchfab 社区模型）、瑞虎8（Sketchfab 社区模型）、
+/// 艾瑞泽8 PRO（奇瑞官方车模，全量原版 + 官方动画参数驱动）
+/// 与瑞虎8 PRO（懂车帝官方车模 + 官方动画参数驱动），均为
+/// 在线下载 + 本地缓存，不进安装包。展示哪辆由 displayKind
+/// 决定：登录会话的车型名自动识别 + 设置页手动覆盖
+///（app.displayModelOverride）——展示与控制分离，车控目标
+/// 永远是账号实际绑定的车辆，与本文件的展示选择无关。
 /// 艾瑞泽8 PRO 的全部配置款共用同一车身造型，一律映射到
 /// 同一个 .arrizo8pro 模型，不按配置款拆分。
 enum CarModelKind: String, CaseIterable {
     case arrizo8
     case tiggo8
     case arrizo8pro
+    case tiggo8pro
 
     var displayName: String {
         switch self {
         case .arrizo8: return "艾瑞泽8"
         case .tiggo8: return "瑞虎8"
         case .arrizo8pro: return "艾瑞泽8 PRO"
+        case .tiggo8pro: return "瑞虎8 PRO"
         }
     }
+
+    /// 重型官方模型（pxr 直转、数十万面）：导入必须走主线程
+    /// 防砖回合、渲染规格降载、官方枢轴 + 参数表驱动——与
+    /// 艾瑞泽8 PRO 同制（v220 起瑞虎8 PRO 同入此列）。轻型
+    /// 社区模型（艾瑞泽8 / 瑞虎8）维持后台导入 + 合成 rig
+    var usesProPipeline: Bool { self == .arrizo8pro || self == .tiggo8pro }
 
     /// 缓存文件名（Application Support/models/ 下，与旧包内名一致）
     var cacheFileName: String { "\(rawValue).usdz" }
@@ -37,17 +47,31 @@ enum CarModelKind: String, CaseIterable {
     /// 之放大）；v203 再覆写 v3：仅车牌贴图抹掉「懂车帝」
     /// 三字（其余条目与 v2 逐字节一致）；面数 430,498、17 个
     /// 动画组与本地变换、剩余贴图与源 GLB 逐项校验一致）
+    /// tiggo8pro 13,171,139——v220 换装懂车帝官方 GLB（car_id
+    /// 91255 瑞虎8 PRO 2024 冠军版 290T mid 档，meshopt 解码后
+    /// pxr 直转）：391,218 面、16 贴图（原 17 减地面阴影贴图）、
+    /// 车体包围盒 2.056×1.746×4.744m、删 CarShadow prim、
+    /// subdivisionScheme 全 =none、UV V 翻转、车牌图集里的黄
+    /// 色「懂车帝」牌已在贴图内涂改为标准蓝牌底
     var expectedBytes: Int {
         switch self {
         case .arrizo8: return 10_991_055
         case .tiggo8: return 8_331_755
         case .arrizo8pro: return 14_405_131
+        case .tiggo8pro: return 13_171_139
         }
+    }
+
+    /// CDN 上的文件名（与缓存文件名分离）：tiggo8pro 的图床仓
+    /// 里还躺着旧的无贴图 3D66 版 tiggo8pro.usdz（不引用、不
+    /// 覆盖），官方版另名 tiggo8pro-v2.usdz；其余车型两名一致
+    var remoteFileName: String {
+        self == .tiggo8pro ? "tiggo8pro-v2.usdz" : cacheFileName
     }
 
     /// CDN 下载地址（Lu6618/tubiao 图床仓经 gh-proxy 反代的固定地址）
     var remoteURL: URL {
-        URL(string: "\(K.cdnFilePrefix)\(cacheFileName)")!
+        URL(string: "\(K.cdnFilePrefix)\(remoteFileName)")!
     }
 
     /// 全部下载源（v171 多源兜底，按序尝试）：gh-proxy 优先，
@@ -55,8 +79,8 @@ enum CarModelKind: String, CaseIterable {
     /// 哪个源给的字节不对都不落盘）
     var remoteURLs: [URL] {
         [remoteURL,
-         URL(string: "https://raw.githubusercontent.com/Lu6618/tubiao/main/file/\(cacheFileName)")!,
-         URL(string: "https://cdn.jsdelivr.net/gh/Lu6618/tubiao@main/file/\(cacheFileName)")!]
+         URL(string: "https://raw.githubusercontent.com/Lu6618/tubiao/main/file/\(remoteFileName)")!,
+         URL(string: "https://cdn.jsdelivr.net/gh/Lu6618/tubiao@main/file/\(remoteFileName)")!]
     }
 
     /// 本车型的模型文件（v154 起只认 ModelStore 的本地缓存：
@@ -71,6 +95,7 @@ enum CarModelKind: String, CaseIterable {
     static func from(url: URL) -> CarModelKind {
         switch url.lastPathComponent {
         case "arrizo8pro.usdz": return .arrizo8pro
+        case "tiggo8pro.usdz": return .tiggo8pro
         case "tiggo8.usdz": return .tiggo8
         default: return .arrizo8
         }
@@ -83,9 +108,10 @@ enum CarModelKind: String, CaseIterable {
     /// 自动规则（Lu 定版）：待扫名字串（carName + modelLine）拼
     /// 接、去掉全部空格、大写后比对——① 含「艾瑞泽8PRO」→
     /// .arrizo8pro（PRO 全部配置款共用一个车身一个模型）；
-    /// ② 含「瑞虎」→ .tiggo8（一律不命中 PRO：车系锚定，只认
-    /// 「艾瑞泽8PRO」连写，不拿 "8 PRO" 子串乱配）；③ 其余
-    /// .arrizo8。
+    /// ② 含「瑞虎8PRO」→ .tiggo8pro（v220 新增，必须排在
+    /// 通配「瑞虎」之前）；③ 含「瑞虎」→ .tiggo8（一律不命中
+    /// 艾瑞泽 PRO：车系锚定，只认「艾瑞泽8PRO」连写，不拿
+    /// "8 PRO" 子串乱配）；④ 其余 .arrizo8。
     static func displayKind(carName: String, modelLine: String) -> CarModelKind {
         if let override = UserDefaults.standard.string(forKey: "app.displayModelOverride"),
            let kind = CarModelKind(rawValue: override) {
@@ -95,19 +121,21 @@ enum CarModelKind: String, CaseIterable {
             .filter { !$0.isWhitespace }
             .uppercased()
         if squashed.contains("艾瑞泽8PRO") { return .arrizo8pro }
+        if squashed.contains("瑞虎8PRO") { return .tiggo8pro }
         if squashed.contains("瑞虎") { return .tiggo8 }
         return .arrizo8
     }
 }
 
-/// PRO 导入防砖（v201）：PRO 的导入回合在主线程同步跑（见
-/// CarShowcase 的 PRO 延迟回合），回合开始前落盘标记、导入
-/// 完成即清。若进程死在回合里（导入楔死后被系统/用户杀掉），
-/// 标记留存，下次冷启在 CheryCarApp.init 里检出：把展示车型
-/// 手动覆盖清回自动识别，并在首页留一条可见提示——保证
-/// 「一切到 PRO 就卡死、重进还卡在启动页」的落盘即砖永不
-/// 重现（v200 实测死法：覆盖值落盘后每次冷启都直奔 PRO
-/// 导入、冻在启动图上，连改回去的机会都没有）
+/// PRO 导入防砖（v201）：重型官方模型（usesProPipeline）的导入
+/// 回合在主线程同步跑（见 CarShowcase 的主线程延迟回合），回合
+/// 开始前落盘标记、导入完成即清。若进程死在回合里（导入楔死后
+/// 被系统/用户杀掉），标记留存，下次冷启在 CheryCarApp.init 里
+/// 检出：把展示车型手动覆盖清回自动识别，并在首页留一条可见
+/// 提示——保证「一切到重型模型就卡死、重进还卡在启动页」的落
+/// 盘即砖永不重现（v200 实测死法：覆盖值落盘后每次冷启都直奔
+/// PRO 导入、冻在启动图上，连改回去的机会都没有）。机制本身
+/// 与车型无关：v220 起瑞虎8 PRO 走同一回合、同一标记兜底
 enum ProImportGuard {
     private static let flagKey = "cherycar.proImportInFlight"
     private static let noticeKey = "cherycar.proImportFallbackNotice"
@@ -139,5 +167,70 @@ enum ProImportGuard {
         guard UserDefaults.standard.bool(forKey: noticeKey) else { return false }
         UserDefaults.standard.set(false, forKey: noticeKey)
         return true
+    }
+}
+
+/// 车身颜色·分车型表（v220，Lu 定：车漆按展示车型分开管理）。
+/// 每款展示车型一张自己的色表：设置页「车身颜色」只渲染当前
+/// 生效车型（displayKind，含手动覆盖）的表；选择按车型分别
+/// 记忆（键 app.paintChoice.<kind>），切走再切回恢复该车型上
+/// 次的选择；某车型从未选过时，先按旧全局键 app.paintChoice
+/// （PaintChoice）以 hex 命中本表迁移一次，仍不命中则用表首
+/// 项（= 该车型原厂色）。染色通道只读本表给出的颜色（首页 /
+/// 空调内饰 / 组件渲染 / 姿态预览同一口径）。
+/// ⚠️ 表内色值目前是种子值（各车型沿用至今的定版调色盘 +
+/// 瑞虎8 PRO 的原厂白），Lu 后续会逐车型给官方漆色参数——
+/// 届时只改本表的 hex / 名称，逻辑不动。
+struct CarPaintOption: Identifiable {
+    let id: String
+    let name: String
+    let hex: UInt32
+    var uiColor: UIColor { UIColor(hex: hex) }
+}
+
+enum CarPaintPalette {
+    /// 至今全 App 共用的定版 6 色（PaintChoice 同源，id 沿用其
+    /// rawValue，保证旧全局选择按 hex 迁移时逐项命中）
+    private static let standard: [CarPaintOption] = PaintChoice.allCases.map {
+        CarPaintOption(id: $0.rawValue, name: $0.label, hex: $0.hex)
+    }
+
+    /// 分车型色表（唯一数据源；增删颜色只动这里）
+    static func options(for kind: CarModelKind) -> [CarPaintOption] {
+        switch kind {
+        case .arrizo8, .tiggo8, .arrizo8pro:
+            return standard
+        case .tiggo8pro:
+            // 原厂色居首：官方 GLB 的 Car_Paint 无底色贴图、无
+            // baseColorFactor，出厂渲染即近白色；其后接定版 6
+            // 色里的 5 色（珍珠白与原厂白近重，不重复列）
+            return [CarPaintOption(id: "factoryWhite", name: "原厂白",
+                                   hex: 0xEDEEF0)]
+                + standard.filter { $0.id != PaintChoice.pearlWhite.rawValue }
+        }
+    }
+
+    static func storageKey(for kind: CarModelKind) -> String {
+        "app.paintChoice.\(kind.rawValue)"
+    }
+
+    /// 当前生效颜色：本车型记忆 → 旧全局选择迁移 → 表首（原厂）
+    static func selectedOption(for kind: CarModelKind) -> CarPaintOption {
+        let opts = options(for: kind)
+        if let id = UserDefaults.standard.string(forKey: storageKey(for: kind)),
+           let hit = opts.first(where: { $0.id == id }) {
+            return hit
+        }
+        let legacyHex = PaintChoice.current.hex
+        if let hit = opts.first(where: { $0.hex == legacyHex }) { return hit }
+        return opts[0]
+    }
+
+    static func select(_ id: String, for kind: CarModelKind) {
+        UserDefaults.standard.set(id, forKey: storageKey(for: kind))
+    }
+
+    static func uiColor(for kind: CarModelKind) -> UIColor {
+        selectedOption(for: kind).uiColor
     }
 }

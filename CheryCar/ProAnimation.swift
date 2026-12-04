@@ -1,21 +1,30 @@
 import Foundation
 import SceneKit
 
-/// 艾瑞泽8 PRO 官方动画参数表（v199）：官方 GLB 自带 17 条动画
-/// 的全量关键帧（离线从 GLB samplers 逐帧实测提取，见工程外
-/// ANIMATION-MAP.md）。App 不播 USD 时间采样动画——clip 本质
-/// 是「目标节点 local TRS 随轨道时间的绝对值表」，本表解码后
-/// 由 Coordinator 的 PRO 分支按车辆状态的 progress 采样驱动：
-/// 平移 lerp、旋转 slerp、缩放永不驱动（保留节点导入时的
-/// rest scale，尤其右门组 Door_RB / Door_RF 的 (−1,−1,−1)
-/// 镜像 scale 绝不能被动画值覆盖）。
+/// 官方动画参数表（v199 艾瑞泽8 PRO / v220 瑞虎8 PRO）：官方
+/// GLB 自带动画的全量关键帧（离线从 GLB samplers 逐帧实测提
+/// 取）。App 不播 USD 时间采样动画——clip 本质是「目标节点
+/// local TRS 随轨道时间的绝对值表」，本表解码后由
+/// Coordinator 的官方管线分支按车辆状态的 progress 采样驱
+/// 动：平移 lerp、旋转 slerp、缩放永不驱动（保留节点导入时
+/// 的 rest scale，尤其右门组的镜像 scale 绝不能被动画值
+/// 覆盖）。
 /// 轨道时间为秒（归一化自首采样点），progress 口径：门 /
 /// 后视镜 / 后备箱 0…1、车窗 = 状态比例（0 / 0.26 / 0.78）、
-/// 天窗三态映射到轨道时间 0 / 0.3333 / 1.5 秒再除以时长。
+/// 天窗三态映射到轨道时间再除以时长（映射点按车型不同：
+/// PRO 0 / 0.3333 / 1.5 秒；瑞虎8 PRO 的官方轨道是滑移 + 同
+/// 步微翘的单一耦合运动、无独立翘起停点，取 0 / 0.5 / 1.5）。
+/// v220 泛化：参数表按车型各一份（arrizo8pro / tiggo8pro
+/// 两个 JSON，clip 名在两表间重叠，必须按当前车型取表）；
+/// 一条 clip 可同时驱动多个节点（瑞虎8 PRO 后备箱 = 盖体 +
+/// 四段撑杆，各节点独立通道），故 Clip = 时长 + 若干
+/// (节点名, 轨道) 绑定；PRO 的 JSON 是单目标形状（clip 级
+/// target + channels），解码时统一折成单绑定 Clip。
 enum ProAnimationTable {
 
-    /// 一条 clip 的可驱动轨道（只装 drive=true 的平移 / 旋转
-    /// 通道；两通道键时各自独立，采样时用同一轨道时间）
+    /// 一条 clip 里单个目标节点的可驱动轨道（只装 drive=true
+    /// 的平移 / 旋转通道；两通道键时各自独立，采样时用同一
+    /// 轨道时间）
     struct Track {
         /// clip 时长（秒）：门 / 把手 / 油箱盖 1.0，窗 / 镜 /
         /// 天窗 / 后备箱 1.5
@@ -28,66 +37,117 @@ enum ProAnimationTable {
         var rotationStep: Bool
     }
 
-    // MARK: JSON 形状（与 arrizo8pro-animation-parameters.json 对齐）
-
-    private struct FileShape: Decodable {
-        struct Clip: Decodable {
-            struct Channel: Decodable {
-                let path: String
-                let interpolation: String
-                let drive: Bool
-                let times: [Double]
-                let values: [[Double]]
-            }
-            let name: String
-            let durationSeconds: Double
-            let channels: [Channel]
-        }
-        let clips: [Clip]
+    /// 一条 clip：时长 + 目标节点绑定组（PRO 恒单绑定；瑞虎
+    /// 8 PRO 后备箱 5 绑定，其余单绑定）
+    struct Clip {
+        var duration: Float
+        var bindings: [(name: String, track: Track)]
     }
 
-    /// 全表（按 clip 名索引）：包内 JSON 缺失 / 解码失败时为空
-    /// 表——PRO 分支据此整体 no-op（模型静态展示，不崩）
-    static let tracks: [String: Track] = load()
+    // MARK: JSON 形状（与 *-animation-parameters.json 对齐）
 
-    static func track(_ clip: String) -> Track? { tracks[clip] }
+    private struct FileShape: Decodable {
+        struct Channel: Decodable {
+            let path: String
+            let interpolation: String
+            let drive: Bool
+            let times: [Double]
+            let values: [[Double]]
+        }
+        struct NodeEntry: Decodable {
+            struct Target: Decodable { let name: String }
+            let target: Target
+            let channels: [Channel]
+        }
+        struct ClipShape: Decodable {
+            let name: String
+            let durationSeconds: Double
+            let channels: [Channel]?     // PRO 形状：单目标
+            let nodes: [NodeEntry]?      // v220 形状：多目标
+        }
+        let clips: [ClipShape]
+    }
 
-    private static func load() -> [String: Track] {
-        guard let url = Bundle.main.url(forResource: "arrizo8pro-animation-parameters",
+    /// 按车型缓存的表（按 clip 名索引）：包内 JSON 缺失 / 解
+    /// 码失败时为空表——官方管线分支据此整体 no-op（模型静
+    /// 态展示，不崩）。非官方车型恒空表
+    private static var cache: [CarModelKind: [String: Clip]] = [:]
+    private static let cacheLock = NSLock()
+
+    static func clips(for kind: CarModelKind) -> [String: Clip] {
+        cacheLock.lock()
+        let hit = cache[kind]
+        cacheLock.unlock()
+        if let hit { return hit }
+        let loaded = load(kind)
+        cacheLock.lock()
+        cache[kind] = loaded
+        cacheLock.unlock()
+        return loaded
+    }
+
+    static func clip(_ name: String, for kind: CarModelKind) -> Clip? {
+        clips(for: kind)[name]
+    }
+
+    private static func load(_ kind: CarModelKind) -> [String: Clip] {
+        let resource: String
+        switch kind {
+        case .arrizo8pro: resource = "arrizo8pro-animation-parameters"
+        case .tiggo8pro: resource = "tiggo8pro-animation-parameters"
+        default: return [:]
+        }
+        guard let url = Bundle.main.url(forResource: resource,
                                         withExtension: "json"),
               let data = try? Data(contentsOf: url),
               let file = try? JSONDecoder().decode(FileShape.self, from: data)
         else { return [:] }
-        var out: [String: Track] = [:]
+        var out: [String: Clip] = [:]
         for clip in file.clips {
-            var track = Track(duration: Float(clip.durationSeconds),
-                              translationTimes: [], translations: [],
-                              translationStep: false,
-                              rotationTimes: [], rotations: [],
-                              rotationStep: false)
-            for ch in clip.channels where ch.drive {
-                let times = ch.times.map { Float($0) }
-                switch ch.path {
-                case "translation":
-                    track.translationTimes = times
-                    track.translations = ch.values.map {
-                        SCNVector3(Float($0[0]), Float($0[1]), Float($0[2]))
-                    }
-                    track.translationStep = ch.interpolation == "STEP"
-                case "rotation":
-                    track.rotationTimes = times
-                    track.rotations = ch.values.map {
-                        SCNQuaternion(Float($0[0]), Float($0[1]),
-                                      Float($0[2]), Float($0[3]))
-                    }
-                    track.rotationStep = ch.interpolation == "STEP"
-                default:
-                    continue  // scale 通道永不驱动（见头注）
+            var bindings: [(name: String, track: Track)] = []
+            if let nodes = clip.nodes {
+                for entry in nodes {
+                    bindings.append((entry.target.name,
+                                     makeTrack(clip, entry.channels)))
                 }
+            } else if let channels = clip.channels {
+                // PRO 形状：clip 名即目标节点名
+                bindings.append((clip.name, makeTrack(clip, channels)))
             }
-            out[clip.name] = track
+            out[clip.name] = Clip(duration: Float(clip.durationSeconds),
+                                  bindings: bindings)
         }
         return out
+    }
+
+    private static func makeTrack(_ clip: FileShape.ClipShape,
+                                  _ channels: [FileShape.Channel]) -> Track {
+        var track = Track(duration: Float(clip.durationSeconds),
+                          translationTimes: [], translations: [],
+                          translationStep: false,
+                          rotationTimes: [], rotations: [],
+                          rotationStep: false)
+        for ch in channels where ch.drive {
+            let times = ch.times.map { Float($0) }
+            switch ch.path {
+            case "translation":
+                track.translationTimes = times
+                track.translations = ch.values.map {
+                    SCNVector3(Float($0[0]), Float($0[1]), Float($0[2]))
+                }
+                track.translationStep = ch.interpolation == "STEP"
+            case "rotation":
+                track.rotationTimes = times
+                track.rotations = ch.values.map {
+                    SCNQuaternion(Float($0[0]), Float($0[1]),
+                                  Float($0[2]), Float($0[3]))
+                }
+                track.rotationStep = ch.interpolation == "STEP"
+            default:
+                continue  // scale 通道永不驱动（见头注）
+            }
+        }
+        return track
     }
 
     // MARK: 采样（轨道时间 = progress × duration，秒）
