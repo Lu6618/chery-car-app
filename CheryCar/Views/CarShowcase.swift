@@ -363,7 +363,18 @@ private struct SceneCarView: UIViewRepresentable {
         let kind = CarModelKind.from(url: modelURL)
         let view = SCNView()
         view.backgroundColor = .clear
-        view.antialiasingMode = .multisampling4X
+        // v204：PRO 渲染规格改静态定版——建视图时就关抗锯齿、
+        // 分辨率系数钳 2.0，全程不变。v203 曾在手势开始/结束
+        // 时动态切换这两项，切换本身触发视图重栅格化：手势
+        // 一动画面先「放大一下」跳一帧、旋转不跟手（Lu 真
+        // 机报）。静态规格与 v203 手势期的降载规格相同（像
+        // 素量约原生 44%），只是从第一帧起就如此、无切换
+        // 瞬态；静止画质因此略降，是跟手优先的取舍。其余
+        // 车型维持 MSAA 4X + 原生分辨率原样
+        view.antialiasingMode = kind == .arrizo8pro ? .none : .multisampling4X
+        if kind == .arrizo8pro {
+            view.contentScaleFactor = min(view.contentScaleFactor, 2.0)
+        }
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         // v200：PRO 改按需渲染（rendersContinuously = false，
@@ -847,10 +858,29 @@ private struct SceneCarView: UIViewRepresentable {
 
     // MARK: PRO 精修（v203：玻璃透度 / 自绘车牌）
 
-    /// 材质贴图内容取图（USD 导入后 diffuse.contents 是
-    /// UIImage；取不到按无贴图处理，调用方走标量兜底）
+    /// 材质贴图内容取图（v204 加固）：USD 导入后
+    /// diffuse.contents 的实际类型不保证是 UIImage——
+    /// v203 只认 UIImage 一种，PRO 车牌底图因此可能取不
+    /// 到、整条自绘牌通道被 guard 静默挡死（Lu 真机车牌
+    /// 纹丝没动的头号嫌疑之一）。可达类型全收：UIImage /
+    /// CGImage / 路径字符串 / URL / 图片数据
     static func image(fromContents contents: Any?) -> UIImage? {
-        contents as? UIImage
+        switch contents {
+        case let img as UIImage:
+            return img
+        case let cg as CGImage:
+            return UIImage(cgImage: cg)
+        case let path as String:
+            return UIImage(contentsOfFile: path)
+        case let url as URL:
+            if url.isFileURL { return UIImage(contentsOfFile: url.path) }
+            if let data = try? Data(contentsOf: url) { return UIImage(data: data) }
+            return nil
+        case let data as Data:
+            return UIImage(data: data)
+        default:
+            return nil
+        }
     }
 
     /// PRO 玻璃透度对齐（v203）：Lu 反馈 PRO 玻璃太透。实测
@@ -930,45 +960,93 @@ private struct SceneCarView: UIViewRepresentable {
     /// 后续重绘（车牌号变更）都以它为底，不在已画图上叠画
     private static var proPlateBaseCache: UIImage?
 
-    /// 从模型树里取 PRO 车牌原贴图（M_Ext_Plate 材质的
-    /// diffuse）；缓存命中直接返回
-    static func proPlateBaseImage(from root: SCNNode) -> UIImage? {
-        if let cached = proPlateBaseCache { return cached }
-        var found: UIImage?
+    /// PRO 车牌节点名（USD prim 名，导入后即节点名，文件
+    /// 侧实证：/root/Car/Car_Body/Body_External/Body_Plate
+    /// 与 /root/Car/Car_Trunk/Trunk_Body/Trunk_Body_External
+    /// /Trunk_Body_Plate，均为 Xform、网格挂其下）。v204 起
+    /// 车牌定位一律走节点名，不再依赖导入后的材质命名
+    private static let proPlateNodeNames: Set<String> = ["Body_Plate", "Trunk_Body_Plate"]
+
+    /// 收集 PRO 车牌几何（命中节点自身 + 其全部子孙的几
+    /// 何，去重）。返回（命中节点数, 几何数组）
+    static func proPlateGeometries(from root: SCNNode)
+        -> (nodes: Int, geos: [SCNGeometry]) {
+        var nodes = 0
+        var geos: [SCNGeometry] = []
+        var seen = Set<ObjectIdentifier>()
         root.enumerateChildNodes { node, _ in
-            guard found == nil, let geo = node.geometry else { return }
-            for mat in geo.materials
-            where (mat.name ?? "").lowercased().contains("m_ext_plate") {
-                if let img = image(fromContents: mat.diffuse.contents) {
-                    found = img
-                }
+            guard let name = node.name,
+                  proPlateNodeNames.contains(name) else { return }
+            nodes += 1
+            var targets: [SCNNode] = [node]
+            node.enumerateChildNodes { sub, _ in targets.append(sub) }
+            for t in targets {
+                guard let g = t.geometry,
+                      seen.insert(ObjectIdentifier(g)).inserted else { continue }
+                geos.append(g)
             }
         }
-        if let found { proPlateBaseCache = found }
-        return found
+        return (nodes, geos)
+    }
+
+    /// 从模型树里取 PRO 车牌原贴图（车牌几何首个材质的
+    /// diffuse）；缓存命中直接返回。取不到时返回 nil 并把
+    /// contents 的实际类型打进系统日志（NSLog），供下次
+    /// 排查定性——v203 在此处静默失败、无据可查
+    static func proPlateBaseImage(from root: SCNNode) -> UIImage? {
+        if let cached = proPlateBaseCache { return cached }
+        let (_, geos) = proPlateGeometries(from: root)
+        guard let geo = geos.first, let mat = geo.materials.first else {
+            NSLog("[proplate] base: no plate geometry found")
+            return nil
+        }
+        if let img = image(fromContents: mat.diffuse.contents) {
+            proPlateBaseCache = img
+            return img
+        }
+        NSLog("[proplate] base: diffuse.contents type=%@",
+              String(describing: type(of: mat.diffuse.contents as Any)))
+        return nil
+    }
+
+    /// 合成兜底底图（v204）：原贴图万一仍取不到，按文件侧
+    /// 实测版式程序生成一张 512×512 底图（黑底 + 黄牌带
+    /// x 4–506 / y 182–327、黄 = 实测 (255,203,49)），保证
+    /// 自绘号牌无论如何能落地——只有左侧标区留空，号牌本
+    /// 身完整。正常路径（取到原图）不走这里
+    static func proPlateSyntheticBase() -> UIImage {
+        let size = CGSize(width: 512, height: 512)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            UIColor.black.setFill()
+            ctx.fill(CGRect(origin: .zero, size: size))
+            let band = CGRect(x: 4, y: 182, width: 502, height: 145)
+            let path = UIBezierPath(roundedRect: band, cornerRadius: 14)
+            UIColor(red: 1.0, green: 203.0 / 255.0, blue: 49.0 / 255.0,
+                    alpha: 1).setFill()
+            path.fill()
+        }
     }
 
     /// 在 PRO 原车牌贴图上画号牌字（512×512 图像空间）：
     /// 黄牌区 x 4–506 / y 182–327，左侧奇瑞标区（x≈55–165）
     /// 保留，字画在标右侧空区——黑字加粗、自适应字号，与原
     /// 图集自绘牌同一号牌来源（SceneCarView 的 plate 入参）。
-    /// 方向：原贴图在图像空间里上下颠倒（v202 文件侧把 UV
-    /// 按 USD 约定翻正、采样后车上正读；原「懂车帝」字在图
-    /// 像空间即垂直镜像，离线实证），故字先绕字区中心做垂
-    /// 直镜像再落图（与艾瑞泽8 后牌同款），车上才是正的
+    /// 方向（v204 更正）：v202 文件侧已把 UV 的 V 翻正，
+    /// 图像空间与车上方向一致——文件侧实证：原贴图里的奇
+    /// 瑞标在图像空间拱形朝上，与 Lu 真机截图里车上的标
+    /// 同向；离线 PIL 复刻亦证正向落字落在黄牌区内、正读。
+    /// v203 在此多做了一次绕字区中心的垂直镜像，真机若命
+    /// 中字会是倒的，本版去掉、字正向落图
     static func proPlateImage(text: String, base: UIImage) -> UIImage {
         let size = CGSize(width: 512, height: 512)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
             base.draw(in: CGRect(origin: .zero, size: size))
             let display = text.isEmpty ? "苏U·5WX81" : text
             let rect = CGRect(x: 178, y: 190, width: 320, height: 129)
-            let cg = ctx.cgContext
-            cg.saveGState()
-            cg.translateBy(x: rect.midX, y: rect.midY)
-            cg.scaleBy(x: 1, y: -1)
-            cg.translateBy(x: -rect.midX, y: -rect.midY)
             var fontSize: CGFloat = 92
             var attrs: [NSAttributedString.Key: Any] = [:]
             var textSize = CGSize.zero
@@ -983,37 +1061,49 @@ private struct SceneCarView: UIViewRepresentable {
             NSAttributedString(string: display, attributes: attrs)
                 .draw(at: CGPoint(x: rect.midX - textSize.width / 2,
                                   y: rect.midY - textSize.height / 2))
-            cg.restoreGState()
         }
     }
 
-    /// PRO 自绘车牌落地：找到两个车牌几何（材质名
-    /// M_Ext_Plate；前 = Body_Plate 下、后 = Trunk_Body 动
-    /// 画组内），把它们的车牌材质换成「原贴图 + 号牌字」的
-    /// 新材质——只换材质，节点与变换一律不动（后牌随后备
-    /// 箱动画组照常开合）。返回换好的材质，供车牌号变更时
-    /// 重绘（updateUIView 经 Coordinator.proPlateImage 以
-    /// 缓存底图重画、只换 diffuse.contents）
+    /// PRO 自绘车牌落地（v204 改按节点名定位）：命中
+    /// Body_Plate（前）/ Trunk_Body_Plate（后，后者在后备
+    /// 箱动画组内）两个节点，取其自身与子孙的几何，逐几何
+    /// 把材质克隆后只换 diffuse 为「原贴图 + 号牌字」——只
+    /// 换材质，节点与变换一律不动（后牌随后备箱动画组照
+    /// 常开合）。v203 按材质名 M_Ext_Plate 匹配，真机零命
+    /// 中（车牌纹丝没动）：导入后的材质命名/贴图内容类型
+    /// 都不可靠，节点名是文件侧实证过的稳定锚点。底图取
+    /// 不到时走合成兜底（版式实测值），保证号牌必落地；
+    /// 命中数打系统日志（NSLog）自检。返回换好的材质，
+    /// 供车牌号变更时重绘（updateUIView 经
+    /// Coordinator.proPlateImage 以缓存底图重画、只换
+    /// diffuse.contents）
     static func applyProPlateTexture(to pivot: SCNNode, text: String) -> [SCNMaterial] {
-        guard let base = proPlateBaseImage(from: pivot) else { return [] }
+        let base: UIImage
+        if let extracted = proPlateBaseImage(from: pivot) {
+            base = extracted
+        } else {
+            // 兜底底图同样进缓存：重绘时 proPlateBaseImage
+            // 若再对已换材质的活树取图，会把画好的图当底图
+            // 缓存下来、越改越叠——先把干净兜底钉进缓存
+            let synthetic = proPlateSyntheticBase()
+            proPlateBaseCache = synthetic
+            base = synthetic
+            NSLog("[proplate] base fell back to synthetic")
+        }
         let drawn = proPlateImage(text: text, base: base)
+        let (hitNodes, geos) = proPlateGeometries(from: pivot)
         var mats: [SCNMaterial] = []
-        pivot.enumerateChildNodes { node, _ in
-            guard let geo = node.geometry,
-                  geo.materials.contains(where: {
-                      ($0.name ?? "").lowercased().contains("m_ext_plate")
-                  }) else { return }
+        for geo in geos {
             let cloned = geo.materials.map { src -> SCNMaterial in
                 let m = src.copy() as! SCNMaterial
-                if (m.name ?? "").lowercased().contains("m_ext_plate") {
-                    m.diffuse.contents = drawn
-                    m.multiply.contents = UIColor.white // 牌照不随车漆染色
-                }
+                m.diffuse.contents = drawn
+                m.multiply.contents = UIColor.white // 牌照不随车漆染色
                 return m
             }
             geo.materials = cloned
             mats.append(contentsOf: cloned)
         }
+        NSLog("[proplate] apply hitNodes=%ld geoms=%ld", hitNodes, geos.count)
         return mats
     }
 
@@ -1151,35 +1241,10 @@ private struct SceneCarView: UIViewRepresentable {
         /// （手势自己按 rest 基准写，lift 是 pos/target 等量平移、
         /// 相对偏移不变，手势写出的相机自动跟随漂移，不打架）
         private var cameraGestureActive = false
-        /// PRO 交互降载（v203）：手势进行中计数（拖动与捏合可
-        /// 同时在场，计数归零才恢复渲染规格）
-        private var interactionCount = 0
-        /// 降载前存下的视图分辨率系数（恢复用）
-        private var savedContentScale: CGFloat = 0
-
-        /// 手势开始（v203，仅 PRO）：手势期掉帧的主账是渲染
-        /// 填充——430k 面 × 全屏原生 3x 分辨率 × MSAA 4X（每
-        /// 帧多采样渲染 + resolve）。手势期关抗锯齿、分辨率
-        /// 钳到 2x（像素量降到约 44%），运动中肉眼几乎无感；
-        /// 松手即恢复，静止画质一字不动。其余车型不进此路、
-        /// 手感原样
-        private func beginInteractionRenderMode() {
-            guard modelKind == .arrizo8pro else { return }
-            interactionCount += 1
-            guard interactionCount == 1, let view = scnView else { return }
-            savedContentScale = view.contentScaleFactor
-            view.antialiasingMode = .none
-            view.contentScaleFactor = min(savedContentScale, 2.0)
-        }
-
-        /// 手势结束（v203，仅 PRO）：恢复 MSAA 4X 与原分辨率
-        private func endInteractionRenderMode() {
-            guard modelKind == .arrizo8pro else { return }
-            interactionCount = max(0, interactionCount - 1)
-            guard interactionCount == 0, let view = scnView else { return }
-            view.antialiasingMode = .multisampling4X
-            if savedContentScale > 0 { view.contentScaleFactor = savedContentScale }
-        }
+        /// （v204：v203 的手势期渲染降级动态切换已整体拆
+        /// 除——切换触发重栅格化、手势一动画面先跳一帧。
+        /// PRO 的降载规格改在 makeUIView 建视图时静态定版，
+        /// 手势路径不再碰任何视图渲染参数）
         /// 手势松手恢复事务（SCNTransaction 0.55 / 0.35s）的截止
         /// 时刻：此前平滑器不写相机，免得逐帧落位与事务动画抢相机
         private var cameraRestoreUntil: TimeInterval = 0
@@ -1649,7 +1714,6 @@ private struct SceneCarView: UIViewRepresentable {
             switch g.state {
             case .began:
                 cameraGestureActive = true
-                beginInteractionRenderMode()
             case .changed:
                 // v196 移回 v193 的解法：放大上限改按车体真实包围盒解
                 // （safePinchFactor）。v27 的朝向公式（半长 2.2 / 半宽
@@ -1670,7 +1734,6 @@ private struct SceneCarView: UIViewRepresentable {
                 Self.setCamera(cam, position: p, target: restTarget, up: restUp)
             case .ended, .cancelled, .failed:
                 cameraGestureActive = false
-                endInteractionRenderMode()
                 cameraRestoreUntil = CACurrentMediaTime() + 0.35
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = 0.35
@@ -2171,10 +2234,12 @@ private struct SceneCarView: UIViewRepresentable {
         /// PRO 车牌号变更重绘（v203，updateUIView 调用）：底图
         /// 取导入时缓存的原贴图（applyProPlateTexture 已填
         /// 缓存），重画后由调用方写回 plateMaterials 的
-        /// diffuse.contents
+        /// diffuse.contents。v204：底图取不到时与导入时同
+        /// 口径走合成兜底，不再静默放弃重绘
         func proPlateImage(text: String) -> UIImage? {
-            guard let pivot = carPivot,
-                  let base = SceneCarView.proPlateBaseImage(from: pivot) else { return nil }
+            guard let pivot = carPivot else { return nil }
+            let base = SceneCarView.proPlateBaseImage(from: pivot)
+                ?? SceneCarView.proPlateSyntheticBase()
             return SceneCarView.proPlateImage(text: text, base: base)
         }
 
@@ -2504,13 +2569,11 @@ private struct SceneCarView: UIViewRepresentable {
             switch g.state {
             case .began:
                 cameraGestureActive = true
-                beginInteractionRenderMode()
                 pivot.removeAction(forKey: "spin")
                 cancelIntro(pivot)
                 yaw = pivot.eulerAngles.y
             case .ended, .cancelled, .failed:
                 cameraGestureActive = false
-                endInteractionRenderMode()
                 cameraRestoreUntil = CACurrentMediaTime() + 0.55
                 lastPanEnd = Date()
                 startAutoRotate(pivot)
