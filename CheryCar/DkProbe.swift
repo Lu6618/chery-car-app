@@ -78,6 +78,28 @@ import UIKit
 ///   原文、其余保持本版二分定位；仍 908 → 头组整体排除，
 ///   下一嫌疑转 parameters 内设备身份元组与服务端注册
 ///   记录的一致性。
+/// · v218：v217 真机全线坐实——iOS 定版头组下 op 102/00/01
+///   全 code 0：op 00 响应头铸出 VCK 令牌（长 444）、op 01
+///   建出新钥匙记录（keyId + tempRole + vckInfo 24 小时 +
+///   resData{df, encKey, vckInfo}）；op 62 仍 3003（服务端
+///   ca_cert_info 表不存在，SQL 实证，属奇瑞后端缺表、非
+///   构造问题）。头组/信封/签名/令牌链保持 v217 不动，本版
+///   只做两件事：① 身份与成果落盘续用——设备身份（deviceId/
+///   teeUUID + RSA/EC 私钥材料）、op 00 铸出的 VCK 令牌、
+///   op 01 钥匙记录（keyId/roleId/vckInfo/encKey/df 原文）
+///   存 App 既有 Keychain（服务名 com.lu6618.cherycar），
+///   再次打开探针页有存量就复用（身份卡明示），页面另有
+///   「重置身份」清落盘；链起步时落盘令牌已过期/缺失/与
+///   当前会话 sdk_token 绑定不一致（v212 教训：令牌与铸造
+///   会话绑定）则先按首次形态重跑 op 00 现铸，链中任一步
+///   回 999 亦自动重铸并重试该步一次（会话过期自愈）。
+///   ② 链尾补 op 64（downloadKeyCertificate）：安卓 SDK
+///   DownloadKeyCertRequest 静态实证 parameters =
+///   CertApplyIssueBean{vin, deviceCsr}（operation 写死
+///   "64"），iOS 侧按 op 62 的方言名拼 {dkCsr, keyId,
+///   vinNo}（keyId 取 op 01 记录——本次新建或落盘复用），
+///   原始响应完整回显。链尾加一行小结（每步 code + keyId
+///   + 令牌到期）方便截图判读。
 ///
 /// 头组逐项（v217 起 = iOS 抓包定版，op 102/00/01/62 同
 /// 形态）：Content-Type=application/json、User-Agent=
@@ -102,8 +124,9 @@ import UIKit
 /// 集无此字段（8 项 vs 9 项，平台差异），本版不加。
 ///
 /// 安全纪律：设备身份（deviceId + RSA teeUUID + EC CSR 密钥）
-/// 一律本次运行内全新生成、只存内存，绝不使用官方 App 的
-/// 既有设备身份/钥匙材料；userId/mobileNo/deviceId/taUUID/
+/// 由探针自己全新生成，v218 起落盘到本 App 的 Keychain 供
+/// 后续链复用（「重置身份」可清），绝不使用官方 App 的既有
+/// 设备身份/钥匙材料；userId/mobileNo/deviceId/taUUID/
 /// teeUUID 整链同一套元组。
 enum DkProbe {
     /// AppId 头：v216 起改用 iOS 官方 appId（2026-11-28 抓包
@@ -122,14 +145,16 @@ enum DkProbe {
     /// usersig cookie 均系安卓形态，已删）。
     private static let httpSession = URLSession(configuration: .default)
 
-    // MARK: - 全新设备身份（进程内单例，整链共用同一把）
+    // MARK: - 设备身份（探针自有，v218 起落盘 Keychain 续用）
 
     final class Identity {
         let deviceId: String
         let teeUUID: String
+        let rsaPrivateKey: SecKey
         let ecPrivateKey: SecKey
         let ecPoint: Data // 65 字节未压缩点
 
+        /// 全新生成（随机 deviceId + RSA-2048 TA 身份密钥 + EC P-256 CSR 密钥）
         init?() {
             deviceId = UUID().uuidString.uppercased()
             // TA 身份密钥：RSA-2048，teeUUID = 其公钥 SPKI 的 base64
@@ -144,15 +169,130 @@ enum DkProbe {
                   let pointCF = SecKeyCopyExternalRepresentation(ecPub, nil) else { return nil }
             let point = pointCF as Data
             guard point.count == 65 else { return nil }
+            rsaPrivateKey = rsaPriv
             ecPrivateKey = ecPriv
             ecPoint = point
         }
+
+        /// 从落盘材料恢复：私钥外部表示重建 SecKey，并校验重算的
+        /// teeUUID 与存量一致（材料损坏/不匹配则恢复失败，上层
+        /// 回退全新生成）。
+        init?(restoring s: StoredIdentity) {
+            deviceId = s.deviceId
+            guard let rsaData = Data(base64Encoded: s.rsaPrivB64),
+                  let ecData = Data(base64Encoded: s.ecPrivB64),
+                  let rsaPriv = DkProbe.makeKeyWithData(type: kSecAttrKeyTypeRSA, bits: 2048, data: rsaData),
+                  let ecPriv = DkProbe.makeKeyWithData(type: kSecAttrKeyTypeECSECPrimeRandom, bits: 256, data: ecData),
+                  let ecPub = SecKeyCopyPublicKey(ecPriv),
+                  let pointCF = SecKeyCopyExternalRepresentation(ecPub, nil) else { return nil }
+            let point = pointCF as Data
+            guard point.count == 65 else { return nil }
+            guard let rsaPub = SecKeyCopyPublicKey(rsaPriv),
+                  let rsaPKCS1CF = SecKeyCopyExternalRepresentation(rsaPub, nil),
+                  let rsaSPKI = DkProbe.rsaSPKI(pkcs1: rsaPKCS1CF as Data),
+                  rsaSPKI.base64EncodedString() == s.teeUUID else { return nil }
+            teeUUID = s.teeUUID
+            rsaPrivateKey = rsaPriv
+            ecPrivateKey = ecPriv
+            ecPoint = point
+        }
+
+        /// 落盘形态：两把私钥的外部表示（RSA = PKCS#1 DER；
+        /// EC = 65 字节点 ‖ 32 字节私钥标量）base64
+        var storedForm: StoredIdentity? {
+            guard let rsaCF = SecKeyCopyExternalRepresentation(rsaPrivateKey, nil),
+                  let ecCF = SecKeyCopyExternalRepresentation(ecPrivateKey, nil) else { return nil }
+            return StoredIdentity(deviceId: deviceId, teeUUID: teeUUID,
+                                  rsaPrivB64: (rsaCF as Data).base64EncodedString(),
+                                  ecPrivB64: (ecCF as Data).base64EncodedString(),
+                                  createdAt: Int64(Date().timeIntervalSince1970))
+        }
+    }
+
+    // MARK: - 落盘结构（Keychain，服务名沿用 App 既有 Keychain 口径）
+
+    struct StoredIdentity: Codable {
+        var deviceId: String
+        var teeUUID: String
+        var rsaPrivB64: String
+        var ecPrivB64: String
+        var createdAt: Int64
+    }
+
+    /// op 00 铸出的 VCK 令牌落盘：令牌原文 + 到期（JWT exp，
+    /// 解析不出为 0）+ 铸造时刻 + 铸造时会话 sdk_token 的绑定
+    /// 哈希（v212 教训：令牌与铸造会话绑定，会话换了即作废）
+    struct StoredToken: Codable {
+        var token: String
+        var exp: Int64
+        var mintedAt: Int64
+        var sdkBinding: String
+    }
+
+    /// op 01 钥匙记录落盘（resData 明文字段原文 + publicData 的 roleId）
+    struct KeyRecord: Codable {
+        var keyId: String
+        var roleId: String
+        var vin: String
+        var userid: String
+        var vckInfo: String
+        var encKey: String
+        var df: String
+        var keyDownloadTime: Int64
+        var deviceId: String
+        var savedAt: Int64
+
+        /// vckInfo 有效期终点：vckInfo（hex 编码的 ASCII）内嵌
+        /// 起止两个 UTC 时间戳，取最后一个；解不出则按
+        /// keyDownloadTime + 24 小时（实证有效期 24 小时）
+        var vckExpiry: Date? { DkProbe.vckInfoExpiry(vckInfoHex: vckInfo, keyDownloadTime: keyDownloadTime) }
+    }
+
+    private static let kcIdentity = "dkprobe.identity.v1"
+    private static let kcToken = "dkprobe.vcktoken.v1"
+    private static let kcRecord = "dkprobe.keyrecord.v1"
+
+    private static func kcSave<T: Encodable>(_ value: T, account: String) {
+        guard let data = try? JSONEncoder().encode(value) else { return }
+        Keychain.save(data, account: account)
+    }
+
+    private static func kcLoad<T: Decodable>(_ type: T.Type, account: String) -> T? {
+        guard let data = Keychain.load(account: account) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
     }
 
     private static var cachedIdentity: Identity?
+    /// 当前缓存身份是否来自落盘恢复（身份卡展示用）
+    private(set) static var identityRestored = false
+
     static var identity: Identity? {
-        if cachedIdentity == nil { cachedIdentity = Identity() }
-        return cachedIdentity
+        if let cachedIdentity { return cachedIdentity }
+        if let stored = kcLoad(StoredIdentity.self, account: kcIdentity),
+           let restored = Identity(restoring: stored) {
+            cachedIdentity = restored
+            identityRestored = true
+            return restored
+        }
+        let fresh = Identity()
+        if let fresh, let form = fresh.storedForm { kcSave(form, account: kcIdentity) }
+        cachedIdentity = fresh
+        identityRestored = false
+        return fresh
+    }
+
+    /// 落盘钥匙记录（身份卡与探针链复用判定用）
+    static var storedRecord: KeyRecord? { kcLoad(KeyRecord.self, account: kcRecord) }
+
+    private static var storedToken: StoredToken? { kcLoad(StoredToken.self, account: kcToken) }
+
+    /// 「重置身份」：清三份落盘 + 清进程内缓存，下一链用全新身份
+    static func resetIdentity() {
+        Keychain.delete(account: kcIdentity)
+        Keychain.delete(account: kcToken)
+        Keychain.delete(account: kcRecord)
+        cachedIdentity = nil
+        identityRestored = false
     }
 
     private static func makeKey(type: CFString, bits: Int) -> SecKey? {
@@ -163,26 +303,184 @@ enum DkProbe {
         return SecKeyCreateRandomKey(attrs as CFDictionary, nil)
     }
 
-    // MARK: - 探针主流程：op 102 → op 00 → op 01 → op 62
+    private static func makeKeyWithData(type: CFString, bits: Int, data: Data) -> SecKey? {
+        let attrs: [String: Any] = [
+            kSecAttrKeyType as String: type,
+            kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            kSecAttrKeySizeInBits as String: bits,
+        ]
+        return SecKeyCreateWithData(data as CFData, attrs as CFDictionary, nil)
+    }
 
-    /// 按 iOS 抓包定版头组跑完整链，返回全量文本（含每步
-    /// 请求口径与原始响应）。
+    // MARK: - 令牌/有效期小工具
+
+    /// sdk_token 绑定哈希（Base64(SHA-256(sdk_token))，与
+    /// sdkAuth 的 sdkBinding 同口径）
+    private static func sdkBinding(of sdkToken: String) -> String {
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        let d = Data(sdkToken.utf8)
+        d.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG(d.count), &digest) }
+        return Data(digest).base64EncodedString()
+    }
+
+    /// JWT 的 exp（秒）：令牌可带 "Bearer " 前缀，取第二段
+    /// base64url 解码读 exp；解析不出返回 nil
+    private static func jwtExpiry(_ token: String) -> Int64? {
+        var t = token
+        if t.lowercased().hasPrefix("bearer ") { t = String(t.dropFirst(7)) }
+        let parts = t.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var b64 = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let data = Data(base64Encoded: b64),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let exp = obj["exp"] as? NSNumber else { return nil }
+        return exp.int64Value
+    }
+
+    /// 落盘令牌是否可复用：未过期（JWT exp 优先；无 exp 按
+    /// SDK 本地规则 铸造 + 30 天）且与当前会话 sdk_token 的
+    /// 绑定一致（留 60 秒余量）
+    private static func tokenUsable(_ stored: StoredToken, sdk: String) -> Bool {
+        guard stored.sdkBinding == sdkBinding(of: sdk) else { return false }
+        let now = Int64(Date().timeIntervalSince1970)
+        if stored.exp > 0 { return stored.exp > now + 60 }
+        return stored.mintedAt + 30 * 86400 > now + 60
+    }
+
+    /// vckInfo（hex 编码 ASCII）内嵌时间戳解析：找全部
+    /// yyyyMMddTHHmmssZ 取最后一个为到期；失败返回 nil
+    static func vckInfoExpiry(vckInfoHex: String, keyDownloadTime: Int64) -> Date? {
+        if let ct = dataFromHex(vckInfoHex.lowercased()),
+           let ascii = String(data: ct, encoding: .ascii),
+           let regex = try? NSRegularExpression(pattern: "\\d{8}T\\d{6}Z") {
+            let matches = regex.matches(in: ascii, range: NSRange(ascii.startIndex..., in: ascii))
+            if let last = matches.last, let r = Range(last.range, in: ascii) {
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "en_US_POSIX")
+                f.timeZone = TimeZone(identifier: "UTC")
+                f.dateFormat = "yyyyMMdd'T'HHmmss'Z'"
+                if let d = f.date(from: String(ascii[r])) { return d }
+            }
+        }
+        if keyDownloadTime > 0 {
+            return Date(timeIntervalSince1970: Double(keyDownloadTime) / 1000 + 86400)
+        }
+        return nil
+    }
+
+    /// 日期展示（北京时间 yyyy-MM-dd HH:mm）
+    static func fmtDate(_ d: Date?) -> String {
+        guard let d else { return "-" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f.string(from: d)
+    }
+
+    // MARK: - 探针主流程：op 102 →（op 00 铸令牌）→（op 01 建记录）→ op 62 → op 64
+
+    /// 铸出的 VCK 令牌落盘（滚动换用/重铸时统一走这里）
+    private static func persistToken(_ token: String, sdk: String) {
+        kcSave(StoredToken(token: token,
+                           exp: jwtExpiry(token) ?? 0,
+                           mintedAt: Int64(Date().timeIntervalSince1970),
+                           sdkBinding: sdkBinding(of: sdk)),
+               account: kcToken)
+    }
+
+    /// 按 iOS 抓包定版头组跑完整链（v218：身份/令牌/记录落盘
+    /// 续用 + op 64），返回全量文本（含每步请求口径与原始响应）。
     static func runProbe(session: Session) async -> String {
-        guard let id = identity else { return "ERROR: 全新设备身份生成失败（密钥生成失败）" }
+        guard let id = identity else { return "ERROR: 设备身份不可用（密钥生成/恢复失败）" }
         let sdk = session.sdkToken
-        var out = "==== 探针（iOS 抓包定版头组） ====\n"
+        let pub: [String: String] = ["userid": session.dtspId, "mobileNo": session.phone]
+        var out = "==== 探针（iOS 抓包定版头组 · 身份落盘续用） ====\n"
         out += "AppId 头: \(ingeekAppId)\ndeviceId: \(id.deviceId)\nvin: \(session.vin)\n"
         // 自检（只出元信息，绝不输出令牌明文）
         out += "--- 自检 ---\n"
-        out += "Authorization（op 102/00): 空串（iOS 定版：本地无 VCK 令牌时不构造）；op 00 响应头下发后逐字回放\n"
+        out += "设备身份: \(identityRestored ? "复用落盘身份（Keychain）" : "全新生成（已落盘 Keychain）")，整链同一套\n"
         out += "App-Token: 当前会话 sdk_token，全链每步必带，长度 \(sdk.count)，sdkExpire: \(session.sdkExpire)\n"
         out += "X-Ingeek-RootId: default-<dtspId>-<epochHours>-<counter>（iOS 定版；counter 进程内从 0 逐请求递增）\n"
         out += "Cookie: 不自造（URLSession 默认管线自动回带 WAF cookie）\n"
-        out += "deviceId/teeUUID: 本次运行全新生成（仅内存），整链同一套\n"
 
         let model = deviceModel()
         let system = UIDevice.current.systemVersion
-        var vck: String? // 本次链的现铸 VCK 令牌（响应头值逐字存取）
+        var summary: [String] = []
+
+        // 令牌起步状态：落盘令牌可用（未过期 + 与当前会话绑定
+        // 一致）则复用、跳过 op 00；否则待 op 00 现铸（自愈）
+        var vck: String?
+        if let stored = storedToken {
+            if tokenUsable(stored, sdk: sdk) {
+                vck = stored.token
+                let expDate = stored.exp > 0 ? Date(timeIntervalSince1970: TimeInterval(stored.exp)) : nil
+                out += "落盘 VCK 令牌: 可复用（长 \(stored.token.count)，到期 \(fmtDate(expDate))），本链跳过 op 00\n"
+            } else {
+                out += "落盘 VCK 令牌: 已过期或与当前会话绑定不一致，本链先重跑 op 00 现铸（自愈）\n"
+            }
+        } else {
+            out += "落盘 VCK 令牌: 无，本链先跑 op 00 现铸\n"
+        }
+
+        let p00 = orderedJSON([
+            ("deviceId", id.deviceId), ("system", system), ("taUUID", taUUID),
+            ("mobileNo", session.phone), ("userid", session.dtspId),
+            ("model", model), ("brand", "iPhone"), ("teeUUID", id.teeUUID),
+        ])
+
+        // op 00 现铸（起步铸造与链中 999 自愈共用同一形态：
+        // Authorization 空串 + App-Token 引导，v217 已证）
+        func remint(note: String) async -> Bool {
+            out += "\n--- op 00 requestAccessToken（\(note)） ---\n"
+            out += requestNote(vck: nil, sdk: sdk)
+            let r = await send(op: "00", plainParams: p00, publicData: pub, session: session,
+                               deviceId: id.deviceId, vck: nil, sdk: sdk)
+            out += r.text
+            if let a = r.authorizationFromHeader {
+                vck = a
+                persistToken(a, sdk: sdk)
+                out += "\n[铸令牌：成功——响应头下发 Authorization（长 \(a.count)），已落盘，后续滚动换用]"
+                return true
+            }
+            out += "\n[铸令牌：未铸出——op 00 响应头无 Authorization]"
+            return false
+        }
+
+        // 带 999 自愈的发送：任一步回 999（令牌被服务端判死）
+        // 且本链尚未自愈过，则重铸令牌后重试该步一次
+        var healed = false
+        func healedSend(op: String, plainParams: String) async -> CallResult {
+            out += requestNote(vck: vck, sdk: sdk)
+            var r = await send(op: op, plainParams: plainParams, publicData: pub, session: session,
+                               deviceId: id.deviceId, vck: vck, sdk: sdk)
+            out += r.text
+            if let a = r.authorizationFromHeader {
+                vck = a
+                persistToken(a, sdk: sdk)
+                out += "\n[op \(op) 响应头下发新 Authorization（长 \(a.count)），已落盘滚动换用]"
+            }
+            if r.code == 999 && !healed {
+                healed = true
+                out += "\n[op \(op) 回 999（令牌被判无效），触发自愈：重铸令牌后重试 op \(op) 一次]"
+                if await remint(note: "自愈重铸") {
+                    out += "\n--- op \(op)（自愈后重试） ---\n"
+                    out += requestNote(vck: vck, sdk: sdk)
+                    r = await send(op: op, plainParams: plainParams, publicData: pub, session: session,
+                                   deviceId: id.deviceId, vck: vck, sdk: sdk)
+                    out += r.text
+                    if let a = r.authorizationFromHeader {
+                        vck = a
+                        persistToken(a, sdk: sdk)
+                        out += "\n[op \(op) 重试响应头下发新 Authorization（长 \(a.count)），已落盘滚动换用]"
+                    }
+                }
+            }
+            return r
+        }
 
         // op 102：版本协商，同 URL 同头组；body 对齐抓包原文
         // （parameters = 加密 "{}"，publicData = {}）
@@ -193,72 +491,105 @@ enum DkProbe {
         out += r102.text
         if let a = r102.authorizationFromHeader {
             vck = a
-            out += "\n[op 102 响应头下发 Authorization（长 \(a.count)），已存为本链 VCK 令牌，后续滚动换用]"
+            persistToken(a, sdk: sdk)
+            out += "\n[op 102 响应头下发 Authorization（长 \(a.count)），已落盘为本链 VCK 令牌，后续滚动换用]"
         }
+        summary.append("op 102: code \(r102.code.map(String.init) ?? "-")")
 
-        // op 00：引导凭据 = App-Token 的 sdk_token（Authorization
-        // 首次空串）；VCK 令牌从响应头落地
-        let p00 = orderedJSON([
-            ("deviceId", id.deviceId), ("system", system), ("taUUID", taUUID),
-            ("mobileNo", session.phone), ("userid", session.dtspId),
-            ("model", model), ("brand", "iPhone"), ("teeUUID", id.teeUUID),
-        ])
-        out += "\n--- op 00 requestAccessToken ---\n"
-        out += requestNote(vck: vck, sdk: sdk)
-        let r00 = await send(op: "00", plainParams: p00,
-                             publicData: ["userid": session.dtspId, "mobileNo": session.phone], session: session,
-                             deviceId: id.deviceId, vck: vck, sdk: sdk)
-        out += r00.text
-        if let a = r00.authorizationFromHeader {
-            vck = a
-            out += "\n[铸令牌：成功——op 00 响应头下发 Authorization（长 \(a.count)），已存为本链 VCK 令牌，op 01/62 改带现铸令牌]"
-        } else if vck != nil {
-            out += "\n[铸令牌：op 00 未下发新值，沿用 op 102 已铸令牌（长 \(vck!.count)）]"
+        // 令牌步：起步无可用令牌才打 op 00
+        if vck != nil {
+            summary.append("op 00: 跳过（已有可用令牌）")
         } else {
-            out += "\n[铸令牌：未铸出——op 00 响应头无 Authorization，op 01/62 沿用首次形态（Authorization 空串、App-Token=sdk_token）]"
+            let ok = await remint(note: "起步现铸")
+            summary.append(ok ? "op 00: 已现铸新令牌" : "op 00: 未铸出")
         }
 
-        // op 01：新建钥匙记录（响应 resData 含服务端分配的 keyId）
-        let p01 = orderedJSON([
-            ("brand", "iPhone"), ("deviceId", id.deviceId), ("model", model),
-            ("system", system), ("taUUID", taUUID), ("teeUUID", id.teeUUID),
-            ("vin", session.vin),
-        ])
-        out += "\n--- op 01 enableVirtualkey（建记录） ---\n"
-        out += requestNote(vck: vck, sdk: sdk)
-        let r01 = await send(op: "01", plainParams: p01,
-                             publicData: ["userid": session.dtspId, "mobileNo": session.phone], session: session,
-                             deviceId: id.deviceId, vck: vck, sdk: sdk)
-        out += r01.text
-        if let a = r01.authorizationFromHeader {
-            vck = a
-            out += "\n[op 01 响应头下发新 Authorization（长 \(a.count)），已滚动换用]"
+        // 记录步：落盘记录（同身份 + 同 VIN）可复用则跳过 op 01，
+        // keyId 直接供 op 62/64；否则打 op 01 新建并落盘
+        var record: KeyRecord?
+        if let storedRec = storedRecord, storedRec.deviceId == id.deviceId, storedRec.vin == session.vin {
+            record = storedRec
+            out += "\n--- op 01 enableVirtualkey（建记录） ---\n"
+            out += "[复用落盘钥匙记录：keyId \(storedRec.keyId)，vckInfo 到期 \(fmtDate(storedRec.vckExpiry))，本链跳过 op 01]\n"
+            summary.append("op 01: 复用落盘记录（跳过）")
+        } else {
+            let p01 = orderedJSON([
+                ("brand", "iPhone"), ("deviceId", id.deviceId), ("model", model),
+                ("system", system), ("taUUID", taUUID), ("teeUUID", id.teeUUID),
+                ("vin", session.vin),
+            ])
+            out += "\n--- op 01 enableVirtualkey（建记录） ---\n"
+            let r01 = await healedSend(op: "01", plainParams: p01)
+            summary.append("op 01: code \(r01.code.map(String.init) ?? "-")")
+            if let plain = r01.resDataPlain,
+               let pd = plain.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: pd) as? [String: Any],
+               let keyId = obj["keyId"] as? String, !keyId.isEmpty {
+                let rec = KeyRecord(
+                    keyId: keyId,
+                    roleId: r01.responsePublicData?["roleId"] as? String ?? "",
+                    vin: obj["vin"] as? String ?? session.vin,
+                    userid: obj["userid"] as? String ?? session.dtspId,
+                    vckInfo: obj["vckInfo"] as? String ?? "",
+                    encKey: obj["encKey"] as? String ?? "",
+                    df: obj["df"] as? String ?? "",
+                    keyDownloadTime: (obj["keyDownloadTime"] as? NSNumber)?.int64Value ?? 0,
+                    deviceId: id.deviceId,
+                    savedAt: Int64(Date().timeIntervalSince1970))
+                record = rec
+                kcSave(rec, account: kcRecord)
+                out += "\n[钥匙记录已落盘：keyId \(rec.keyId)，vckInfo 到期 \(fmtDate(rec.vckExpiry))]"
+            } else {
+                out += "\n[op 01 未解析出 keyId（见上方原始响应），op 64 将跳过]"
+            }
         }
 
-        // op 62：申请签发（双 CSR + VIN）——本探针的判读步
-        guard let dkCsr = buildCSR(cn: "DIGK.OWNR.\(id.deviceId.prefix(8)).\(session.vin).FFFFFFFFFFFF",
-                                   identity: id),
-              let vCsr = buildCSR(cn: "DIGK.FRND.\(id.deviceId.prefix(8)).\(session.vin).FFFFFFFFFFFF",
-                                  identity: id) else {
+        // CSR（op 62/64 共用同一把 EC 密钥生成）
+        let dkCsr = buildCSR(cn: "DIGK.OWNR.\(id.deviceId.prefix(8)).\(session.vin).FFFFFFFFFFFF", identity: id)
+        let vCsr = buildCSR(cn: "DIGK.FRND.\(id.deviceId.prefix(8)).\(session.vin).FFFFFFFFFFFF", identity: id)
+        guard let dkCsr, let vCsr else {
             out += "\n--- op 62 issueKeyCertificate ---\nERROR: CSR 生成失败"
+            out += "\n\n--- 小结 ---\n" + summary.joined(separator: " · ")
             return out
         }
+
+        // op 62：申请签发（双 CSR + VIN）——服务端 ca_cert_info
+        // 表缺失时回 3003（v217 已证，非构造问题）
         let p62 = orderedJSON([
             ("dkCsr", dkCsr), ("vinNo", session.vin), ("vCsr", vCsr),
         ])
         out += "\n--- op 62 issueKeyCertificate（签发） ---\n"
-        out += requestNote(vck: vck, sdk: sdk)
-        let r62 = await send(op: "62", plainParams: p62,
-                             publicData: ["userid": session.dtspId, "mobileNo": session.phone], session: session,
-                             deviceId: id.deviceId, vck: vck, sdk: sdk)
-        out += r62.text
+        let r62 = await healedSend(op: "62", plainParams: p62)
+        summary.append("op 62: code \(r62.code.map(String.init) ?? "-")")
+
+        // op 64：下载证书（补发/重下）——parameters 按 SDK 静态
+        // 实证的 {vin, deviceCsr} 构造、字段名用 iOS 方言并带
+        // op 01 记录的 keyId：{dkCsr, keyId, vinNo}
+        out += "\n--- op 64 downloadKeyCertificate（下载证书） ---\n"
+        if let record {
+            let p64 = orderedJSON([
+                ("dkCsr", dkCsr), ("keyId", record.keyId), ("vinNo", session.vin),
+            ])
+            let r64 = await healedSend(op: "64", plainParams: p64)
+            summary.append("op 64: code \(r64.code.map(String.init) ?? "-")")
+        } else {
+            out += "[跳过：无可用钥匙记录（op 01 未建出且无落盘记录），缺 keyId]\n"
+            summary.append("op 64: 跳过（无 keyId）")
+        }
+
+        // 小结（截图判读用）：每步 code + keyId + 令牌/记录到期
+        let tokenExp = vck.flatMap { jwtExpiry($0) }
+            .map { fmtDate(Date(timeIntervalSince1970: TimeInterval($0))) } ?? "-"
+        out += "\n\n--- 小结 ---\n"
+        out += summary.joined(separator: " · ")
+        out += "\nkeyId: \(record?.keyId ?? "-") · VCK 令牌到期: \(tokenExp) · vckInfo 到期: \(fmtDate(record?.vckExpiry))"
         return out
     }
 
     /// 每步请求口径一行（截图判读用，只出形态与长度）
     private static func requestNote(vck: String?, sdk: String) -> String {
         if let vck {
-            return "请求口径: Authorization=现铸 VCK 令牌（长 \(vck.count)，响应头逐字回放）；App-Token=sdk_token（长 \(sdk.count)）\n"
+            return "请求口径: Authorization=VCK 令牌（长 \(vck.count)，响应头逐字回放）；App-Token=sdk_token（长 \(sdk.count)）\n"
         }
         return "请求口径: Authorization=空串（首次，无 VCK 令牌）；App-Token=sdk_token（长 \(sdk.count)）\n"
     }
@@ -268,6 +599,12 @@ enum DkProbe {
     private struct CallResult {
         var text: String
         var authorizationFromHeader: String?
+        /// 响应顶层 code（v218 起解析，供小结与 999 自愈判定）
+        var code: Int? = nil
+        /// resData 解密明文（op 01 记录解析用）
+        var resDataPlain: String? = nil
+        /// 响应 data.publicData（op 01 的 roleId 在这里）
+        var responsePublicData: [String: Any]? = nil
     }
 
     /// X-Ingeek-RootId（iOS 定版，官方二进制格式串
@@ -347,7 +684,7 @@ enum DkProbe {
         echo += "X-Ingeek-Date: \(date)\nSignature: \(sig)\nNonce: \(nonce)\n"
         echo += "AppId: \(ingeekAppId)\nX-Ingeek-RootId: \(rid)\n"
         if let vck {
-            echo += "Authorization: <现铸 VCK 令牌，长 \(vck.count)>（原文不回显）\n"
+            echo += "Authorization: <VCK 令牌，长 \(vck.count)>（原文不回显）\n"
         } else {
             echo += "Authorization: 空串（首次，本地无 VCK 令牌）\n"
         }
@@ -371,14 +708,23 @@ enum DkProbe {
             }
             let bodyStr = String(data: respData, encoding: .utf8) ?? "<非 UTF-8, \(respData.count) B>"
             out += "--- BODY ---\n" + bodyStr
-            if let plain = decryptResData(fromBody: bodyStr) {
+            let plain = decryptResData(fromBody: bodyStr)
+            if let plain {
                 out += "\n--- resData 明文 ---\n" + plain
             }
             var authFromHeader: String?
             for (k, v) in http.allHeaderFields where String(describing: k).lowercased() == "authorization" {
                 authFromHeader = String(describing: v)
             }
-            return CallResult(text: out, authorizationFromHeader: authFromHeader)
+            var respCode: Int?
+            var respPublic: [String: Any]?
+            if let bd = bodyStr.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: bd) as? [String: Any] {
+                respCode = (obj["code"] as? NSNumber)?.intValue
+                respPublic = (obj["data"] as? [String: Any])?["publicData"] as? [String: Any]
+            }
+            return CallResult(text: out, authorizationFromHeader: authFromHeader,
+                              code: respCode, resDataPlain: plain, responsePublicData: respPublic)
         } catch {
             return CallResult(text: echo + "ERROR: \(error.localizedDescription)", authorizationFromHeader: nil)
         }
