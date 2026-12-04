@@ -3,15 +3,21 @@ import Combine
 import CoreBluetooth
 
 /// BLE 近车探针（v219 新增）：在蓝牙钥匙探针页第二区跑一条
-/// 最小可验证链 B1–B4，全程不依赖英吉斯 native TA 算法：
+/// 最小可验证链，全程不依赖英吉斯 native TA 算法：
 /// B1 扫描 FFF0 服务 UUID（同时记录广播名含本车 VIN 的设备）
 /// → B2 连接并全量发现服务/特征，与定版 UUID 表逐项对照 →
 /// B3 订阅 FFF2 / FFE1 通知（写 CCCD），静置观察 10 秒 →
-/// B4 按定版帧格式发明文 BleGetRTCRandomRequest
-/// （msgId 0x0A，body = VIN 的 ASCII 字节）试探车端应答 →
-/// B5（v225 新增）读 FFE1 / FFF2 值、诱导系统配对后以
-/// serial=2 重试 B4，判别「未绑定不理」与「RTC 需认证
-/// 上下文」两嫌疑（真车两跑 B4 均无 0x90 应答后的跟进）。
+/// B6（v226 新增，取代原 B4 段）FFF2 可读值对照实验：
+/// 发帧前先基线读 FFF2 →发明文 BleGetRTCRandomRequest
+/// （msgId 0x0A，body = VIN 的 ASCII 字节，serial=1）→
+/// 在 +1/+2/+3/+5/+8s 轮询读 FFF2 并与基线做字节 diff →
+/// 换 serial=7 再发一帧、同口径轮询，判别 FFF2 里的
+/// 「请求帧回显 + 21B 尾巴」是实时应答还是旧帧残留
+/// （v225 真车发现：车把数据存进 FFF2 可读值，notify
+/// 通道始终静默、B4 等 notify 的 0x90 永远等不到）→
+/// B5（v225 新增，保留不动）读 FFE1 / FFF2 值、诱导系统
+/// 配对后以 serial=2 重试 B4，判别「未绑定不理」与
+/// 「RTC 需认证上下文」两嫌疑。
 /// 止步于认证前：S1 认证包（msgId 0x02）由英吉斯 native TA
 /// 铸造，算法待解（已知阻塞，非失败）。本类绝不发任何
 /// 认证 / 会话 / 绑定帧（0x02 / 0x03 / 1355 / 1356 一律不碰）。
@@ -62,7 +68,7 @@ final class BleProbe: NSObject, ObservableObject {
     private enum Step {
         case idle, waitPower, scanFiltered, scanFallback, connecting
         case discovering, subscribing, observing, writing, waitResponse
-        case b5Reads, b5PairWait, done
+        case b6, b5Reads, b5PairWait, done
     }
 
     private var step: Step = .idle
@@ -76,12 +82,29 @@ final class BleProbe: NSObject, ObservableObject {
     private var notifyConfirmed: Set<CBUUID> = []
     private var candidates: [(peripheral: CBPeripheral, name: String, rssi: Int)] = []
     private var frameSerial: UInt16 = 1
-    /// 帧发送/解析日志前缀：B4 首发为 "B4"，B5 配对后重试为 "B5重试"。
+    /// 帧发送/解析日志前缀：B6 两帧为 "B6"，B5 配对后重试为 "B5重试"。
     private var probeLabel = "B4"
     private var fragHead: Data?
     private var fragBody = Data()
     private var got90 = false
     private var closing = false
+
+    // MARK: - B6 对照实验状态（v226 新增）
+    /// 基线读（发帧前）到的 FFF2 值；nil = 尚未读到/读失败。
+    private var b6Baseline: Data?
+    /// 最近一次轮询读到的 FFF2 值。
+    private var b6LastValue: Data?
+    /// 当前待回的轮询读标签（"基线" / "+1s" / "+2s" …）；
+    /// didUpdateValueFor 靠它区分「读响应」与「notify 主动帧」。
+    private var b6ExpectLabel: String?
+    /// 0 = 基线阶段，1 = serial=1 帧后轮询，2 = serial=7 帧后轮询。
+    private var b6Phase = 0
+    private var b6SawSerial1 = false
+    private var b6SawSerial7 = false
+    /// 帧1轮询中最近一次读到的尾巴（请求帧 23B 之后的部分）。
+    private var b6Frame1Tail: Data?
+    private var b6Frame2Tail: Data?
+    private var b6TailChanged = false
 
     private var lines: [String] = []
     private var timers: [DispatchWorkItem] = []
@@ -112,9 +135,9 @@ final class BleProbe: NSObject, ObservableObject {
         frameSerial = 1
         probeLabel = "B4"
         running = true
-        log("==== 近车探针（BLE）B1–B5 ====")
+        log("==== 近车探针（BLE）B1–B6 ====")
         log("VIN: \(vin)")
-        log("范围：扫描 → 连接发现 → 订阅观察 → 只读试探（RTC 随机数请求）→ 配对判别（读 FFE1/FFF2 + 诱导系统配对后重试 RTC 请求）。不发认证/会话/绑定帧；止步于认证前（S1 认证包由英吉斯 native TA 铸造，算法待解，已知阻塞）。")
+        log("范围：扫描 → 连接发现 → 订阅观察 → FFF2 对照实验（基线读 → 发 RTC 帧 serial=1 → 轮询读 → 换 serial=7 对照）→ 配对判别（读 FFE1/FFF2 + 诱导系统配对后重试 RTC 请求）。不发认证/会话/绑定帧；止步于认证前（S1 认证包由英吉斯 native TA 铸造，算法待解，已知阻塞）。")
         log("正在初始化蓝牙…")
         publish()
         central = CBCentralManager(delegate: self, queue: .main)
@@ -243,6 +266,9 @@ extension BleProbe: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         if closing || step == .done || step == .idle { return }
+        if step == .b6 {
+            log("B6 期间连接断开。")
+        }
         if step == .b5Reads || step == .b5PairWait {
             log("B5 期间连接断开（可能与配对流程有关）。")
         }
@@ -321,7 +347,13 @@ extension BleProbe: CBPeripheralDelegate {
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         if let error {
-            if step == .b5Reads || step == .b5PairWait {
+            if step == .b6 {
+                log("B6 读/更新 \(characteristic.uuid.uuidString) 出错：\(error.localizedDescription)")
+                if characteristic.uuid == Self.chrNotify {
+                    // 本次轮询读失败：清掉待回标签，避免后续 notify 被误认作读响应
+                    b6ExpectLabel = nil
+                }
+            } else if step == .b5Reads || step == .b5PairWait {
                 log("B5 读/更新 \(characteristic.uuid.uuidString) 出错：\(error.localizedDescription)")
             } else {
                 log("RX \(characteristic.uuid.uuidString) 读取出错：\(error.localizedDescription)")
@@ -330,7 +362,15 @@ extension BleProbe: CBPeripheralDelegate {
             return
         }
         guard let data = characteristic.value else { return }
-        if step == .b5Reads || step == .b5PairWait {
+        var consumedAsB6Read = false
+        if step == .b6, characteristic.uuid == Self.chrNotify, let label = b6ExpectLabel {
+            // B6 轮询读响应：带 B6 锚点回显 + 与基线做字节 diff，不喂应答解析器
+            b6ExpectLabel = nil
+            consumedAsB6Read = true
+            logB6Poll(label: label, value: data)
+        } else if step == .b6, characteristic.uuid == Self.chrPair {
+            log("B6 FFE1 值（\(data.count)B）: \(hex(data))")
+        } else if step == .b5Reads || step == .b5PairWait {
             // B5 段：读值与 FFE1 通知变化都带 B5 锚点回显（原始 hex + 长度，语义不解读）
             if characteristic.uuid == Self.chrPair {
                 log("B5 FFE1 值（\(data.count)B）: \(hex(data))")
@@ -342,7 +382,9 @@ extension BleProbe: CBPeripheralDelegate {
         } else {
             log("RX ← \(characteristic.uuid.uuidString) (\(data.count)B): \(hex(data))")
         }
-        if step == .waitResponse && characteristic.uuid == Self.chrNotify {
+        if !consumedAsB6Read, characteristic.uuid == Self.chrNotify,
+           step == .waitResponse || step == .b6 {
+            // B4/B5重试等 notify 应答；B6 期间的 notify（非读响应）同样喂解析器留痕
             feedResponseChunk(data)
         }
         publish()
@@ -455,8 +497,8 @@ extension BleProbe {
             }
         }
         if subscribed.isEmpty {
-            log("B3 无可订阅特征，直接进入 B4。")
-            beginReadProbe()
+            log("B3 无可订阅特征，直接进入 B6。")
+            beginB6()
             return
         }
         schedule(after: 3) { [weak self] in
@@ -467,7 +509,7 @@ extension BleProbe {
             self.schedule(after: 10) { [weak self] in
                 guard let self, self.step == .observing else { return }
                 self.log("B3 观察结束。")
-                self.beginReadProbe()
+                self.beginB6()
             }
         }
     }
@@ -476,35 +518,171 @@ extension BleProbe {
         // 订阅确认回调只作记录；观察期由 beginSubscribe 的定时器推进
     }
 
-    private func beginReadProbe() {
-        log("--- B4 只读试探（BleGetRTCRandomRequest，明文） ---")
-        guard charsByUUID[Self.chrWrite] != nil,
-              charsByUUID[Self.chrNotify] != nil else {
-            log("B4 缺 FFF1 写特征或 FFF2 通知特征，无法试探，结束。")
-            finish()
+    // MARK: - B6 FFF2 对照实验（v226 新增，取代原 B4 段）
+
+    /// B6：基线读 FFF2 → 发 RTC 帧（serial=1）→ +1/+2/+3/+5/+8s
+    /// 轮询读 FFF2 并与基线做字节 diff → 换 serial=7 再发一帧 →
+    /// +1/+3/+8s 轮询 → 末读 FFE1 → 三选一判读小结 → 接 B5。
+    /// 判别目标：v225 发现 FFF2 可读值 = 本跑请求帧原样 + 21B
+    /// 尾巴，但上一跑所发帧与本跑 serial=1 帧字节相同，残留与
+    /// 实时应答无法区分；本段用 serial=7 对照帧把两者分开。
+    /// 本段只有 readValue 与既有 0x0A 帧，不发认证/会话/绑定帧。
+    private func beginB6() {
+        step = .b6
+        probeLabel = "B6"
+        b6Baseline = nil
+        b6LastValue = nil
+        b6ExpectLabel = nil
+        b6Phase = 0
+        b6SawSerial1 = false
+        b6SawSerial7 = false
+        b6Frame1Tail = nil
+        b6Frame2Tail = nil
+        b6TailChanged = false
+        got90 = false
+        fragHead = nil
+        fragBody = Data()
+        log("--- B6 对照实验（基线读 FFF2 → 发 RTC 帧 serial=1 → 轮询读 FFF2 → 换 serial=7 对照） ---")
+        guard let peripheral = target,
+              let fff2 = charsByUUID[Self.chrNotify],
+              charsByUUID[Self.chrWrite] != nil else {
+            log("B6 缺 FFF2 通知特征或 FFF1 写特征，无法实验，跳过进入 B5。")
+            beginB5()
             return
         }
-        probeLabel = "B4"
-        frameSerial = 1
-        sendRTCFrame()
-        schedule(after: 8) { [weak self] in
-            guard let self, self.step == .waitResponse else { return }
-            if self.got90 {
-                self.log("B4 小结：已收到 0x90 应答 ✓（车端 Ingeek 协议栈在 FFF0 上应答了我们的帧）。")
-            } else {
-                self.log("B4 小结：8 秒内未收到 0x90 应答。判读：GATT 版本 V0/V1 对 RTC 请求 msgId 同为 0x0A 无差异；可能车端深睡（需 FFA0 唤醒或开车门唤醒整车电）或该请求需先经配对/认证上下文。原始帧已全量回显，可离线对账。")
+        // 1) 基线读：发任何帧之前先读 FFF2
+        b6ExpectLabel = "基线"
+        log("B6 基线读 FFF2（发帧前）…")
+        peripheral.readValue(for: fff2)
+        publish()
+        // 2) +1.5s 发 serial=1 帧，随后 +1/+2/+3/+5/+8s 轮询
+        schedule(after: 1.5) { [weak self] in
+            guard let self, self.step == .b6 else { return }
+            self.b6Phase = 1
+            self.frameSerial = 1
+            self.sendRTCFrame()
+            for (delay, label) in [(1.0, "+1s"), (2.0, "+2s"), (3.0, "+3s"), (5.0, "+5s"), (8.0, "+8s")] {
+                self.schedule(after: delay) { [weak self] in
+                    guard let self, self.step == .b6, self.b6Phase == 1 else { return }
+                    self.issueB6Poll(label: label)
+                }
             }
-            self.beginB5()
+            // 3) +9s 换 serial=7 对照帧，+1/+3/+8s 轮询，+9.5s 收尾
+            self.schedule(after: 9) { [weak self] in
+                guard let self, self.step == .b6, self.b6Phase == 1 else { return }
+                self.b6Phase = 2
+                self.frameSerial = 7
+                self.log("B6 换 serial 对照：发第二帧 serial=7（其余字节与第一帧相同）。")
+                self.sendRTCFrame()
+                for (delay, label) in [(1.0, "+1s"), (3.0, "+3s"), (8.0, "+8s")] {
+                    self.schedule(after: delay) { [weak self] in
+                        guard let self, self.step == .b6, self.b6Phase == 2 else { return }
+                        self.issueB6Poll(label: label)
+                    }
+                }
+                self.schedule(after: 9.5) { [weak self] in
+                    guard let self, self.step == .b6 else { return }
+                    self.finishB6()
+                }
+            }
         }
+    }
+
+    private func issueB6Poll(label: String) {
+        guard let peripheral = target, let fff2 = charsByUUID[Self.chrNotify] else { return }
+        b6ExpectLabel = label
+        peripheral.readValue(for: fff2)
+    }
+
+    /// FFF2 回显寄存器里请求帧头的 serial（字节 4–5，大端）；非回显帧返回 nil。
+    private func echoSerial(_ v: Data) -> Int? {
+        guard v.count >= 6, v[0] == 0x0A else { return nil }
+        return (Int(v[4]) << 8) | Int(v[5])
+    }
+
+    /// FFF2 值里请求帧（23B）之后尾巴；恰好 23B 返回空 Data，更短返回 nil。
+    private func echoTail(_ v: Data) -> Data? {
+        guard v.count >= 23 else { return nil }
+        return v.count > 23 ? v.subdata(in: 23..<v.count) : Data()
+    }
+
+    private func firstDiffOffset(_ a: Data, _ b: Data) -> Int {
+        let n = min(a.count, b.count)
+        for i in 0..<n where a[i] != b[i] { return i }
+        return n
+    }
+
+    private func logB6Poll(label: String, value: Data) {
+        log("B6 \(label) FFF2（\(value.count)B）: \(hex(value))")
+        if label == "基线" {
+            b6Baseline = value
+        } else {
+            if let base = b6Baseline {
+                if base == value {
+                    log("B6 \(label) 与基线：字节相同。")
+                } else {
+                    log("B6 \(label) 与基线：有变化（首个不同字节偏移 \(firstDiffOffset(base, value))）。")
+                }
+                // 基线尾巴与本帧尾巴不同也算「尾巴随请求变化」
+                if let bt = echoTail(base), let t = echoTail(value), bt != t {
+                    b6TailChanged = true
+                }
+            }
+            let serial = echoSerial(value)
+            let tail = echoTail(value)
+            if b6Phase == 1 {
+                if serial == 1 { b6SawSerial1 = true }
+                if let tail {
+                    if let prev = b6Frame1Tail, prev != tail { b6TailChanged = true }
+                    b6Frame1Tail = tail
+                }
+            } else if b6Phase == 2 {
+                if serial == 7 { b6SawSerial7 = true }
+                if let tail {
+                    if let prev = b6Frame2Tail, prev != tail { b6TailChanged = true }
+                    if let f1 = b6Frame1Tail, f1 != tail { b6TailChanged = true }
+                    b6Frame2Tail = tail
+                }
+            }
+        }
+        b6LastValue = value
         publish()
     }
 
+    private func finishB6() {
+        // B6 结束时再读一次 FFE1（回显走 B6 锚点），随后小结并接 B5
+        if let peripheral = target, let ffe1 = charsByUUID[Self.chrPair] {
+            log("B6 结束前再读 FFE1…")
+            peripheral.readValue(for: ffe1)
+        }
+        publish()
+        schedule(after: 1) { [weak self] in
+            guard let self, self.step == .b6 else { return }
+            self.logB6Summary()
+            self.beginB5()
+        }
+    }
+
+    private func logB6Summary() {
+        let baseSerial = b6Baseline.flatMap { echoSerial($0) }
+        let baseTail = b6Baseline.flatMap { echoTail($0) }
+        log("B6 事实：基线 serial=\(baseSerial.map { String($0) } ?? "无") 尾巴=\(baseTail.map { hex($0) } ?? "无")；帧1后见 serial=1 回显：\(b6SawSerial1 ? "是" : "否")；帧7后见 serial=7 回显：\(b6SawSerial7 ? "是" : "否")；尾巴随请求变化：\(b6TailChanged ? "是" : "否")；期间 notify 收到 0x90：\(got90 ? "是" : "否")。")
+        if b6TailChanged {
+            log("B6 小结：(a) FFF2 可读值里的尾巴随请求实时变化——车端在用 FFF2 可读值应答，B4 按 notify 等 0x90 的方式错过了它。下一步按此通道设计会话前握手。")
+        } else if let base = b6Baseline, !base.isEmpty, b6LastValue == base {
+            log("B6 小结：(c) 基线即有值且全程不变——本跑帧与上一跑 serial=1 帧字节相同，尾巴是应答还是旧帧残留无法判别，注明存疑。")
+        } else {
+            log("B6 小结：(b) FFF2 只是回显寄存器：值未随 serial=7 请求实时更新，或尾巴恒定不变——尾巴非逐请求应答数据。")
+        }
+    }
+
     /// 发送一帧明文 BleGetRTCRandomRequest（msgId 0x0A，body = VIN ASCII）。
-    /// B4 首发（serial=1）与 B5 配对后重试（serial=2）共用；日志前缀由 probeLabel 区分。
+    /// B6 两帧（serial=1 / serial=7）与 B5 配对后重试（serial=2）共用；
+    /// 日志前缀由 probeLabel 区分。B6 期间不改 step（轮询由 .b6 步态驱动）。
     private func sendRTCFrame() {
         guard let peripheral = target,
               let fff1 = charsByUUID[Self.chrWrite] else { return }
-        step = .writing
+        if step != .b6 { step = .writing }
         let vinBytes = [UInt8](vin.utf8)
         var frame = Data()
         frame.append(0x0A) // msgId: BleGetRTCRandomRequest
@@ -520,7 +698,7 @@ extension BleProbe {
         log("\(probeLabel) 帧（\(frame.count)B）: msgId=0x0A unicode=0xA1 bodyLen=\(vinBytes.count) serial=\(frameSerial) body=VIN ASCII")
         log("\(probeLabel) FFF1 写类型：选 \(writeType == .withResponse ? "withResponse（properties 含 write）" : "withoutResponse（properties 仅 writeNoResp）")；maximumWriteValueLength withResponse=\(maxWith) withoutResponse=\(maxWithout)")
         log("TX → FFF1 (\(frame.count)B): \(hex(frame))")
-        step = .waitResponse
+        if step != .b6 { step = .waitResponse }
         peripheral.writeValue(frame, for: fff1, type: writeType)
         publish()
     }
@@ -613,7 +791,7 @@ extension BleProbe {
     }
 
     /// 应答组包/解析：处理单包与分片（0xF0 首片 / 0x01 末片）。
-    /// B4 首发与 B5 重试共用，日志前缀由 probeLabel 区分。
+    /// B6 两帧与 B5 重试共用，日志前缀由 probeLabel 区分。
     private func feedResponseChunk(_ data: Data) {
         guard data.count >= 2 else { return }
         let unicode = data[1]
