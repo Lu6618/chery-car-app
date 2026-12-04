@@ -889,30 +889,38 @@ private struct SceneCarView: UIViewRepresentable {
         guard let cg = src.cgImage else { return nil }
         let w = cg.width, h = cg.height
         guard w > 0, h > 0 else { return nil }
-        let bytesPerRow = w * 4
-        var pixels = [UInt8](repeating: 0, count: bytesPerRow * h)
-        guard let ctx = CGContext(data: &pixels, width: w, height: h,
-                                  bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+        // 画布由系统分配缓冲（行宽可能带填充，索引一律走
+        // ctx.bytesPerRow，不假设 w*4）
+        guard let ctx = CGContext(data: nil, width: w, height: h,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceRGB(),
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let base = ctx.data
         else { return nil }
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+        let bpr = ctx.bytesPerRow
+        let ptr = base.bindMemory(to: UInt8.self, capacity: bpr * h)
         var sum = 0.0
-        for i in stride(from: 3, to: pixels.count, by: 4) { sum += Double(pixels[i]) }
+        for row in 0..<h {
+            for col in 0..<w { sum += Double(ptr[row * bpr + col * 4 + 3]) }
+        }
         let mean = sum / Double(w * h) / 255.0
         guard mean > 0.01, mean < 0.92 else { return src }
         let k = min(max((1 - 0.92) / (1 - mean), 0.05), 1)
         let lift = (1 - k) * 255
-        for i in stride(from: 0, to: pixels.count, by: 4) {
-            let a = Double(pixels[i + 3])
-            let na = k * a + lift
-            if a > 0.5 {
-                let s = na / a
-                pixels[i] = UInt8(min(255, Double(pixels[i]) * s))
-                pixels[i + 1] = UInt8(min(255, Double(pixels[i + 1]) * s))
-                pixels[i + 2] = UInt8(min(255, Double(pixels[i + 2]) * s))
+        for row in 0..<h {
+            for col in 0..<w {
+                let i = row * bpr + col * 4
+                let a = Double(ptr[i + 3])
+                let na = k * a + lift
+                if a > 0.5 {
+                    let s = na / a
+                    ptr[i] = UInt8(min(255, Double(ptr[i]) * s))
+                    ptr[i + 1] = UInt8(min(255, Double(ptr[i + 1]) * s))
+                    ptr[i + 2] = UInt8(min(255, Double(ptr[i + 2]) * s))
+                }
+                ptr[i + 3] = UInt8(na.rounded())
             }
-            pixels[i + 3] = UInt8(na.rounded())
         }
         guard let outCG = ctx.makeImage() else { return nil }
         let result = UIImage(cgImage: outCG)
