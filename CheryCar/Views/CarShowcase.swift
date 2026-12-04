@@ -1053,10 +1053,11 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     /// 合成兜底底图（v204）：原贴图万一仍取不到，按文件侧
-    /// 实测版式程序生成一张 512×512 底图（黑底 + 黄牌带
-    /// x 4–506 / y 182–327、黄 = 实测 (255,203,49)），保证
-    /// 自绘号牌无论如何能落地——只有左侧标区留空，号牌本
-    /// 身完整。正常路径（取到原图）不走这里
+    /// 实测版式程序生成一张 512×512 底图（黑底 + 牌带
+    /// x 4–506 / y 182–327），保证自绘号牌无论如何能落地。
+    /// 牌带填标准车牌蓝（v209）：底图永远只是 proPlateImage
+    /// 的画布、牌带会被整幅重绘，这里填蓝只为兜底口径与
+    /// 成品一致。正常路径（取到原图）不走这里
     static func proPlateSyntheticBase() -> UIImage {
         let size = CGSize(width: 512, height: 512)
         let format = UIGraphicsImageRendererFormat()
@@ -1064,46 +1065,85 @@ private struct SceneCarView: UIViewRepresentable {
         return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
             UIColor.black.setFill()
             ctx.fill(CGRect(origin: .zero, size: size))
-            let band = CGRect(x: 4, y: 182, width: 502, height: 145)
-            let path = UIBezierPath(roundedRect: band, cornerRadius: 14)
-            UIColor(red: 1.0, green: 203.0 / 255.0, blue: 49.0 / 255.0,
+            let band = CGRect(x: 4, y: 182, width: 503, height: 146)
+            UIColor(red: 0.0, green: 104.0 / 255.0, blue: 183.0 / 255.0,
                     alpha: 1).setFill()
-            path.fill()
+            ctx.fill(band)
         }
     }
 
-    /// 在 PRO 原车牌贴图上画号牌字（512×512 图像空间）：
-    /// 黄牌区 x 4–506 / y 182–327，左侧奇瑞标区（x≈55–165）
-    /// 保留，字画在标右侧空区——黑字加粗、自适应字号，与原
-    /// 图集自绘牌同一号牌来源（SceneCarView 的 plate 入参）。
-    /// 方向（v204 更正）：v202 文件侧已把 UV 的 V 翻正，
-    /// 图像空间与车上方向一致——文件侧实证：原贴图里的奇
-    /// 瑞标在图像空间拱形朝上，与 Lu 真机截图里车上的标
-    /// 同向；离线 PIL 复刻亦证正向落字落在黄牌区内、正读。
-    /// v203 在此多做了一次绕字区中心的垂直镜像，真机若命
-    /// 中字会是倒的，本版去掉、字正向落图
+    /// PRO 自绘车牌（v209 改真实蓝牌样式）：在原贴图
+    /// 512×512 的牌带区域（x 4–506 / y 182–327，文件侧实测
+    /// 的原黄牌全幅，含末行末列）整幅重绘标准蓝牌——蓝底
+    /// （车牌蓝 + 轻微竖向渐变）+ 白色内边框 + 白字号码，
+    /// 不再沿用模型自带的黄牌展示底、也不留左侧标区，号
+    /// 码居中撑满整牌（真实车牌无 logo）。字号以「撑满」
+    /// 标定：系统窄体粗字（真实车牌的窄体比例），字形高
+    /// 约牌带高 74%、整串宽约牌带宽 88%（横向缩放钳
+    /// [0.62, 1.12] 吸收串长差异），分隔点「·」保留。号牌
+    /// 来源与艾瑞泽8 同一 plate 入参。
+    /// 方向（v204 更正，v209 沿用）：v202 文件侧已把 UV 的
+    /// V 翻正，图像空间与车上方向一致，字正向落图（离线
+    /// PIL 复刻 v209-check 已验：蓝底白字、字撑满、无出
+    /// 界、黄边零残留）
     static func proPlateImage(text: String, base: UIImage) -> UIImage {
         let size = CGSize(width: 512, height: 512)
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
-        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
             base.draw(in: CGRect(origin: .zero, size: size))
-            let display = text.isEmpty ? "苏U·5WX81" : text
-            let rect = CGRect(x: 178, y: 190, width: 320, height: 129)
-            var fontSize: CGFloat = 92
-            var attrs: [NSAttributedString.Key: Any] = [:]
-            var textSize = CGSize.zero
-            while fontSize > 24 {
-                attrs = [.font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
-                         .foregroundColor: UIColor.black]
-                textSize = NSAttributedString(string: display, attributes: attrs).size()
-                if textSize.width <= rect.width - 16,
-                   textSize.height <= rect.height - 10 { break }
-                fontSize -= 6
+            let cg = ctx.cgContext
+            let band = CGRect(x: 4, y: 182, width: 503, height: 146)
+            // 蓝底：整幅覆盖牌带（原牌四角近直角，不做圆角
+            // 裁切，否则四角会露出原黄牌的抗锯齿边）
+            cg.saveGState()
+            UIBezierPath(rect: band).addClip()
+            let top = UIColor(red: 0.0, green: 104.0 / 255.0,
+                              blue: 183.0 / 255.0, alpha: 1)
+            let bottom = UIColor(red: 0.0, green: 70.0 / 255.0,
+                                 blue: 145.0 / 255.0, alpha: 1)
+            if let grad = CGGradient(
+                colorsSpace: CGColorSpaceCreateDeviceRGB(),
+                colors: [top.cgColor, bottom.cgColor] as CFArray,
+                locations: [0.0, 1.0]) {
+                cg.drawLinearGradient(
+                    grad, start: CGPoint(x: band.midX, y: band.minY),
+                    end: CGPoint(x: band.midX, y: band.maxY), options: [])
             }
-            NSAttributedString(string: display, attributes: attrs)
-                .draw(at: CGPoint(x: rect.midX - textSize.width / 2,
-                                  y: rect.midY - textSize.height / 2))
+            cg.restoreGState()
+            // 白色内边框
+            let border = UIBezierPath(
+                roundedRect: band.insetBy(dx: 6, dy: 6), cornerRadius: 4)
+            UIColor.white.setStroke()
+            border.lineWidth = 4
+            border.stroke()
+            // 白字撑满：字号由字形高目标反推（汉字字形墨迹
+            // 高 ≈ 0.88 × 字号；纯拉丁串改用 capHeight 口径）
+            let display = text.isEmpty ? "苏U·5WX81" : text
+            let targetGlyphH = band.height * 0.74
+            let targetW = band.width * 0.88
+            let hasCJK = display.unicodeScalars.contains {
+                (0x4E00...0x9FFF).contains($0.value)
+            }
+            var fontSize = targetGlyphH / 0.88
+            if !hasCJK {
+                let probe = UIFont.systemFont(ofSize: 100, weight: .bold,
+                                              width: .condensed)
+                fontSize = targetGlyphH / (probe.capHeight / 100)
+            }
+            let font = UIFont.systemFont(ofSize: fontSize, weight: .bold,
+                                         width: .condensed)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font, .foregroundColor: UIColor.white]
+            let astr = NSAttributedString(string: display, attributes: attrs)
+            let textSize = astr.size()
+            let sx = min(1.12, max(0.62, targetW / textSize.width))
+            cg.saveGState()
+            cg.translateBy(x: band.midX, y: band.midY)
+            cg.scaleBy(x: sx, y: 1)
+            astr.draw(at: CGPoint(x: -textSize.width / 2,
+                                  y: -textSize.height / 2))
+            cg.restoreGState()
         }
     }
 
