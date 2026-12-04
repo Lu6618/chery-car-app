@@ -24,6 +24,24 @@ import UIKit
 ///   换用。op 00 之前只有一笔 op 102（版本协商，同 URL 同头
 ///   组，parameters = 加密空串）。本版探针链单配置照此形态：
 ///   op 102 → op 00 → op 01 → op 62，不再 A/B、不再 sdkAuth。
+/// · v215：v214 真机四步全回 908「timestamp参数无效」——令牌
+///   门已过（脱离 999），卡在时间戳校验。三方对账（2026-11-28
+///   官方抓包原文 code 0 / v108 探针代码 / v214 现行代码）：
+///   信封与 parameters 明文里都没有 timestamp 字段，时间只走
+///   头组——抓包与 v108 的 X-Ingeek-Date 都是发送当天
+///   yyyyMMdd（Asia/Shanghai），且 Signature 按公式
+///   UPPER_HEX(SHA-256("operation=<op>&parameters=<密文hex>
+///   &secretKey=UPPER_HEX(SHA-256(appId))&date=<yyyyMMdd>"))
+///   绑定该日期（已对抓包 125 号请求复算验真，逐字一致）、
+///   Nonce 为 AES 加密随机串的 96 位大写 hex；v214 按安卓处方
+///   三者都填字面量 "0"，正是漂移点。本版三者改回 iOS 已证
+///   构造逐请求现算（secretKey 由本版实际发送的 AppId 头值
+///   派生，与抓包「按自身 AppId 派生」的构造自洽）；op 102 的
+///   body 同步对齐抓包（parameters = 加密 "{}"、publicData
+///   = {}）。其余 v214 口径（Authorization=sdk_token 原文、
+///   AppId 头、令牌滚动等）不动。每步新增请求回显（信封明文
+///   全显 + parameters 密文 hex + 日期/签名/Nonce 实值；令牌
+///   类只显长度），字段级拒绝可直接肉眼对账。
 ///
 /// 头组逐项（generateHeaders 定版，op 102/00/01/62 同形态，
 /// accessSessionId 全链 ""）：Content-type=application/json、
@@ -33,9 +51,10 @@ import UIKit
 /// X-Ingeek-UserId=会话 dtspId、X-Ingeek-DeviceId=本次全新
 /// deviceId、Cookie="userid=<dtspId>; usersig=<sdk_token>"、
 /// X-Ingeek-RootId 按公式现算（"default"+毫秒+"-"+userId+"-"+
-/// 毫秒/3600000+"-"+rand(0..99)）、X-Ingeek-Date/Nonce/
-/// Signature 均字面量 "0"（SDK 占位、无后级管线填充）、
-/// X-Ingeek-Color="orange"、X-Ingeek-Identifier=""、
+/// 毫秒/3600000+"-"+rand(0..99)）、X-Ingeek-Color="orange"、
+/// X-Ingeek-Identifier=""、（X-Ingeek-Date/Nonce/Signature
+/// v214 曾按安卓处方填 "0"，v215 起改按 iOS 已证构造现算，
+/// 见上方 v215 段）
 /// X-Ingeek-SDK-Version="3.0.9"。直连模式 applyHeaders 跳过
 /// 空值：App-Token("")/accessSessionId("")/Identifier("")
 /// 不上线，本实现同口径（只在回显里注明不发）。
@@ -136,10 +155,11 @@ enum DkProbe {
         let system = UIDevice.current.systemVersion
         var vck: String? // 本次链的现铸 VCK 令牌（响应头值逐字存取）
 
-        // op 102：版本协商，同 URL 同头组，parameters = 加密空串
+        // op 102：版本协商，同 URL 同头组；body 对齐抓包原文
+        // （parameters = 加密 "{}"，publicData = {}）
         out += "\n--- op 102 ServerVersion（版本协商） ---\n"
         out += requestNote(vck: vck, sdk: sdk)
-        let r102 = await send(op: "102", plainParams: "", session: session,
+        let r102 = await send(op: "102", plainParams: "{}", publicData: [:], session: session,
                               deviceId: id.deviceId, authorization: vck ?? sdk,
                               appToken: vck != nil ? sdk : nil)
         out += r102.text
@@ -156,7 +176,8 @@ enum DkProbe {
         ])
         out += "\n--- op 00 requestAccessToken ---\n"
         out += requestNote(vck: vck, sdk: sdk)
-        let r00 = await send(op: "00", plainParams: p00, session: session,
+        let r00 = await send(op: "00", plainParams: p00,
+                             publicData: ["userid": session.dtspId, "mobileNo": session.phone], session: session,
                              deviceId: id.deviceId, authorization: vck ?? sdk,
                              appToken: vck != nil ? sdk : nil)
         out += r00.text
@@ -177,7 +198,8 @@ enum DkProbe {
         ])
         out += "\n--- op 01 enableVirtualkey（建记录） ---\n"
         out += requestNote(vck: vck, sdk: sdk)
-        let r01 = await send(op: "01", plainParams: p01, session: session,
+        let r01 = await send(op: "01", plainParams: p01,
+                             publicData: ["userid": session.dtspId, "mobileNo": session.phone], session: session,
                              deviceId: id.deviceId, authorization: vck ?? sdk,
                              appToken: vck != nil ? sdk : nil)
         out += r01.text
@@ -199,7 +221,8 @@ enum DkProbe {
         ])
         out += "\n--- op 62 issueKeyCertificate（签发） ---\n"
         out += requestNote(vck: vck, sdk: sdk)
-        let r62 = await send(op: "62", plainParams: p62, session: session,
+        let r62 = await send(op: "62", plainParams: p62,
+                             publicData: ["userid": session.dtspId, "mobileNo": session.phone], session: session,
                              deviceId: id.deviceId, authorization: vck ?? sdk,
                              appToken: vck != nil ? sdk : nil)
         out += r62.text
@@ -230,6 +253,7 @@ enum DkProbe {
     }
 
     private static func send(op: String, plainParams: String,
+                             publicData: [String: String],
                              session: Session, deviceId: String,
                              authorization: String, appToken: String?) async -> CallResult {
         guard let paramsData = plainParams.data(using: .utf8),
@@ -237,9 +261,18 @@ enum DkProbe {
             return CallResult(text: "ERROR: parameters 加密失败", authorizationFromHeader: nil)
         }
         let paramsHex = hexUpper(ct)
-        // 头组按 generateHeaders 定版逐项组装（有序，便于与定版表
-        // 对照）；空值项按直连模式 applyHeaders 口径不上线：
-        // App-Token(首次)/accessSessionId/X-Ingeek-Identifier 均空。
+        // 时间戳三件套按 iOS 已证构造逐请求现算（v215，见文件头
+        // v215 段）：X-Ingeek-Date = 当天 yyyyMMdd（Asia/Shanghai）、
+        // Signature 按公式绑定该日期、Nonce = AES 加密随机串大写 hex。
+        let date = todayString()
+        let sig = signature(operation: op, parametersHex: paramsHex, date: date)
+        guard let nonce = makeNonce() else {
+            return CallResult(text: "ERROR: Nonce 生成失败", authorizationFromHeader: nil)
+        }
+        let rid = rootId(userId: session.dtspId)
+        // 头组逐项组装（有序，便于与定版表对照）；空值项按直连
+        // 模式 applyHeaders 口径不上线：App-Token(首次)/
+        // accessSessionId/X-Ingeek-Identifier 均空。
         var headers: [(String, String)] = [
             ("Content-type", "application/json"),
             ("Service-Type", "vck.service"),
@@ -250,29 +283,44 @@ enum DkProbe {
         headers += [
             ("CompanyId", "0000"),
             // ("accessSessionId", "") —— 空值不上线
-            ("X-Ingeek-RootId", rootId(userId: session.dtspId)),
+            ("X-Ingeek-RootId", rid),
             ("App-Session", "0000"),
             ("AppId", ingeekAppId),
             ("Cookie", "userid=\(session.dtspId); usersig=\(session.sdkToken)"),
             ("X-Ingeek-UserId", session.dtspId),
             ("X-Ingeek-DeviceId", deviceId),
-            ("X-Ingeek-Date", "0"),
+            ("X-Ingeek-Date", date),
             ("X-Ingeek-Color", "orange"),
             // ("X-Ingeek-Identifier", "") —— 空值不上线
-            ("Nonce", "0"),
-            ("Signature", "0"),
+            ("Nonce", nonce),
+            ("Signature", sig),
             ("X-Ingeek-SDK-Version", "3.0.9"),
         ]
 
         let bodyObj: [String: Any] = [
             "operation": op,
-            "publicData": ["userid": session.dtspId, "mobileNo": session.phone],
+            "publicData": publicData,
             "parameters": paramsHex,
         ]
         guard let bodyData = try? JSONSerialization.data(withJSONObject: bodyObj),
               let url = URL(string: endpoint) else {
             return CallResult(text: "ERROR: 请求体组装失败", authorizationFromHeader: nil)
         }
+        // 请求回显（v215 新增）：实际发出的请求体原样 + 非令牌头
+        // 实值，字段级拒绝可直接肉眼对账；Authorization/
+        // App-Token/Cookie 只显长度、原文不回显。
+        var echo = "--- REQUEST ---\nPOST \(endpoint)\n"
+        echo += "X-Ingeek-Date: \(date)\nSignature: \(sig)\nNonce: \(nonce)\n"
+        echo += "AppId: \(ingeekAppId)\nX-Ingeek-RootId: \(rid)\n"
+        echo += "Authorization: <长 \(authorization.count)>（原文不回显）\n"
+        if let appToken, !appToken.isEmpty {
+            echo += "App-Token: <长 \(appToken.count)>（原文不回显）\n"
+        } else {
+            echo += "App-Token: 不发\n"
+        }
+        echo += "Cookie: <userid + usersig，usersig 长 \(session.sdkToken.count)>（原文不回显）\n"
+        echo += "--- REQUEST BODY ---\n"
+        echo += (String(data: bodyData, encoding: .utf8) ?? "<非 UTF-8>") + "\n"
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 30
@@ -281,9 +329,9 @@ enum DkProbe {
         do {
             let (respData, resp) = try await httpSession.data(for: req)
             guard let http = resp as? HTTPURLResponse else {
-                return CallResult(text: "ERROR: 非 HTTP 响应", authorizationFromHeader: nil)
+                return CallResult(text: echo + "ERROR: 非 HTTP 响应", authorizationFromHeader: nil)
             }
-            var out = "STATUS: \(http.statusCode)\n--- HEADERS ---\n"
+            var out = echo + "STATUS: \(http.statusCode)\n--- HEADERS ---\n"
             for (k, v) in http.allHeaderFields.sorted(by: { String(describing: $0.key) < String(describing: $1.key) }) {
                 out += "\(k): \(v)\n"
             }
@@ -298,8 +346,46 @@ enum DkProbe {
             }
             return CallResult(text: out, authorizationFromHeader: authFromHeader)
         } catch {
-            return CallResult(text: "ERROR: \(error.localizedDescription)", authorizationFromHeader: nil)
+            return CallResult(text: echo + "ERROR: \(error.localizedDescription)", authorizationFromHeader: nil)
         }
+    }
+
+    // MARK: - 时间戳三件套（v108 已证公式，与 DkLive 同构）
+
+    /// X-Ingeek-Date：发送当天 yyyyMMdd（Asia/Shanghai）
+    private static func todayString() -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        f.dateFormat = "yyyyMMdd"
+        return f.string(from: Date())
+    }
+
+    private static func sha256HexUpper(_ s: String) -> String {
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        let d = Data(s.utf8)
+        d.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG(d.count), &digest) }
+        return digest.map { String(format: "%02X", $0) }.joined()
+    }
+
+    /// secretKey = UPPER_HEX(SHA-256(appId))，appId 取本版实际
+    /// 发送的 AppId 头值（抓包同构：按自身 AppId 派生）
+    private static func secretKey() -> String { sha256HexUpper(ingeekAppId) }
+
+    /// Signature = UPPER_HEX(SHA-256("operation=<op>&parameters=
+    /// <密文hex>&secretKey=<sk>&date=<yyyyMMdd>"))——已对抓包
+    /// 125 号请求复算验真（2026-12-04，逐字一致）
+    private static func signature(operation op: String, parametersHex: String, date: String) -> String {
+        sha256HexUpper("operation=\(op)&parameters=\(parametersHex)&secretKey=\(secretKey())&date=\(date)")
+    }
+
+    /// Nonce = AES-128-CBC 加密随机 32 字符（字母+数字）的大写 hex（96 字符）
+    private static func makeNonce() -> String? {
+        let alphabet = Array("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+        var rng = SystemRandomNumberGenerator()
+        let plain = String((0..<32).map { _ in alphabet.randomElement(using: &rng)! })
+        guard let ct = aesCrypt(data: Data(plain.utf8), operation: CCOperation(kCCEncrypt)) else { return nil }
+        return hexUpper(ct)
     }
 
     // MARK: - CSR 构造（build_csr.py / build_vehicle_csr.py 的 Swift 复刻）
