@@ -495,14 +495,16 @@ private struct SceneCarView: UIViewRepresentable {
 
         // 镜面反射地面（Lu v33 要求，展厅倒影效果）：SCNFloor 实时反射车身，反射随距离衰减；
         // 地面色跟随用户自选背景色，与页面无缝一体。从车底下方看时地板单面剔除，不挡底盘视角。
-        // v205：PRO 恢复与艾瑞泽8 相同的地面处理（Lu 定）——
-        // reflectivity 回 0.45、车底静态阴影斑对 PRO 不再挂
-        // （见 preparePivot 的门控）；v200 为降负载关反射 + 阴影
-        // 斑顶接地感的口径就此撤销。PRO 的静态渲染规格（AA 关
-        // + 分辨率钳 2.0，v204）保留不动（applyBackground 里的
-        // 同名赋值已同步改回 0.45）
+        // v206：PRO 地板反射关回 v204 口径——v205 按 Lu 定给
+        // PRO 恢复了 0.45 实时反射，真机「切 PRO 打开就闪退、
+        // 防砖不触发」（审计判断：崩在 commit 后渲染期、标记
+        // 已清，与导入楔死是两种死法），二分修复先关反射：
+        // PRO = 0、其余车型维持 0.45；PRO 的接地感改回车底静
+        // 态阴影斑（见 preparePivot）。PRO 的静态渲染规格（AA
+        // 关 + 分辨率钳 2.0，v204）保留不动（applyBackground
+        // 里的同名赋值已同步分流）
         let floorGeo = SCNFloor()
-        floorGeo.reflectivity = 0.45
+        floorGeo.reflectivity = kind == .arrizo8pro ? 0 : 0.45
         floorGeo.reflectionFalloffStart = 1.5
         floorGeo.reflectionFalloffEnd = 8
         floorGeo.firstMaterial?.diffuse.contents = bg
@@ -965,7 +967,24 @@ private struct SceneCarView: UIViewRepresentable {
 
     /// PRO 原车牌贴图（底图）缓存：同一模型文件只取一次，
     /// 后续重绘（车牌号变更）都以它为底，不在已画图上叠画
+    /// v206：与 proGlassCache 同款加锁——这份缓存被首页主
+    /// 线程回合与组件 renderQueue 并发读写，此前无锁，是
+    /// 代码里能指名的真实竞态（审计判断）；读/写都过锁，
+    /// 提取重活在锁外做（最坏重复取一次，不阻塞）
+    private static let proPlateBaseCacheLock = NSLock()
     private static var proPlateBaseCache: UIImage?
+
+    private static func cachedProPlateBase() -> UIImage? {
+        proPlateBaseCacheLock.lock()
+        defer { proPlateBaseCacheLock.unlock() }
+        return proPlateBaseCache
+    }
+
+    private static func storeProPlateBase(_ img: UIImage) {
+        proPlateBaseCacheLock.lock()
+        proPlateBaseCache = img
+        proPlateBaseCacheLock.unlock()
+    }
 
     /// PRO 车牌节点名（USD prim 名，导入后即节点名，文件
     /// 侧实证：/root/Car/Car_Body/Body_External/Body_Plate
@@ -1001,14 +1020,14 @@ private struct SceneCarView: UIViewRepresentable {
     /// contents 的实际类型打进系统日志（NSLog），供下次
     /// 排查定性——v203 在此处静默失败、无据可查
     static func proPlateBaseImage(from root: SCNNode) -> UIImage? {
-        if let cached = proPlateBaseCache { return cached }
+        if let cached = cachedProPlateBase() { return cached }
         let (_, geos) = proPlateGeometries(from: root)
         guard let geo = geos.first, let mat = geo.materials.first else {
             NSLog("[proplate] base: no plate geometry found")
             return nil
         }
         if let img = image(fromContents: mat.diffuse.contents) {
-            proPlateBaseCache = img
+            storeProPlateBase(img)
             return img
         }
         NSLog("[proplate] base: diffuse.contents type=%@",
@@ -1093,7 +1112,7 @@ private struct SceneCarView: UIViewRepresentable {
             // 若再对已换材质的活树取图，会把画好的图当底图
             // 缓存下来、越改越叠——先把干净兜底钉进缓存
             let synthetic = proPlateSyntheticBase()
-            proPlateBaseCache = synthetic
+            storeProPlateBase(synthetic)
             base = synthetic
             NSLog("[proplate] base fell back to synthetic")
         }
@@ -1556,10 +1575,11 @@ private struct SceneCarView: UIViewRepresentable {
             setupModelState(pivot)
             // v172 接地阴影（与旧管线同制同位：rig/材质管线
             // 之后挂 pivot，不进任何收集口径）
-            // v205：PRO 不挂阴影斑（Lu 定）——其接地感改由
-            // SCNFloor 实时反射承担（reflectivity 已回 0.45），
-            // 与艾瑞泽8 的地面处理一致；其余车型维持阴影斑
-            if modelKind != .arrizo8pro {
+            // v206：PRO 恢复挂载阴影斑（撤销 v205 的跳过）——
+            // PRO 地板反射已关回 0（见 makeUIView），接地感改
+            // 由这块静态阴影斑承担，与 v204 口径一致；三车型
+            // 同制同位
+            do {
                 let shadowMat = SCNMaterial()
                 shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
                 shadowMat.lightingModel = .constant
@@ -2246,7 +2266,7 @@ private struct SceneCarView: UIViewRepresentable {
         private var appliedBgColor: UIColor?
 
         /// 背景应用：scene.background = 所选背景色，SCNFloor 纯色 diffuse
-        /// + reflectivity 0.45（三车型同值，v205 起 PRO 同口径）、不透明（即 v86 的 flat 口径）；lightingModel
+        /// + reflectivity 按车型分流（PRO = 0、其余 0.45，v206 关回 PRO 反射）、不透明（即 v86 的 flat 口径）；lightingModel
         /// 恒 .constant（地板创建时即此值，v35 定版：地面不吃光照、恒定
         /// 色 = 背景色，不拉地平线色块）
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
@@ -2283,9 +2303,10 @@ private struct SceneCarView: UIViewRepresentable {
             floorMat?.lightingModel = .constant
             floorMat?.diffuse.contents = bg
             floorMat?.transparency = 1
-            // v205：与 makeUIView 的地板创建同口径——三车型
-            // 一律 0.45（PRO 恢复实时反射，Lu 定）
-            floor?.reflectivity = 0.45
+            // v206：与 makeUIView 的地板创建同口径——按车型
+            // 分流：PRO = 0（关实时反射，回 v204 口径），
+            // 其余车型维持 0.45
+            floor?.reflectivity = modelKind == .arrizo8pro ? 0 : 0.45
         }
 
         /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建
