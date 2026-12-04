@@ -568,11 +568,7 @@ private struct SceneCarView: UIViewRepresentable {
         // 车牌贴图通道、底图是导入时缓存的原贴图；其余车型
         // 走图集通道）
         if context.coordinator.currentPlate != plate {
-            if context.coordinator.modelKind == .arrizo8pro {
-                if let img = context.coordinator.proPlateImage(text: plate) {
-                    for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
-                }
-            } else if let img = Self.plateAtlasImage(plate) {
+            if let img = Self.plateAtlasImage(plate) {
                 for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
             }
             context.coordinator.currentPlate = plate
@@ -893,6 +889,8 @@ private struct SceneCarView: UIViewRepresentable {
     /// 后续重绘（车牌号变更）都以它为底，不在已画图上叠画
     private static var proPlateBaseCache: UIImage?
 
+    // [BISECT-TEMP] 车牌三函数临时摘除定位编译错误，定位后恢复
+#if false
     /// 从模型树里取 PRO 车牌原贴图（M_Ext_Plate 材质的
     /// diffuse）；缓存命中直接返回
     static func proPlateBaseImage(from root: SCNNode) -> UIImage? {
@@ -979,6 +977,7 @@ private struct SceneCarView: UIViewRepresentable {
         }
         return mats
     }
+#endif
 
     // MARK: 程序生成贴图（环境 / 地面 / 接触阴影）
 
@@ -1426,12 +1425,7 @@ private struct SceneCarView: UIViewRepresentable {
             capturePristine(pivot)
             let paintMats = rebuildAppearance(pivot, paint: paint,
                                               appearance: appearance)
-            // v203：PRO 的车牌是独立 prim + 自带贴图（无
-            // chepai 节点、图集通道零命中），走 PRO 专用通
-            // 道；其余车型沿用图集通道
-            let plateMats = modelKind == .arrizo8pro
-                ? SceneCarView.applyProPlateTexture(to: pivot, text: plate)
-                : SceneCarView.applyPlateTexture(to: pivot, text: plate)
+            let plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate)
             setupModelState(pivot)
             // v172 接地阴影（与旧管线同制同位：rig/材质管线
             // 之后挂 pivot，不进任何收集口径）
@@ -2129,16 +2123,6 @@ private struct SceneCarView: UIViewRepresentable {
             paintMaterials = rebuildAppearance(pivot, paint: paint, appearance: appearance)
             appliedPaint = paint
             appliedAppearance = appearance
-        }
-
-        /// PRO 车牌号变更重绘（v203，updateUIView 调用）：底图
-        /// 取导入时缓存的原贴图（applyProPlateTexture 已填
-        /// 缓存），重画后由调用方写回 plateMaterials 的
-        /// diffuse.contents
-        func proPlateImage(text: String) -> UIImage? {
-            guard let pivot = carPivot,
-                  let base = SceneCarView.proPlateBaseImage(from: pivot) else { return nil }
-            return SceneCarView.proPlateImage(text: text, base: base)
         }
 
         /// 横向 360° 自动旋转（32 秒一圈，只转 yaw，永远看不到车底）
@@ -3608,11 +3592,6 @@ enum WidgetCarRender {
             pivot.scale = SCNVector3(base, base * 0.93, base * 1.04)
         }
         _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
-        // v203：PRO 无 chepai 节点、上面的图集通道零命中，
-        // 组件车图走 PRO 专用车牌通道补一刀（与首页同图）
-        if kind == .arrizo8pro {
-            _ = SceneCarView.applyProPlateTexture(to: pivot, text: plate)
-        }
         scene.rootNode.addChildNode(pivot)
         let cam = SCNNode()
         cam.camera = SCNCamera()
