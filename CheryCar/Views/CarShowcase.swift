@@ -568,7 +568,11 @@ private struct SceneCarView: UIViewRepresentable {
         // 车牌贴图通道、底图是导入时缓存的原贴图；其余车型
         // 走图集通道）
         if context.coordinator.currentPlate != plate {
-            if let img = Self.plateAtlasImage(plate) {
+            if context.coordinator.modelKind == .arrizo8pro {
+                if let img = context.coordinator.proPlateImage(text: plate) {
+                    for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
+                }
+            } else if let img = Self.plateAtlasImage(plate) {
                 for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
             }
             context.coordinator.currentPlate = plate
@@ -843,12 +847,10 @@ private struct SceneCarView: UIViewRepresentable {
 
     // MARK: PRO 精修（v203：玻璃透度 / 自绘车牌）
 
-    /// 材质贴图内容取图（USD 导入后 diffuse.contents 一般是
-    /// UIImage；CGImage 兜底包一层）
+    /// 材质贴图内容取图（USD 导入后 diffuse.contents 是
+    /// UIImage；取不到按无贴图处理，调用方走标量兜底）
     static func image(fromContents contents: Any?) -> UIImage? {
-        if let img = contents as? UIImage { return img }
-        if let cg = contents as? CGImage { return UIImage(cgImage: cg) }
-        return nil
+        contents as? UIImage
     }
 
     /// PRO 玻璃透度对齐（v203）：Lu 反馈 PRO 玻璃太透。实测
@@ -881,16 +883,53 @@ private struct SceneCarView: UIViewRepresentable {
     /// 放——预乘空间里保持未预乘颜色不变。结果按源图实例
     /// 缓存（同一模型只算一次）
     static func proGlassRemappedImage(_ src: UIImage) -> UIImage? {
-        // [BISECT-TEMP] 函数体临时打桩定位编译错误，定位后恢复
-        return src
+        if let cache = proGlassCache, cache.source === src { return cache.result }
+        guard let cg = src.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0 else { return nil }
+        // 画布由系统分配缓冲（行宽可能带填充，索引一律走
+        // ctx.bytesPerRow，不假设 w*4）
+        guard let ctx = CGContext(data: nil, width: w, height: h,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let base = ctx.data
+        else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+        let bpr = ctx.bytesPerRow
+        let ptr = base.bindMemory(to: UInt8.self, capacity: bpr * h)
+        var sum = 0.0
+        for row in 0..<h {
+            for col in 0..<w { sum += Double(ptr[row * bpr + col * 4 + 3]) }
+        }
+        let mean = sum / Double(w * h) / 255.0
+        guard mean > 0.01, mean < 0.92 else { return src }
+        let k = min(max((1 - 0.92) / (1 - mean), 0.05), 1)
+        let lift = (1 - k) * 255
+        for row in 0..<h {
+            for col in 0..<w {
+                let i = row * bpr + col * 4
+                let a = Double(ptr[i + 3])
+                let na = k * a + lift
+                if a > 0.5 {
+                    let s = na / a
+                    ptr[i] = UInt8(min(255, Double(ptr[i]) * s))
+                    ptr[i + 1] = UInt8(min(255, Double(ptr[i + 1]) * s))
+                    ptr[i + 2] = UInt8(min(255, Double(ptr[i + 2]) * s))
+                }
+                ptr[i + 3] = UInt8(na.rounded())
+            }
+        }
+        guard let outCG = ctx.makeImage() else { return nil }
+        let result = UIImage(cgImage: outCG)
+        proGlassCache = (src, result)
+        return result
     }
 
     /// PRO 原车牌贴图（底图）缓存：同一模型文件只取一次，
     /// 后续重绘（车牌号变更）都以它为底，不在已画图上叠画
     private static var proPlateBaseCache: UIImage?
 
-    // [BISECT-TEMP] 车牌三函数临时摘除定位编译错误，定位后恢复
-#if false
     /// 从模型树里取 PRO 车牌原贴图（M_Ext_Plate 材质的
     /// diffuse）；缓存命中直接返回
     static func proPlateBaseImage(from root: SCNNode) -> UIImage? {
@@ -977,7 +1016,6 @@ private struct SceneCarView: UIViewRepresentable {
         }
         return mats
     }
-#endif
 
     // MARK: 程序生成贴图（环境 / 地面 / 接触阴影）
 
@@ -1425,7 +1463,12 @@ private struct SceneCarView: UIViewRepresentable {
             capturePristine(pivot)
             let paintMats = rebuildAppearance(pivot, paint: paint,
                                               appearance: appearance)
-            let plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate)
+            // v203：PRO 的车牌是独立 prim + 自带贴图（无
+            // chepai 节点、图集通道零命中），走 PRO 专用通
+            // 道；其余车型沿用图集通道
+            let plateMats = modelKind == .arrizo8pro
+                ? SceneCarView.applyProPlateTexture(to: pivot, text: plate)
+                : SceneCarView.applyPlateTexture(to: pivot, text: plate)
             setupModelState(pivot)
             // v172 接地阴影（与旧管线同制同位：rig/材质管线
             // 之后挂 pivot，不进任何收集口径）
@@ -2123,6 +2166,16 @@ private struct SceneCarView: UIViewRepresentable {
             paintMaterials = rebuildAppearance(pivot, paint: paint, appearance: appearance)
             appliedPaint = paint
             appliedAppearance = appearance
+        }
+
+        /// PRO 车牌号变更重绘（v203，updateUIView 调用）：底图
+        /// 取导入时缓存的原贴图（applyProPlateTexture 已填
+        /// 缓存），重画后由调用方写回 plateMaterials 的
+        /// diffuse.contents
+        func proPlateImage(text: String) -> UIImage? {
+            guard let pivot = carPivot,
+                  let base = SceneCarView.proPlateBaseImage(from: pivot) else { return nil }
+            return SceneCarView.proPlateImage(text: text, base: base)
         }
 
         /// 横向 360° 自动旋转（32 秒一圈，只转 yaw，永远看不到车底）
@@ -3592,6 +3645,11 @@ enum WidgetCarRender {
             pivot.scale = SCNVector3(base, base * 0.93, base * 1.04)
         }
         _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
+        // v203：PRO 无 chepai 节点、上面的图集通道零命中，
+        // 组件车图走 PRO 专用车牌通道补一刀（与首页同图）
+        if kind == .arrizo8pro {
+            _ = SceneCarView.applyProPlateTexture(to: pivot, text: plate)
+        }
         scene.rootNode.addChildNode(pivot)
         let cam = SCNNode()
         cam.camera = SCNCamera()
