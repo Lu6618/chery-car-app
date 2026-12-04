@@ -1,13 +1,14 @@
 import SwiftUI
 import UIKit
 
-/// 蓝牙钥匙领证探针页（v211 起的实验页；v214 改版）：按 Ingeek
-/// SDK 首次铸令牌的原厂形态验证 DKtrans 领证——本页生成一把
-/// 全新设备身份（与奇瑞官方 App 里的钥匙互不影响），依次发
-/// op 102（版本协商）→ op 00（以当前会话 sdk_token 原文作过门
-/// 凭据、从响应头铸 VCK 令牌）→ op 01（建钥匙记录）→ op 62
-/// （申请签发），只验证「领证」这一步能不能过；不做蓝牙连接、
-/// 不开锁。每次调用的服务端原始响应完整回显，截图即可判读。
+/// 蓝牙钥匙领证探针页（v211 起的实验页；v217 头组改 iOS 抓包
+/// 定版）：验证 DKtrans 领证——本页生成一把全新设备身份
+/// （与奇瑞官方 App 里的钥匙互不影响），依次发 op 102（版本
+/// 协商）→ op 00（App-Token 带当前会话 sdk_token 引导、
+/// Authorization 首次空串、从响应头铸 VCK 令牌）→ op 01
+/// （建钥匙记录）→ op 62（申请签发），只验证「领证」这一步
+/// 能不能过；不做蓝牙连接、不开锁。每次调用的服务端原始
+/// 响应完整回显，截图即可判读。
 struct BleKeyProbeView: View {
     @EnvironmentObject private var store: AppStore
     @State private var running = false
@@ -37,7 +38,7 @@ struct BleKeyProbeView: View {
             Text("实验探针：验证领证通道")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-            Text("本页生成一把全新的设备身份（与奇瑞官方 App 里的钥匙互不影响），按 Ingeek SDK 首次铸令牌的原厂形态向奇瑞 DKtrans 服务申请数字钥匙证书：先 op 102 版本协商，再用当前会话的 sdk_token 原文作 op 00 的过门凭据、从响应头铸出 VCK 令牌，然后建钥匙记录、申请签发。只验证「领证」这一步能不能过；不做蓝牙连接、不开锁。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
+            Text("本页生成一把全新的设备身份（与奇瑞官方 App 里的钥匙互不影响），按官方 iOS SDK 的抓包定版头组向奇瑞 DKtrans 服务申请数字钥匙证书：先 op 102 版本协商，op 00 由 App-Token 携带当前会话 sdk_token 引导（Authorization 首次为空）、从响应头铸出 VCK 令牌，然后建钥匙记录、申请签发。只验证「领证」这一步能不能过；不做蓝牙连接、不开锁。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(4)
@@ -80,11 +81,11 @@ struct BleKeyProbeView: View {
             rowDivider
             StatusRow(label: "sdk_token", value: store.session.map { "长 \($0.sdkToken.count) · 到期 \($0.sdkExpire)" } ?? "-")
             rowDivider
-            StatusRow(label: "authorization", value: "op 00 现铸（SDK 首次形态）· 点探针后见自检段")
+            StatusRow(label: "authorization", value: "首次空串 · App-Token 带 sdk_token · op 00 响应头现铸")
         }
     }
 
-    // MARK: - 探针按钮（单配置：SDK 首次铸令牌形态）
+    // MARK: - 探针按钮（单配置：iOS 抓包定版头组）
 
     private var probeButton: some View {
         VStack(spacing: 12) {
@@ -119,7 +120,7 @@ struct BleKeyProbeView: View {
             .buttonStyle(PressableButtonStyle())
             .disabled(running || missingPrecondition != nil)
             .opacity(missingPrecondition != nil ? 0.45 : 1)
-            Text("探针链依次发 op 102（版本协商）→ op 00（取令牌）→ op 01（建钥匙记录）→ op 62（申请签发）；op 00 的过门凭据是当前会话 sdk_token 原文，VCK 令牌从 op 00 响应头铸出、后续滚动换用。")
+            Text("探针链依次发 op 102（版本协商）→ op 00（取令牌）→ op 01（建钥匙记录）→ op 62（申请签发）；头组为 iOS 抓包定版：App-Token 全链带当前会话 sdk_token，Authorization 首次为空、VCK 令牌从 op 00 响应头铸出后逐字回放、滚动换用。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(3)
@@ -140,7 +141,7 @@ struct BleKeyProbeView: View {
     // MARK: - 结果卡
 
     private func resultCard(text: String) -> some View {
-        groupCard("探针结果（SDK 首次铸令牌形态）") {
+        groupCard("探针结果（iOS 抓包定版头组）") {
             VStack(alignment: .leading, spacing: 10) {
                 Text(text)
                     .font(.system(size: 11, design: .monospaced))

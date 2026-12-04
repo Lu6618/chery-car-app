@@ -53,30 +53,46 @@ import UIKit
 ///   一字不动。判读：脱 908 = 服务端按 iOS appId 验签
 ///   坐实；仍 908 = 此变量排除，下一嫌疑是 Authorization
 ///   形态与三件套校验的耦合。
+/// · v217：v216 真机（AppId 已翻 iOS 官方、三件套真值）仍
+///   四步 908。按 iOS 头组定版（ble-crack-analysis/
+///   ios_header_spec.md §4：官方 IPA 二进制 + 三批 code 0
+///   抓包逐头定版）整套换头组——v214–v216 的头组骨架其实
+///   是安卓 generateHeaders 的，混进多处安卓形态，本版一次
+///   清齐：① X-Ingeek-RootId 改 iOS 定版 default-<dtspId>-
+///   <epochHours>-<counter>（counter 进程内从 0 逐请求 +1；
+///   安卓公式的毫秒串被服务端按定版切分后读数错位——908
+///   头号嫌疑）；② 令牌两槽改 iOS 首次形态：Authorization
+///   首次 = 空串（本地不构造），引导凭据是 App-Token =
+///   sdk_token、全链每步必带；op 00 响应头下发
+///   Authorization 后逐字回放、滚动换用；③ CompanyId 改
+///   1、User-Agent 改 ingeek.vck、X-Ingeek-SDK-Version 改
+///   CHERY-3.0.11；④ 删除安卓独有头 Service-Type/
+///   App-Session/accessSessionId 与自造 Cookie（userid/
+///   usersig 串），会话改回默认配置让 WAF cookie 自动
+///   回带。维持不动：AppId 头、Date/Signature/Nonce
+///   三件套、信封与 parameters 构造、op 102 body。判读：
+///   脱 908 → RootId/令牌槽至少一项是真凶（本版合并改、
+///   不再细分），继续看铸令牌与 op 62；回 999 → 退回
+///   Kong 层，Authorization 空串形态不被网关接受，下一版
+///   在 iOS 定版基础上只把 Authorization 改回 sdk_token
+///   原文、其余保持本版二分定位；仍 908 → 头组整体排除，
+///   下一嫌疑转 parameters 内设备身份元组与服务端注册
+///   记录的一致性。
 ///
-/// 头组逐项（generateHeaders 定版，op 102/00/01/62 同形态，
-/// accessSessionId 全链 ""）：Content-type=application/json、
-/// Service-Type=vck.service、User-Agent=vck.product.1.0、
-/// AppId=cb54653a1e3d6f6e（iOS 官方 appId；v214/v215 曾用
-/// 星粉 protocol.json 的 ingeekAppId 9b1668a095ad05c7，
-/// v216 翻转，见上方 v216 段）、CompanyId/App-Session
-/// 空则 "0000"、
-/// X-Ingeek-UserId=会话 dtspId、X-Ingeek-DeviceId=本次全新
-/// deviceId、Cookie="userid=<dtspId>; usersig=<sdk_token>"、
-/// X-Ingeek-RootId 按公式现算（"default"+毫秒+"-"+userId+"-"+
-/// 毫秒/3600000+"-"+rand(0..99)）、X-Ingeek-Color="orange"、
-/// X-Ingeek-Identifier=""、（X-Ingeek-Date/Nonce/Signature
-/// v214 曾按安卓处方填 "0"，v215 起改按 iOS 已证构造现算，
-/// 见上方 v215 段）
-/// X-Ingeek-SDK-Version="3.0.9"。直连模式 applyHeaders 跳过
-/// 空值：App-Token("")/accessSessionId("")/Identifier("")
-/// 不上线，本实现同口径（只在回显里注明不发）。
-///
-/// 铸出令牌后 op 01/62 的头形态（generateHeaders 对有缓存
-/// sdkLoginToken 的分支定版）：Authorization = 现铸 VCK 令牌
-/// 原文（响应头值逐字回放，SDK 即如此存取）、App-Token =
-/// sdk_token（非空才上线）；其余头组不变，任一步响应头再
-/// 下发新 Authorization 都滚动换用。
+/// 头组逐项（v217 起 = iOS 抓包定版，op 102/00/01/62 同
+/// 形态）：Content-Type=application/json、User-Agent=
+/// ingeek.vck、X-Ingeek-SDK-Version=CHERY-3.0.11、AppId=
+/// cb54653a1e3d6f6e、CompanyId=1、App-Token=当前会话
+/// sdk_token（全链每步必带）、Authorization=首次空串 /
+/// 铸出后逐字回放响应头值（滚动换用）、X-Ingeek-UserId=
+/// 会话 dtspId、X-Ingeek-DeviceId=本次全新 deviceId、
+/// X-Ingeek-Date=当天 yyyyMMdd（Asia/Shanghai）、
+/// X-Ingeek-Color=orange、Signature/Nonce 按已证公式
+/// 现算、X-Ingeek-RootId=default-<dtspId>-<epochHours>-
+/// <counter>。不发：Service-Type、App-Session、
+/// accessSessionId、X-Ingeek-Identifier（安卓独有或 iOS
+/// 定版不存在）；Cookie 不自造，服务端下发的 WAF cookie
+/// 由 URLSession 默认管线自动回带。
 ///
 /// body/parameters 沿用已证的 iOS 抓包构造（信封 {operation,
 /// publicData{userid, mobileNo}, parameters=AES-128-CBC 密文
@@ -99,14 +115,12 @@ enum DkProbe {
     private static let aesKey = "1234567887654321"
     private static let taUUID = "AABBCCDDAABBCCDDEEFF200000000020"
 
-    /// 探针专用会话：不用共享 cookie 存储，避免系统 cookie
-    /// 管线污染 Cookie 头（SDK 侧为裸 OkHttpClient 同口径）。
-    private static let httpSession: URLSession = {
-        let cfg = URLSessionConfiguration.ephemeral
-        cfg.httpCookieStorage = nil
-        cfg.httpShouldSetCookies = false
-        return URLSession(configuration: cfg)
-    }()
+    /// 探针会话：v217 起改回 URLSession 默认配置（接受并自动
+    /// 回带 cookie）——iOS 定版里 Cookie 只有服务端下发的
+    /// HWWAFSESID 一类 WAF 会话 cookie、由系统管线回带，SDK
+    /// 不自造（v214–v216 的 ephemeral 禁 cookie + 自造
+    /// usersig cookie 均系安卓形态，已删）。
+    private static let httpSession = URLSession(configuration: .default)
 
     // MARK: - 全新设备身份（进程内单例，整链共用同一把）
 
@@ -151,18 +165,19 @@ enum DkProbe {
 
     // MARK: - 探针主流程：op 102 → op 00 → op 01 → op 62
 
-    /// 按 SDK 首次铸令牌形态跑完整链，返回全量文本（含每步
+    /// 按 iOS 抓包定版头组跑完整链，返回全量文本（含每步
     /// 请求口径与原始响应）。
     static func runProbe(session: Session) async -> String {
         guard let id = identity else { return "ERROR: 全新设备身份生成失败（密钥生成失败）" }
         let sdk = session.sdkToken
-        var out = "==== 探针（Ingeek SDK 首次铸令牌形态） ====\n"
+        var out = "==== 探针（iOS 抓包定版头组） ====\n"
         out += "AppId 头: \(ingeekAppId)\ndeviceId: \(id.deviceId)\nvin: \(session.vin)\n"
         // 自检（只出元信息，绝不输出令牌明文）
         out += "--- 自检 ---\n"
-        out += "Authorization（op 102/00): 当前会话 sdk_token 原文（无 Bearer 前缀），长度 \(sdk.count)，sdkExpire: \(session.sdkExpire)\n"
-        out += "App-Token: 首次恒空不发；铸出 VCK 令牌后 op 01/62 改发 sdk_token\n"
-        out += "Cookie: userid=<dtspId>; usersig=<sdk_token>（长度随会话）\n"
+        out += "Authorization（op 102/00): 空串（iOS 定版：本地无 VCK 令牌时不构造）；op 00 响应头下发后逐字回放\n"
+        out += "App-Token: 当前会话 sdk_token，全链每步必带，长度 \(sdk.count)，sdkExpire: \(session.sdkExpire)\n"
+        out += "X-Ingeek-RootId: default-<dtspId>-<epochHours>-<counter>（iOS 定版；counter 进程内从 0 逐请求递增）\n"
+        out += "Cookie: 不自造（URLSession 默认管线自动回带 WAF cookie）\n"
         out += "deviceId/teeUUID: 本次运行全新生成（仅内存），整链同一套\n"
 
         let model = deviceModel()
@@ -174,15 +189,15 @@ enum DkProbe {
         out += "\n--- op 102 ServerVersion（版本协商） ---\n"
         out += requestNote(vck: vck, sdk: sdk)
         let r102 = await send(op: "102", plainParams: "{}", publicData: [:], session: session,
-                              deviceId: id.deviceId, authorization: vck ?? sdk,
-                              appToken: vck != nil ? sdk : nil)
+                              deviceId: id.deviceId, vck: vck, sdk: sdk)
         out += r102.text
         if let a = r102.authorizationFromHeader {
             vck = a
             out += "\n[op 102 响应头下发 Authorization（长 \(a.count)），已存为本链 VCK 令牌，后续滚动换用]"
         }
 
-        // op 00：过门凭据 = sdk_token 原文；令牌从响应头落地
+        // op 00：引导凭据 = App-Token 的 sdk_token（Authorization
+        // 首次空串）；VCK 令牌从响应头落地
         let p00 = orderedJSON([
             ("deviceId", id.deviceId), ("system", system), ("taUUID", taUUID),
             ("mobileNo", session.phone), ("userid", session.dtspId),
@@ -192,8 +207,7 @@ enum DkProbe {
         out += requestNote(vck: vck, sdk: sdk)
         let r00 = await send(op: "00", plainParams: p00,
                              publicData: ["userid": session.dtspId, "mobileNo": session.phone], session: session,
-                             deviceId: id.deviceId, authorization: vck ?? sdk,
-                             appToken: vck != nil ? sdk : nil)
+                             deviceId: id.deviceId, vck: vck, sdk: sdk)
         out += r00.text
         if let a = r00.authorizationFromHeader {
             vck = a
@@ -201,7 +215,7 @@ enum DkProbe {
         } else if vck != nil {
             out += "\n[铸令牌：op 00 未下发新值，沿用 op 102 已铸令牌（长 \(vck!.count)）]"
         } else {
-            out += "\n[铸令牌：未铸出——op 00 响应头无 Authorization，op 01/62 沿用 sdk_token 原文口径]"
+            out += "\n[铸令牌：未铸出——op 00 响应头无 Authorization，op 01/62 沿用首次形态（Authorization 空串、App-Token=sdk_token）]"
         }
 
         // op 01：新建钥匙记录（响应 resData 含服务端分配的 keyId）
@@ -214,8 +228,7 @@ enum DkProbe {
         out += requestNote(vck: vck, sdk: sdk)
         let r01 = await send(op: "01", plainParams: p01,
                              publicData: ["userid": session.dtspId, "mobileNo": session.phone], session: session,
-                             deviceId: id.deviceId, authorization: vck ?? sdk,
-                             appToken: vck != nil ? sdk : nil)
+                             deviceId: id.deviceId, vck: vck, sdk: sdk)
         out += r01.text
         if let a = r01.authorizationFromHeader {
             vck = a
@@ -237,8 +250,7 @@ enum DkProbe {
         out += requestNote(vck: vck, sdk: sdk)
         let r62 = await send(op: "62", plainParams: p62,
                              publicData: ["userid": session.dtspId, "mobileNo": session.phone], session: session,
-                             deviceId: id.deviceId, authorization: vck ?? sdk,
-                             appToken: vck != nil ? sdk : nil)
+                             deviceId: id.deviceId, vck: vck, sdk: sdk)
         out += r62.text
         return out
     }
@@ -246,30 +258,42 @@ enum DkProbe {
     /// 每步请求口径一行（截图判读用，只出形态与长度）
     private static func requestNote(vck: String?, sdk: String) -> String {
         if let vck {
-            return "请求口径: Authorization=现铸 VCK 令牌（长 \(vck.count)）；App-Token=sdk_token（长 \(sdk.count)）\n"
+            return "请求口径: Authorization=现铸 VCK 令牌（长 \(vck.count)，响应头逐字回放）；App-Token=sdk_token（长 \(sdk.count)）\n"
         }
-        return "请求口径: Authorization=sdk_token 原文（长 \(sdk.count)，无 Bearer 前缀）；App-Token 不发\n"
+        return "请求口径: Authorization=空串（首次，无 VCK 令牌）；App-Token=sdk_token（长 \(sdk.count)）\n"
     }
 
-    // MARK: - 单次调用（SDK 头组，generateHeaders 定版）
+    // MARK: - 单次调用（iOS 抓包定版头组，v217）
 
     private struct CallResult {
         var text: String
         var authorizationFromHeader: String?
     }
 
-    /// X-Ingeek-RootId 公式（RootIdGetter.getRootId）：
-    /// "default" + nowMillis + "-" + userId + "-" + (nowMillis/3600000)
-    /// + "-" + rand(0..99)，每请求现算。
-    private static func rootId(userId: String) -> String {
-        let nowMillis = Int(Date().timeIntervalSince1970 * 1000)
-        return "default\(nowMillis)-\(userId)-\(nowMillis / 3_600_000)-\(Int.random(in: 0...99))"
+    /// X-Ingeek-RootId（iOS 定版，官方二进制格式串
+    /// `default-%@-%ld-%ld` + 三批抓包实证）：default-<userId>-
+    /// <epochHours>-<counter>；epochHours = floor(epoch 秒/3600)；
+    /// counter 为进程内请求计数（新进程从 0 起、逐请求 +1，
+    /// 整链共享同一计数器）。v214–v216 用的是安卓公式
+    /// （"default"+毫秒+"-"+userId+"-"+毫秒/3600000+"-"+随机数），
+    /// 服务端按定版以 "-" 切分时第二段读成 13 位毫秒数、第三段
+    /// 把 userId 读进 epochHours 位——908 头号嫌疑，v217 改回。
+    private static var rootIdCounter = 0
+    private static let rootIdLock = NSLock()
+
+    private static func nextRootId(userId: String) -> String {
+        rootIdLock.lock()
+        let c = rootIdCounter
+        rootIdCounter += 1
+        rootIdLock.unlock()
+        let epochHours = Int(Date().timeIntervalSince1970) / 3600
+        return "default-\(userId)-\(epochHours)-\(c)"
     }
 
     private static func send(op: String, plainParams: String,
                              publicData: [String: String],
                              session: Session, deviceId: String,
-                             authorization: String, appToken: String?) async -> CallResult {
+                             vck: String?, sdk: String) async -> CallResult {
         guard let paramsData = plainParams.data(using: .utf8),
               let ct = aesCrypt(data: paramsData, operation: CCOperation(kCCEncrypt)) else {
             return CallResult(text: "ERROR: parameters 加密失败", authorizationFromHeader: nil)
@@ -283,32 +307,28 @@ enum DkProbe {
         guard let nonce = makeNonce() else {
             return CallResult(text: "ERROR: Nonce 生成失败", authorizationFromHeader: nil)
         }
-        let rid = rootId(userId: session.dtspId)
-        // 头组逐项组装（有序，便于与定版表对照）；空值项按直连
-        // 模式 applyHeaders 口径不上线：App-Token(首次)/
-        // accessSessionId/X-Ingeek-Identifier 均空。
-        var headers: [(String, String)] = [
-            ("Content-type", "application/json"),
-            ("Service-Type", "vck.service"),
-            ("User-Agent", "vck.product.1.0"),
-            ("Authorization", authorization),
-        ]
-        if let appToken, !appToken.isEmpty { headers.append(("App-Token", appToken)) }
-        headers += [
-            ("CompanyId", "0000"),
-            // ("accessSessionId", "") —— 空值不上线
-            ("X-Ingeek-RootId", rid),
-            ("App-Session", "0000"),
+        let rid = nextRootId(userId: session.dtspId)
+        // 头组逐项组装（iOS 抓包定版，见文件头 v217 段）：令牌
+        // 两槽——Authorization 首次空串（有现铸 VCK 令牌则逐字
+        // 回放响应头值）、App-Token 全链必带 sdk_token；安卓
+        // 独有头（Service-Type/App-Session/accessSessionId/
+        // X-Ingeek-Identifier）与自造 Cookie 一律不发，WAF
+        // cookie 由 URLSession 默认管线自动回带。
+        let headers: [(String, String)] = [
+            ("Content-Type", "application/json"),
+            ("User-Agent", "ingeek.vck"),
+            ("X-Ingeek-SDK-Version", "CHERY-3.0.11"),
             ("AppId", ingeekAppId),
-            ("Cookie", "userid=\(session.dtspId); usersig=\(session.sdkToken)"),
+            ("CompanyId", "1"),
+            ("App-Token", sdk),
+            ("Authorization", vck ?? ""),
             ("X-Ingeek-UserId", session.dtspId),
             ("X-Ingeek-DeviceId", deviceId),
             ("X-Ingeek-Date", date),
             ("X-Ingeek-Color", "orange"),
-            // ("X-Ingeek-Identifier", "") —— 空值不上线
             ("Nonce", nonce),
             ("Signature", sig),
-            ("X-Ingeek-SDK-Version", "3.0.9"),
+            ("X-Ingeek-RootId", rid),
         ]
 
         let bodyObj: [String: Any] = [
@@ -320,19 +340,19 @@ enum DkProbe {
               let url = URL(string: endpoint) else {
             return CallResult(text: "ERROR: 请求体组装失败", authorizationFromHeader: nil)
         }
-        // 请求回显（v215 新增）：实际发出的请求体原样 + 非令牌头
-        // 实值，字段级拒绝可直接肉眼对账；Authorization/
-        // App-Token/Cookie 只显长度、原文不回显。
+        // 请求回显（v215 新增，v217 口径更新）：实际发出的请求体
+        // 原样 + 非令牌头实值，字段级拒绝可直接肉眼对账；
+        // Authorization/App-Token 只显形态与长度、原文不回显。
         var echo = "--- REQUEST ---\nPOST \(endpoint)\n"
         echo += "X-Ingeek-Date: \(date)\nSignature: \(sig)\nNonce: \(nonce)\n"
         echo += "AppId: \(ingeekAppId)\nX-Ingeek-RootId: \(rid)\n"
-        echo += "Authorization: <长 \(authorization.count)>（原文不回显）\n"
-        if let appToken, !appToken.isEmpty {
-            echo += "App-Token: <长 \(appToken.count)>（原文不回显）\n"
+        if let vck {
+            echo += "Authorization: <现铸 VCK 令牌，长 \(vck.count)>（原文不回显）\n"
         } else {
-            echo += "App-Token: 不发\n"
+            echo += "Authorization: 空串（首次，本地无 VCK 令牌）\n"
         }
-        echo += "Cookie: <userid + usersig，usersig 长 \(session.sdkToken.count)>（原文不回显）\n"
+        echo += "App-Token: <sdk_token，长 \(sdk.count)>（原文不回显）\n"
+        echo += "Cookie: 不自造（URLSession 自动回带 WAF cookie）\n"
         echo += "--- REQUEST BODY ---\n"
         echo += (String(data: bodyData, encoding: .utf8) ?? "<非 UTF-8>") + "\n"
         var req = URLRequest(url: url)
