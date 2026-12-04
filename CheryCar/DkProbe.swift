@@ -634,26 +634,38 @@ enum DkProbe {
 
     // MARK: - RSA 公钥运算（sdkAuth 用）
 
-    /// 公钥加密（PKCS#1 v1.5，分块 245B）——body 加密方向，系统
-    /// SecKey 原生支持。入参为 SPKI 的 Base64，先剥头取 PKCS#1。
+    /// 公钥加密（PKCS#1 v1.5 type-2 填充，分块 k-11）——与公钥恢复
+    /// 共用 BigUInt 模幂（SecKeyCreateEncryptedBlock 在当前 SDK
+    /// 不可见，v213 首构建实证，故不走 SecKey）。
     private static func rsaPublicEncrypt(_ data: Data, spkiB64: String) -> Data? {
         guard let spki = Data(base64Encoded: spkiB64),
               let pkcs1 = rsaPKCS1FromSPKI(spki),
-              let key = SecKeyCreateWithData(pkcs1 as CFData, [
-                  kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
-                  kSecAttrKeyClass as String: kSecAttrKeyClassPublic,
-              ] as CFDictionary, nil) else { return nil }
-        let blockSize = SecKeyGetBlockSize(key)
-        guard blockSize > 11 else { return nil }
+              let (n, e) = rsaModulusExponent(pkcs1: pkcs1) else { return nil }
+        let k = (n.bitLength + 7) / 8
+        guard k > 11 else { return nil }
         var out = Data()
         var off = 0
         while off < data.count {
-            let n = min(blockSize - 11, data.count - off)
-            var err: Unmanaged<CFError>?
-            guard let ct = SecKeyCreateEncryptedBlock(key, .rsaEncryptionPKCS1,
-                                                      data.subdata(in: off..<(off + n)) as CFData, &err) else { return nil }
-            out += ct as Data
-            off += n
+            let chunk = min(k - 11, data.count - off)
+            let psLen = k - chunk - 3
+            var ps = [UInt8](repeating: 0, count: psLen)
+            let filled = ps.withUnsafeMutableBytes { ptr -> Bool in
+                guard SecRandomCopyBytes(kSecRandomDefault, psLen, ptr.baseAddress!) == errSecSuccess else { return false }
+                return true
+            }
+            guard filled else { return nil }
+            for i in ps.indices where ps[i] == 0 { ps[i] = 0xA5 }
+            var block = [UInt8](repeating: 0, count: k)
+            block[1] = 0x02
+            for (i, byte) in ps.enumerated() { block[2 + i] = byte }
+            block[2 + psLen] = 0x00
+            for (j, byte) in data.subdata(in: off..<(off + chunk)).enumerated() {
+                block[3 + psLen + j] = byte
+            }
+            let c = BigUInt.modExp(BigUInt(dataBE: Data(block)), e, n)
+            guard let ct = c.toDataBE(length: k) else { return nil }
+            out += ct
+            off += chunk
         }
         return out
     }
