@@ -198,17 +198,25 @@ private struct ModelDownloadOverlay: View {
     }
 }
 
-// MARK: - 模型导入串行闸（v200）
+// MARK: - 模型导入通道（v200 串行闸；v201 改请求 + 回调制）
 
-/// SCNScene(url:) 全量导入的唯一串行通道：首页展示与组件车图
-/// 建场（WidgetCarRender.buildScene）共用一条 userInitiated
-/// 串行队列——同一份模型文件不再被两处并发全量导入（PRO
-/// 14.5MB / 430k 面，两份导入同时抢 CPU 与内存带宽是 v199
-/// 卡顿账的一笔，诊断实证）。首页走 async 在队列上整段做后台
-/// 准备（beginModelLoad，本来就在队列里、直接调 SCNScene）；
-/// buildScene 在别的队列/主线程被调用，走 importScene 的
-/// sync 入口排队等闸——它原本就是同步导入，排队语义不变，
-/// 只是与首页导入互斥串行
+/// SCNScene(url:) 全量导入的通道分流（v201）：非 PRO 走一条
+/// userInitiated 串行队列后台导入（v200 同制：同一份模型文件
+/// 不再被两处并发全量导入，PRO 14.5MB / 430k 面两份导入同时
+/// 抢 CPU 与内存带宽是 v199 卡顿账的一笔）；PRO 这份文件
+/// （pxr 自转、430,548 面、clearcoat、18 贴图）的导入必须留
+/// 在主线程——v200 把它放上后台队列后，实机导这份文件时楔
+/// 死在 SceneKit 的 USD 导入内部永不返回，主线程随后又卡在
+/// 同一 SceneKit 共享上下文上，整 App 永冻（诊断实证；同一
+/// 文件在 v199 主线程导入可完成、同一队列导艾瑞泽8 正常，
+/// 我方队列图无 sync 环，环闭在 SceneKit 内部）。原则：不再
+/// 让这份文件的导入离开主线程。本闸只提供「请求 + 完成回
+/// 调」接口，不再有任何 sync 等待入口——调用方一律异步拿
+/// 结果，全工程不存在「主线程 sync 等队列等导入」的路径。
+/// 首页 PRO 不走本闸（整段管线要在主线程延迟回合里同步跑
+/// 完，见 Coordinator.beginProModelLoad）；本闸的 PRO 分支
+/// 供组件车图管线与姿态预览用（导入本体排主队列、结果回
+/// 调用方队列交接）
 enum ModelImportGate {
     private static let queue = DispatchQueue(label: "cherycar.modelimport",
                                              qos: .userInitiated)
@@ -216,8 +224,25 @@ enum ModelImportGate {
         queue.async(execute: work)
     }
 
-    static func importScene(url: URL) -> SCNScene? {
-        queue.sync { try? SCNScene(url: url, options: nil) }
+    /// 请求导入一份模型：非 PRO 在闸队列导入；PRO 把导入本
+    /// 体排进主队列（调用方须已让出帧时机——组件管线在后台
+    /// 队列发起请求、天然满足；姿态预览在 makeUIView 发起、
+    /// 视图先以空场上屏）。结果（失败为 nil）在
+    /// completionQueue 上回调交付
+    static func importScene(url: URL, kind: CarModelKind,
+                            completionQueue: DispatchQueue,
+                            completion: @escaping (SCNScene?) -> Void) {
+        if kind == .arrizo8pro {
+            DispatchQueue.main.async {
+                let scene = try? SCNScene(url: url, options: nil)
+                completionQueue.async { completion(scene) }
+            }
+        } else {
+            queue.async {
+                let scene = try? SCNScene(url: url, options: nil)
+                completionQueue.async { completion(scene) }
+            }
+        }
     }
 }
 
@@ -482,14 +507,15 @@ private struct SceneCarView: UIViewRepresentable {
         // 「启动几十秒」），导入后又满负荷渲染（表象「进首
         // 页卡死」），诊断实证。改法：这里只把空场景（背景 /
         // 相机 / 灯光 / 地板，全是轻量节点）建好立刻上屏，导
-        // 入与整条准备管线由 Coordinator.beginModelLoad 在
-        // ModelImportGate 串行队列后台完成，再回主线程
-        // commitModelLoad 挂载——主线程全程不堵：启动图按原
-        // 时序退、首页 UI 先出、车随后经 armIntro 原入场逻辑
-        // 落位（驶入/钉固机制不变，不闪现）。三款车型同路；
-        // 艾瑞泽8/瑞虎8 的管线顺序（归一化 → pristine 捕获
-        // → 外观重建 → 牌照 → rig → 接地阴影）与旧同步版逐
-        // 步一致，只是搬到后台准备 + 主线程挂载两段
+        // 入与整条准备管线由 Coordinator.beginModelLoad 完成
+        // 后再回主线程 commitModelLoad 挂载——启动图按原时序
+        // 退、首页 UI 先出、车随后经 armIntro 原入场逻辑落位
+        //（驶入/钉固机制不变，不闪现）。
+        // v201 分流：非 PRO 维持 v200 的闸队列后台准备 + 主
+        // 线程挂载；PRO 这份文件的导入离主线程必楔死（v200
+        // 实机诊断），改走主线程延迟回合（占位卡先上屏、启
+        // 动图退出后整段管线在主线程同步跑完直接 commit，
+        // 见 beginProModelLoad），并带防砖标记兜底
         context.coordinator.beginModelLoad(modelURL: modelURL, paint: paint,
                                            plate: plate, appearance: appearance,
                                            modelScale: modelScale,
@@ -1138,8 +1164,8 @@ private struct SceneCarView: UIViewRepresentable {
         }
 
         /// v200 模型异步导入的就绪门：makeUIView 先建空场景上屏，
-        /// 导入在 ModelImportGate 队列后台完成后回主线程
-        /// commitModelLoad 置真。此前（false）状态/灯光入口只存
+        /// 导入完成（非 PRO 在闸队列后台、PRO 在主线程延迟回合）
+        /// 后由 commitModelLoad 置真。此前（false）状态/灯光入口只存
         /// 最新值、不落 rig——applyEffectiveState / applyDemoLights /
         /// setDemoState 的材质重申都被它挡住（rig 尚不存在，且后
         /// 台段正在写 rig 字段，主线程并发读会读到半成品）；commit
@@ -1152,15 +1178,26 @@ private struct SceneCarView: UIViewRepresentable {
         /// 视图销毁，weak self 已足够，这里是双保险）
         private var loadToken = 0
 
-        /// 模型导入两段式·后台段（v200）：在 ModelImportGate 串行
-        /// 队列上完成旧 makeUIView 同步管线的全部准备工作——
-        /// SCNScene 全量导入 → pivot 组装 → normalize →
-        /// capturePristine（v72：必须赶在任何材质处理之前）→
-        /// rebuildAppearance → applyPlateTexture →
-        /// setupModelState（rig 建置）→ 接地阴影（v172），顺序与
-        /// 旧同步版逐一一致；做完回主线程 commitModelLoad 挂载。
-        /// 导入失败（try? 落空）直接收尾不 commit——与旧版
-        /// `if let` 落空时只剩空场景的行为一致
+        /// PRO 主线程延迟回合（v201）的挂起件：等启动图退出广
+        /// 播的观察者 + 广播万一不到的兜底延时件 + 防重复起步
+        /// 标记（广播与兜底谁先到谁起步，另一个被标记挡下）
+        private var proSplashObserver: NSObjectProtocol?
+        private var proFallbackWork: DispatchWorkItem?
+        private var proRoundStarted = false
+        /// PRO 加载占位卡（UIKit 版，与 ModelDownloadOverlay
+        /// 同款式：底色面 + 转圈 + 文案）：挂在 SCNView 上、
+        /// 导入回合开始前先上屏画过帧，commit 后撤掉
+        private var modelLoadingOverlay: UIView?
+
+        /// 模型导入两段式·后台段（v200；v201 起只走非 PRO）：
+        /// 在 ModelImportGate 串行队列上完成旧 makeUIView 同步
+        /// 管线的全部准备工作（SCNScene 全量导入 →
+        /// preparePivot 准备段），做完回主线程 commitModelLoad
+        /// 挂载。导入失败（try? 落空）直接收尾不 commit——与
+        /// 旧版 `if let` 落空时只剩空场景的行为一致。
+        /// PRO 不走这里：这份文件的导入离主线程必楔死（诊断
+        /// 实证，见 ModelImportGate 头注），改走下面的主线程
+        /// 延迟回合（beginProModelLoad）
         func beginModelLoad(modelURL: URL, paint: UIColor, plate: String,
                             appearance: ModelAppearance, modelScale: Double,
                             demoState: CarModelState?) {
@@ -1174,41 +1211,188 @@ private struct SceneCarView: UIViewRepresentable {
             setDemoState(demoState)
             loadToken += 1
             let token = loadToken
+            if modelKind == .arrizo8pro {
+                beginProModelLoad(modelURL: modelURL, paint: paint,
+                                  plate: plate, appearance: appearance,
+                                  token: token)
+                return
+            }
             ModelImportGate.async { [weak self] in
                 guard let self else { return }
                 guard let carScene = try? SCNScene(url: modelURL, options: nil)
                 else { return }
-                let pivot = SCNNode()
-                for child in carScene.rootNode.childNodes {
-                    child.removeFromParentNode()
-                    pivot.addChildNode(child)
-                }
-                SceneCarView.normalize(pivot)
-                capturePristine(pivot)
-                let paintMats = rebuildAppearance(pivot, paint: paint,
-                                                  appearance: appearance)
-                let plateMats = SceneCarView.applyPlateTexture(to: pivot,
-                                                               text: plate)
-                setupModelState(pivot)
-                // v172 接地阴影（与旧管线同制同位：rig/材质管线
-                // 之后挂 pivot，不进任何收集口径）
-                let shadowMat = SCNMaterial()
-                shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
-                shadowMat.lightingModel = .constant
-                shadowMat.writesToDepthBuffer = false
-                let groundShadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
-                groundShadow.geometry?.materials = [shadowMat]
-                groundShadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-                groundShadow.position = SCNVector3(0, 0.01, 0)
-                groundShadow.name = "groundShadow"
-                pivot.addChildNode(groundShadow)
+                let prepared = self.preparePivot(carScene: carScene,
+                                                 paint: paint, plate: plate,
+                                                 appearance: appearance)
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.loadToken == token else { return }
-                    self.commitModelLoad(pivot: pivot, paintMats: paintMats,
-                                         plateMats: plateMats, paint: paint,
+                    self.commitModelLoad(pivot: prepared.pivot,
+                                         paintMats: prepared.paintMats,
+                                         plateMats: prepared.plateMats,
+                                         paint: paint,
                                          appearance: appearance, plate: plate)
                 }
             }
+        }
+
+        /// 导入后准备段（两条导入通道共用同一份实现）：pivot
+        /// 组装 → normalize → capturePristine（v72：必须赶在任
+        /// 何材质处理之前）→ rebuildAppearance（PRO 内部自带
+        /// 跳过）→ applyPlateTexture → setupModelState（rig
+        /// 建置，PRO 走 setupProRig）→ 接地阴影（v172），顺序
+        /// 与 v199/v200 管线逐一一致。纯节点树操作、不碰
+        /// scnView，在哪个线程跑由调用方决定（非 PRO 在闸队
+        /// 列、PRO 在主线程回合）
+        private func preparePivot(carScene: SCNScene, paint: UIColor,
+                                  plate: String,
+                                  appearance: ModelAppearance)
+            -> (pivot: SCNNode, paintMats: [SCNMaterial], plateMats: [SCNMaterial]) {
+            let pivot = SCNNode()
+            for child in carScene.rootNode.childNodes {
+                child.removeFromParentNode()
+                pivot.addChildNode(child)
+            }
+            SceneCarView.normalize(pivot)
+            capturePristine(pivot)
+            let paintMats = rebuildAppearance(pivot, paint: paint,
+                                              appearance: appearance)
+            let plateMats = SceneCarView.applyPlateTexture(to: pivot,
+                                                           text: plate)
+            setupModelState(pivot)
+            // v172 接地阴影（与旧管线同制同位：rig/材质管线
+            // 之后挂 pivot，不进任何收集口径）
+            let shadowMat = SCNMaterial()
+            shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
+            shadowMat.lightingModel = .constant
+            shadowMat.writesToDepthBuffer = false
+            let groundShadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
+            groundShadow.geometry?.materials = [shadowMat]
+            groundShadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+            groundShadow.position = SCNVector3(0, 0.01, 0)
+            groundShadow.name = "groundShadow"
+            pivot.addChildNode(groundShadow)
+            return (pivot, paintMats, plateMats)
+        }
+
+        /// PRO 主线程延迟回合·调度（v201）：makeUIView 已先建
+        /// 空场景上屏，这里先把加载占位卡挂上（画过帧再说），
+        /// 然后等两个时机都到齐才起回合——① 第一帧已画完
+        /// （占位卡与空场景都真正上过屏）；② 启动图退出序列
+        /// 已触发（SplashState.done / .cherySplashDone 广播，
+        /// 与硬切同帧）。冷启时启动图盖着约 1.35s，回合在其
+        /// 后起步：用户先看到首页 UI + 占位卡，再承受导入的
+        /// 同步耗时（v199 主线程导入实测有界、数秒量级），不
+        /// 再像 v199 那样把启动图连同退出计时器一起堵死、也
+        /// 不像 v200 那样把导入放后台楔死。已过启动图（如登
+        /// 录后才进首页）直接下一拍起步。广播万一不到有 2.5s
+        /// 兜底件保底起步，回合绝不无限期挂起
+        private func beginProModelLoad(modelURL: URL, paint: UIColor,
+                                       plate: String,
+                                       appearance: ModelAppearance,
+                                       token: Int) {
+            showModelLoadingOverlay()
+            let start = { [weak self] in
+                guard let self, self.loadToken == token,
+                      !self.proRoundStarted else { return }
+                self.proRoundStarted = true
+                if let o = self.proSplashObserver {
+                    NotificationCenter.default.removeObserver(o)
+                    self.proSplashObserver = nil
+                }
+                self.proFallbackWork?.cancel()
+                self.proFallbackWork = nil
+                // 再让一拍主队列：占位卡完整画过一帧、启动图
+                // 退出序列已收尾，才开始同步导入回合
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.loadToken == token else { return }
+                    self.runProImportRound(modelURL: modelURL, paint: paint,
+                                           plate: plate, appearance: appearance)
+                }
+            }
+            if SplashState.done {
+                DispatchQueue.main.async(execute: start)
+            } else {
+                proSplashObserver = NotificationCenter.default.addObserver(
+                    forName: .cherySplashDone, object: nil, queue: .main) { _ in
+                    start()
+                }
+                let fallback = DispatchWorkItem(block: start)
+                proFallbackWork = fallback
+                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5,
+                                              execute: fallback)
+            }
+        }
+
+        /// PRO 主线程延迟回合·执行（v201）：整段管线在主线程
+        /// 同步跑完（导入 → preparePivot → commit），与 v199
+        /// 主线程导入同一条路径（慢但有界）。回合开始前先落
+        /// 防砖标记，导入 + 准备段一过立即清——进程若死在这
+        /// 段里，标记留存、下次冷启由 ProImportGuard 回退展
+        /// 示车型（见 CarModelSelection 头注）。导入失败与旧
+        /// 版落空行为一致：撤占位、只剩空场景、不 commit
+        private func runProImportRound(modelURL: URL, paint: UIColor,
+                                       plate: String,
+                                       appearance: ModelAppearance) {
+            ProImportGuard.markImportStarted()
+            let prepared: (pivot: SCNNode, paintMats: [SCNMaterial],
+                           plateMats: [SCNMaterial])?
+            if let carScene = try? SCNScene(url: modelURL, options: nil) {
+                prepared = preparePivot(carScene: carScene, paint: paint,
+                                        plate: plate, appearance: appearance)
+            } else {
+                prepared = nil
+            }
+            ProImportGuard.markImportFinished()
+            hideModelLoadingOverlay()
+            guard let prepared else { return }
+            commitModelLoad(pivot: prepared.pivot,
+                            paintMats: prepared.paintMats,
+                            plateMats: prepared.plateMats, paint: paint,
+                            appearance: appearance, plate: plate)
+        }
+
+        /// PRO 加载占位卡上屏（v201）：与 ModelDownloadOverlay
+        /// 同款式（页面底色整面 + 转圈 + 车型文案）的 UIKit
+        /// 版，挂在 SCNView 最上层；不拦触摸（加载期间场景本
+        /// 无可交互内容，手势落空无害）。commit / 导入失败后
+        /// 由 hideModelLoadingOverlay 撤掉
+        private func showModelLoadingOverlay() {
+            guard let view = scnView, modelLoadingOverlay == nil else { return }
+            let overlay = UIView()
+            overlay.translatesAutoresizingMaskIntoConstraints = false
+            overlay.backgroundColor =
+                (view.scene?.background.contents as? UIColor)
+                ?? UIColor(red: 0.16, green: 0.15, blue: 0.20, alpha: 1)
+            overlay.isUserInteractionEnabled = false
+            let spinner = UIActivityIndicatorView(style: .large)
+            spinner.color = .white
+            spinner.startAnimating()
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+            let label = UILabel()
+            label.text = "\(modelKind.displayName) 车模加载中"
+            label.font = .systemFont(ofSize: 13)
+            label.textColor = UIColor.white.withAlphaComponent(0.55)
+            let stack = UIStackView(arrangedSubviews: [spinner, label])
+            stack.axis = .vertical
+            stack.spacing = 12
+            stack.alignment = .center
+            stack.translatesAutoresizingMaskIntoConstraints = false
+            overlay.addSubview(stack)
+            view.addSubview(overlay)
+            NSLayoutConstraint.activate([
+                overlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+                overlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+                overlay.topAnchor.constraint(equalTo: view.topAnchor),
+                overlay.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+                stack.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+                stack.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            ])
+            modelLoadingOverlay = overlay
+        }
+
+        private func hideModelLoadingOverlay() {
+            modelLoadingOverlay?.removeFromSuperview()
+            modelLoadingOverlay = nil
         }
 
         /// 模型导入两段式·挂载段（v200，主线程）：把后台备好的
@@ -3083,36 +3267,38 @@ enum WidgetCarRender {
     }
 
     private static func drainRenderQueue() {
-        while true {
-            renderLock.lock()
-            guard let p = renderQueued else {
-                renderBusy = false
-                renderLock.unlock()
-                return
-            }
-            renderQueued = nil
+        renderLock.lock()
+        guard let p = renderQueued else {
+            renderBusy = false
             renderLock.unlock()
-            renderAndSave(modelURL: p.modelURL, paint: p.paint, plate: p.plate,
-                          appearance: p.appearance, lightCount: p.lightCount,
-                          yawDeg: p.yawDeg, pitchDeg: p.pitchDeg, state: p.state)
+            return
+        }
+        renderQueued = nil
+        renderLock.unlock()
+        // v201：真渲改异步链——导入经 ModelImportGate 按车型
+        // 分流（PRO 的导入本体在主线程跑、结果回调回本队列），
+        // 建场/出图/写盘在本队列完成后再接槽内下一份。本队列
+        // 全程不阻塞等导入：PRO 导入在主线程跑的那几秒里本队
+        // 列只是空转等待回调，与主线程之间无 sync 环
+        renderAndSave(params: p, workQueue: renderQueue,
+                      completionQueue: renderQueue) { _ in
+            drainRenderQueue()
         }
     }
 
-    /// 建场：返回场景、相机节点与车身世界包围盒（取景适配用）。
-    /// state = 最新一份真实车况打包（CarModelState.real），建场时
-    /// 已按它落好门/窗/天窗/后备箱/后视镜/车灯的骨架状态
-    static func buildScene(modelURL: URL, paint: UIColor, plate: String,
+    /// 建场（导入后段）：返回场景、相机节点与车身世界包围盒
+    /// （取景适配用）。导入本体由 ModelImportGate 按车型分流
+    /// 完成（v201），本函数只做导入后的装配——灯组/阴影/
+    /// prepareWidgetPivot/牌照/相机；state = 最新一份真实车
+    /// 况打包（CarModelState.real），建场时已按它落好门/窗/
+    /// 天窗/后备箱/后视镜/车灯的骨架状态。在哪个队列跑由调
+    /// 用方决定（离屏渲染管线在 renderQueue、姿态预览在主
+    /// 线程）
+    static func buildScene(imported carScene: SCNScene, modelURL: URL,
+                           paint: UIColor, plate: String,
                            appearance: ModelAppearance, lightCount: Int,
                            state: CarModelState)
         -> (scene: SCNScene, cam: SCNNode, bounds: (min: SCNVector3, max: SCNVector3))? {
-        // v200：导入走 ModelImportGate 串行闸——与首页异步导入
-        // 互斥串行，同一份模型不再被两处并发全量导入（PRO
-        // 430k 面两份导入并发抢 CPU/内存带宽是卡顿账的一笔）；
-        // 本函数其余建场逻辑不变（独立场景/独立节点树，与首页
-        // 活场景不共享几何——首页外观重建会整体替换 geometry
-        // 材质、rig 会重挂节点父子，克隆共享并不安全，故按
-        // 「串行导入 + PRO 节流」收口，见 Coordinator 侧注）
-        guard let carScene = ModelImportGate.importScene(url: modelURL) else { return nil }
         let scene = SCNScene()
         scene.background.contents = UIColor.white
         scene.lightingEnvironment.contents = SceneCarView.environmentImage()
@@ -3303,17 +3489,16 @@ enum WidgetCarRender {
         return (SCNVector3(c.x + u.x * d, c.y + u.y * d, c.z + u.z * d), c)
     }
 
-    /// 出图：建场 → 适配取景落相机 → 离屏渲染（先预热一帧丢弃再
-    /// 正式截，v138 稳态口径：冷截首帧环境/纹理未就绪会更暗）
-    static func renderImage(modelURL: URL, paint: UIColor, plate: String,
-                            appearance: ModelAppearance, lightCount: Int,
-                            yawDeg: Double, pitchDeg: Double,
-                            state: CarModelState) -> UIImage? {
-        guard let built = buildScene(modelURL: modelURL, paint: paint,
-                                     plate: plate, appearance: appearance,
-                                     lightCount: lightCount,
-                                     state: state) else { return nil }
-        let wc = fittedCamera(yawDeg: yawDeg, pitchDeg: pitchDeg, bounds: built.bounds)
+    /// 出图（导入后段）：建场 → 适配取景落相机 → 离屏渲染
+    /// （先预热一帧丢弃再正式截，v138 稳态口径：冷截首帧
+    /// 环境/纹理未就绪会更暗）
+    static func renderImage(imported carScene: SCNScene, params p: Params) -> UIImage? {
+        guard let built = buildScene(imported: carScene, modelURL: p.modelURL,
+                                     paint: p.paint, plate: p.plate,
+                                     appearance: p.appearance,
+                                     lightCount: p.lightCount,
+                                     state: p.state) else { return nil }
+        let wc = fittedCamera(yawDeg: p.yawDeg, pitchDeg: p.pitchDeg, bounds: built.bounds)
         SceneCarView.Coordinator.setCamera(built.cam, position: wc.pos,
                                            target: wc.target, up: SCNVector3(0, 1, 0))
         let renderer = SCNRenderer(device: nil, options: nil)
@@ -3325,19 +3510,33 @@ enum WidgetCarRender {
                                  antialiasingMode: .multisampling4X)
     }
 
-    /// 出图并写进 App Group + 重载组件时间线；返回成品图（设置页
-    /// 姿态卡松手后直接展示这张图，与组件上的是同一张）
-    @discardableResult
-    static func renderAndSave(modelURL: URL, paint: UIColor, plate: String,
-                              appearance: ModelAppearance, lightCount: Int,
-                              yawDeg: Double, pitchDeg: Double,
-                              state: CarModelState) -> UIImage? {
-        guard let img = renderImage(modelURL: modelURL, paint: paint,
-                                    plate: plate, appearance: appearance,
-                                    lightCount: lightCount,
-                                    yawDeg: yawDeg, pitchDeg: pitchDeg,
-                                    state: state)
-        else { return nil }
+    /// 异步全程（v201）：导入经 ModelImportGate 按车型分流
+    /// （PRO 导入本体在主线程、其余在闸队列）→ workQueue 上
+    /// 建场/出图/写盘 → completionQueue 回图。旧同步版
+    /// renderAndSave/buildScene 的 sync 导入链整体删除——任
+    /// 何调用方都不再阻塞等导入（v200 的姿态预览主线程
+    /// sync 等闸、闸里 PRO 导入楔死即全 App 永冻，就是那
+    /// 条链）
+    static func renderAndSave(params p: Params, workQueue: DispatchQueue,
+                              completionQueue: DispatchQueue,
+                              completion: @escaping (UIImage?) -> Void) {
+        let kind = CarModelKind.from(url: p.modelURL)
+        ModelImportGate.importScene(url: p.modelURL, kind: kind,
+                                    completionQueue: workQueue) { carScene in
+            guard let carScene,
+                  let img = renderImage(imported: carScene, params: p)
+            else {
+                completionQueue.async { completion(nil) }
+                return
+            }
+            saveImage(img)
+            completionQueue.async { completion(img) }
+        }
+    }
+
+    /// 写盘段（旧同步版 renderAndSave 的后半）：成品图写进
+    /// App Group + 钥匙串兜底 + 重载组件时间线
+    private static func saveImage(_ img: UIImage) {
         // 组容器写图（原通道，行为不变）：组在描述文件里才有容器；
         // 自签证书下取不到容器时不能整段放弃——下面的钥匙串兜底
         // 正是为那种情况准备的，故这里改为尽力写、不作守卫
@@ -3357,7 +3556,6 @@ enum WidgetCarRender {
             SharedKeychain.saveData(jpeg, account: SharedKeychain.carImageAccount)
         }
         WidgetCenter.shared.reloadAllTimelines()
-        return img
     }
 
     /// 钥匙串兜底车图的压缩：宽超过 768 等比下采样（画布 960×600
@@ -3416,14 +3614,28 @@ struct WidgetCarPosePreview: UIViewRepresentable {
         view.antialiasingMode = .multisampling4X
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
-        if let built = WidgetCarRender.buildScene(
-            modelURL: modelURL, paint: paint, plate: plate,
-            appearance: appearance, lightCount: lightCount, state: state) {
+        // v201：建场改异步——先给空视图上屏，场景经
+        // ModelImportGate 按车型分流导入（PRO 本体在主线程、
+        // 其余在闸队列）后回主线程建场赋值。旧版在这里同步
+        // buildScene、经 gate 的 sync 入口等导入：PRO 导入在
+        // 闸队列里楔死时，主线程在 sync 上跟着永冻——设置页
+        // 一切到 PRO 展示、姿态卡一出现就整 App 砖（v200 实
+        // 测死法的另一半）。导入/建场迟到时预览区先空白（白
+        // 底与成品图同底，无违和），到了自动落位
+        let kind = CarModelKind.from(url: modelURL)
+        let coordinator = context.coordinator
+        ModelImportGate.importScene(url: modelURL, kind: kind,
+                                    completionQueue: .main) { [weak view] carScene in
+            guard let view, let carScene,
+                  let built = WidgetCarRender.buildScene(
+                    imported: carScene, modelURL: modelURL, paint: paint,
+                    plate: plate, appearance: appearance,
+                    lightCount: lightCount, state: state) else { return }
             view.scene = built.scene
-            context.coordinator.camNode = built.cam
-            context.coordinator.bounds = built.bounds
+            coordinator.camNode = built.cam
+            coordinator.bounds = built.bounds
+            applyCamera(coordinator)
         }
-        applyCamera(context.coordinator)
         return view
     }
 

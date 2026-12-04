@@ -141,3 +141,45 @@ enum CarModelKind: String, CaseIterable {
         return .arrizo8
     }
 }
+
+/// PRO 导入防砖（v201）：PRO 的导入回合在主线程同步跑（见
+/// CarShowcase 的 PRO 延迟回合），回合开始前落盘标记、导入
+/// 完成即清。若进程死在回合里（导入楔死后被系统/用户杀掉），
+/// 标记留存，下次冷启在 CheryCarApp.init 里检出：把展示车型
+/// 手动覆盖清回自动识别，并在首页留一条可见提示——保证
+/// 「一切到 PRO 就卡死、重进还卡在启动页」的落盘即砖永不
+/// 重现（v200 实测死法：覆盖值落盘后每次冷启都直奔 PRO
+/// 导入、冻在启动图上，连改回去的机会都没有）
+enum ProImportGuard {
+    private static let flagKey = "cherycar.proImportInFlight"
+    private static let noticeKey = "cherycar.proImportFallbackNotice"
+
+    /// PRO 主线程导入回合开始前置标记
+    static func markImportStarted() {
+        UserDefaults.standard.set(true, forKey: flagKey)
+    }
+
+    /// 导入 + 准备段已过（危险段结束）即清标记
+    static func markImportFinished() {
+        UserDefaults.standard.set(false, forKey: flagKey)
+    }
+
+    /// 冷启回退检查（App init 调用，最早于任何车型解析）：
+    /// 标记还在 = 上次启动死于 PRO 导入回合 → 清标记、清
+    /// 展示车型手动覆盖（回自动识别）、记一条待展示提示
+    @discardableResult
+    static func recoverAtLaunch() -> Bool {
+        guard UserDefaults.standard.bool(forKey: flagKey) else { return false }
+        UserDefaults.standard.set(false, forKey: flagKey)
+        UserDefaults.standard.removeObject(forKey: "app.displayModelOverride")
+        UserDefaults.standard.set(true, forKey: noticeKey)
+        return true
+    }
+
+    /// 首页消费待展示提示（读后即清，只出现一次）
+    static func consumeNotice() -> Bool {
+        guard UserDefaults.standard.bool(forKey: noticeKey) else { return false }
+        UserDefaults.standard.set(false, forKey: noticeKey)
+        return true
+    }
+}

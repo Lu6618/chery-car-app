@@ -7,6 +7,11 @@ struct CheryCarApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
+        // PRO 导入防砖回退（v201）：上次启动若死在 PRO 主线程
+        // 导入回合里（标记没清），先把展示车型覆盖清回自动
+        // 识别并留一条首页提示——必须赶在任何车型解析之前，
+        // 否则本次冷启又直奔 PRO 导入、冻在启动图上
+        ProImportGuard.recoverAtLaunch()
         // 运行时状态评估（v156）：启动先读一次，控制链换签名时还会实时复读
         RuntimeState.evaluate()
         // 后台刷新（v83）：BGTaskScheduler 处理器必须在启动完成前注册

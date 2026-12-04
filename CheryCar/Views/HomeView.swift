@@ -27,6 +27,12 @@ struct HomeView: View {
     // 同款的更新说明 sheet；无新版时整条不渲染、布局无变化
     @ObservedObject private var updater = UpdateChecker.shared
     @State private var updateSheetInfo: UpdateChecker.Info?
+
+    /// v201：PRO 导入防砖回退提示——上次启动死在 PRO 导入
+    /// 回合里、冷启已由 ProImportGuard 自动把展示车型切回
+    /// 默认（自动识别）时，顶栏下出现一条可关胶囊说明情况
+    /// （消费一次即清，见 ProImportGuard.consumeNotice）
+    @State private var showProFallbackNotice = ProImportGuard.consumeNotice()
     @Environment(\.openURL) private var openURL
 
     /// 首页控制层展开进度（v118 合并一页）：0 = 收起（现首页）、
@@ -150,6 +156,11 @@ struct HomeView: View {
                     updatePill(info)
                         .padding(.top, 8)
                 }
+                // v201：PRO 防砖回退提示（仅回退发生的那次冷启出现）
+                if showProFallbackNotice {
+                    proFallbackPill
+                        .padding(.top, 8)
+                }
                 // 顶部信息槽（v126，Lu 定）：油量状态卡与胎压条同槽互换
                 // ——收起态只显油量卡；展开态（layerProgress → 1）胎压条
                 // 在同一位置替换油量卡。两条同 ZStack 叠放、槽高恒为两
@@ -189,6 +200,7 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.35), value: demoMode)
         .animation(.easeInOut(duration: 0.35), value: acPanel)
         .animation(.easeInOut(duration: 0.25), value: updater.available)
+        .animation(.easeInOut(duration: 0.25), value: showProFallbackNotice)
         .sheet(item: $updateSheetInfo) { info in
             updateSheet(info)
         }
@@ -231,6 +243,38 @@ struct HomeView: View {
             // 设置键：液态玻璃圆钮 + 44pt 命中区（v48，治点不准/点空穿透到 3D 视图）
             GlassIconButton(systemName: "gearshape") { go(.settings) }
         }
+    }
+
+    // MARK: PRO 防砖回退提示（v201）
+
+    /// 回退说明胶囊：与更新胶囊同 tokens（tile 底 + hairline
+    /// 描边），琥珀色警告三角 + 说明文案 + 右侧关闭钮；点关
+    /// 闭即收（待展示标记已在视图创建时消费，不会再出现）
+    private var proFallbackPill: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.amberSoft)
+            Text("PRO 车模上次加载异常，已自动切回默认车型，可在设置里重新选择")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(Color.softWhite)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+            Button {
+                showProFallbackNotice = false
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Color.dimText)
+                    .frame(width: 28, height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableButtonStyle())
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hairline, lineWidth: 1))
     }
 
     // MARK: 更新小提示（v166）

@@ -873,7 +873,12 @@ struct SettingsView: View {
     /// v141：按给定姿态在后台直渲组件车图（写 App Group + 重载
     /// 时间线在 WidgetCarRender.renderAndSave 内完成），完成后把
     /// 成品图回填卡内展示。渲染是重活（载模 + 两帧离屏），放
-    /// 全局队列，不卡设置页的手势收尾
+    /// 全局队列，不卡设置页的手势收尾。
+    /// v201：改走 WidgetCarRender 的异步全程——导入经
+    /// ModelImportGate 按车型分流（PRO 本体在主线程、其余在
+    /// 闸队列），建场/出图在全局队列、成品图回主线程回填；
+    /// 旧版在这里经 gate 的 sync 入口等导入，是 v200 的
+    /// 主线程/后台 sync 等导入死链之一
     private func renderPoseProduct(yaw: Double, pitch: Double) {
         // v154：只认艾瑞泽8 自身缓存；未就绪直接跳过（组件保持旧图）
         guard let url = poseKind.modelURL() else { return }
@@ -883,14 +888,13 @@ struct SettingsView: View {
         let lights = lightCount
         // v142：直渲带上当前真实状态（主线程先打包，渲染在后台队列）
         let state = CarModelState.real(from: store)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let img = WidgetCarRender.renderAndSave(
-                modelURL: url, paint: paint, plate: plate,
-                appearance: appearance, lightCount: lights,
-                yawDeg: yaw, pitchDeg: pitch, state: state)
-            if let img {
-                DispatchQueue.main.async { poseProduct = img }
-            }
+        WidgetCarRender.renderAndSave(
+            params: (modelURL: url, paint: paint, plate: plate,
+                     appearance: appearance, lightCount: lights,
+                     yawDeg: yaw, pitchDeg: pitch, state: state),
+            workQueue: DispatchQueue.global(qos: .userInitiated),
+            completionQueue: .main) { img in
+            if let img { poseProduct = img }
         }
     }
 
