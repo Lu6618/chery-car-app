@@ -176,16 +176,45 @@ enum ProImportGuard {
 /// 记忆（键 app.paintChoice.<kind>），切走再切回恢复该车型上
 /// 次的选择；某车型从未选过时，先按旧全局键 app.paintChoice
 /// （PaintChoice）以 hex 命中本表迁移一次，仍不命中则用表首
-/// 项（= 该车型原厂色）。染色通道只读本表给出的颜色（首页 /
+/// 项（= 该车型默认色）。染色通道只读本表给出的颜色（首页 /
 /// 空调内饰 / 组件渲染 / 姿态预览同一口径）。
-/// ⚠️ 表内色值目前是种子值（各车型沿用至今的定版调色盘 +
-/// 瑞虎8 PRO 的原厂白），Lu 后续会逐车型给官方漆色参数——
-/// 届时只改本表的 hex / 名称，逻辑不动。
+/// v221：选项可携带全套官方 PBR 漆面参数（金属度 / 粗糙度 /
+/// 清漆 / 清漆粗糙度）——瑞虎8 PRO 色表已换装 Lu 给的 6 套
+/// 官方参数（懂车帝 meta 同源），精修外观分支在漆面材质副本
+/// 上连同 albedo 一并写入（见 CarShowcase
+/// .rebuildProAppearance）；不带参数的选项（其余三车型，仍为
+/// 沿用至今的定版调色盘种子值）维持只改 diffuse 的旧口径，
+/// Lu 后续逐车型给参数时只改本表，逻辑不动。
 struct CarPaintOption: Identifiable {
     let id: String
     let name: String
     let hex: UInt32
+    /// 官方 PBR 参数（nil = 不携带，应用层只写 diffuse）：
+    /// 四项成套给值或成套留空，不拆开用
+    let metallic: Double?
+    let roughness: Double?
+    let clearcoat: Double?
+    let clearcoatRoughness: Double?
+
+    init(id: String, name: String, hex: UInt32,
+         metallic: Double? = nil, roughness: Double? = nil,
+         clearcoat: Double? = nil, clearcoatRoughness: Double? = nil) {
+        self.id = id
+        self.name = name
+        self.hex = hex
+        self.metallic = metallic
+        self.roughness = roughness
+        self.clearcoat = clearcoat
+        self.clearcoatRoughness = clearcoatRoughness
+    }
+
     var uiColor: UIColor { UIColor(hex: hex) }
+
+    /// 是否携带全套 PBR 参数（四项齐全才算）
+    var hasPBRParams: Bool {
+        metallic != nil && roughness != nil
+            && clearcoat != nil && clearcoatRoughness != nil
+    }
 }
 
 enum CarPaintPalette {
@@ -201,12 +230,35 @@ enum CarPaintPalette {
         case .arrizo8, .tiggo8, .arrizo8pro:
             return standard
         case .tiggo8pro:
-            // 原厂色居首：官方 GLB 的 Car_Paint 无底色贴图、无
-            // baseColorFactor，出厂渲染即近白色；其后接定版 6
-            // 色里的 5 色（珍珠白与原厂白近重，不重复列）
-            return [CarPaintOption(id: "factoryWhite", name: "原厂白",
-                                   hex: 0xEDEEF0)]
-                + standard.filter { $0.id != PaintChoice.pearlWhite.rawValue }
+            // v221：Lu 给的 6 套官方车漆参数（albedo / 金属度 /
+            // 粗糙度 / 清漆 / 清漆粗糙度），顺序与数值照原表；
+            // 配色表里的深凝棕 #C96901 是内饰色，不入车漆表
+            return [
+                CarPaintOption(id: "atomicTechGray", name: "原子科技灰",
+                               hex: 0x838995,
+                               metallic: 0.80, roughness: 0.41,
+                               clearcoat: 1, clearcoatRoughness: 0.06),
+                CarPaintOption(id: "mechaWarriorBlack", name: "机甲武士黑",
+                               hex: 0x000000,
+                               metallic: 0.587, roughness: 0.359,
+                               clearcoat: 1, clearcoatRoughness: 0.06),
+                CarPaintOption(id: "sphericalLightningGray", name: "球形闪电灰",
+                               hex: 0x767D7F,
+                               metallic: 0.62, roughness: 0.36,
+                               clearcoat: 1, clearcoatRoughness: 0.06),
+                CarPaintOption(id: "starshipGreen", name: "星际舰艇绿",
+                               hex: 0x30575A,
+                               metallic: 1.00, roughness: 0.359,
+                               clearcoat: 1, clearcoatRoughness: 0.06),
+                CarPaintOption(id: "phantomFieldBlue", name: "幻境磁场蓝",
+                               hex: 0x2E6170,
+                               metallic: 0.70, roughness: 0.359,
+                               clearcoat: 1, clearcoatRoughness: 0.06),
+                CarPaintOption(id: "auroraWhite", name: "苍穹极光白",
+                               hex: 0xFFFDFA,
+                               metallic: 0.70, roughness: 1.00,
+                               clearcoat: 1, clearcoatRoughness: 0.00),
+            ]
         }
     }
 
@@ -214,7 +266,7 @@ enum CarPaintPalette {
         "app.paintChoice.\(kind.rawValue)"
     }
 
-    /// 当前生效颜色：本车型记忆 → 旧全局选择迁移 → 表首（原厂）
+    /// 当前生效颜色：本车型记忆 → 旧全局选择迁移 → 表首（默认色）
     static func selectedOption(for kind: CarModelKind) -> CarPaintOption {
         let opts = options(for: kind)
         if let id = UserDefaults.standard.string(forKey: storageKey(for: kind)),

@@ -2127,6 +2127,12 @@ private struct SceneCarView: UIViewRepresentable {
         ///（occlusion 通道）、金属度 / 粗糙度 / 清漆全部留在
         /// 副本上原样不动；瑞虎8 PRO 的 Car_Paint 本无底色贴
         /// 图，diffuse 直填即出厂口径；
+        /// v221 例外：所选选项携带官方 PBR 参数时（目前仅瑞
+        /// 虎8 PRO 色表），金属度 / 粗糙度 / 清漆 / 清漆粗糙
+        /// 度按参数覆盖副本原值——参数只认 physicallyBased
+        /// 光照模型，副本在本分支显式钉死（USD 的
+        /// UsdPreviewSurface 导入后本就是该模型，此为双保
+        /// 险）；不带参数的选项行为与此前完全一致；
         /// ② 玻璃 M_Ext_Glass（两车型同名）：以 pristine 副本
         /// 为底，只重映射其自带贴图的 alpha 把整体透度抬到
         /// 艾瑞泽8 的观感带（见 SceneCarView
@@ -2158,6 +2164,19 @@ private struct SceneCarView: UIViewRepresentable {
                     let name = (m.name ?? "").lowercased()
                     if name.contains("m_ext_paint") || name.contains("car_paint") {
                         m.diffuse.contents = paint
+                        // v221：选项带官方 PBR 参数（瑞虎8 PRO
+                        // 色表）时全套写入漆面副本；按本车型当
+                        // 前选择查表，与 paint 入参（= 该选项的
+                        // albedo 色）同源。其余车型选项不带参
+                        // 数，此段不触发、原值保留
+                        let option = CarPaintPalette.selectedOption(for: modelKind)
+                        if option.hasPBRParams {
+                            m.lightingModel = .physicallyBased
+                            m.metalness.contents = CGFloat(option.metallic!)
+                            m.roughness.contents = CGFloat(option.roughness!)
+                            m.clearCoat.contents = CGFloat(option.clearcoat!)
+                            m.clearCoatRoughness.contents = CGFloat(option.clearcoatRoughness!)
+                        }
                         paintMats.append(m)
                     } else if name.contains("m_ext_glass"), !deferGlass {
                         SceneCarView.applyProGlassOpacity(to: m)

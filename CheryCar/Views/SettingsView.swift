@@ -359,7 +359,7 @@ struct SettingsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    // MARK: 模型缓存（v199：三车型——展示车型切换 + 逐车型缓存管理）
+    // MARK: 模型缓存（v199：三车型——展示车型切换 + 逐车型缓存管理；v220 起四车型，v221 补齐缓存行）
 
     /// 当前生效的展示车型（覆盖优先、否则按登录车辆识别）：
     /// 缓存摘要与姿态预览共用同一解析口，与首页 CarShowcase 一致
@@ -400,7 +400,7 @@ struct SettingsView: View {
         }
     }
 
-    /// 模型缓存管理（三车型各一行：状态 / 下载 / 清除）。模型
+    /// 模型缓存管理（四车型各一行：状态 / 下载 / 清除）。模型
     /// 文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用
     private var modelCacheCard: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -408,6 +408,7 @@ struct SettingsView: View {
             modelCacheRow(.arrizo8)
             modelCacheRow(.tiggo8)
             modelCacheRow(.arrizo8pro)
+            modelCacheRow(.tiggo8pro)
             Text("模型文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
