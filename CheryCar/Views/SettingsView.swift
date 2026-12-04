@@ -25,7 +25,10 @@ import UserNotifications
 /// 自定义车名 / 验证方式）与「组件设置」组（组件按钮 /
 /// 组件数据 / 组件车姿，后两项自小组件按钮 / 车模姿态改名）；
 /// 其余通用行（通知 / 高德密钥 / 快捷指令 / 模型缓存 / 内饰
-/// 颜色 / App 背景色 / 控制确认）续排在后、一项不丢。原「车控
+/// 颜色 / App 背景色 / 控制确认）续排在后、一项不丢。
+/// v224：通用行里的「模型缓存」改名「模型选择」并移入车模
+/// 设置组第一行（先选模型再调其余项）；本卡内容不变（展示
+/// 车型选择器本就在卡首行，无第二入口）。原「车控
 /// 密码」独立行删除，其管理已存 PIN 的能力并入验证方式：
 /// 三模式（免密执行 / 密码验证 / 面容 ID），选免密/面容先录
 /// PIN、选面容再当场过一次面容才落盘（v187 规则）。
@@ -124,7 +127,7 @@ struct SettingsView: View {
     /// 弹出设置的项（个人中心是跳转页，不在此列；车牌号码 /
     /// 车控密码 / 高德密钥 v205 起走 InputDialogKind 弹窗，不在此列）
     private enum SheetKind: String, Identifiable {
-        case modelScale, paint, interior, rim, sceneLights, rotateSpeed
+        case modelScale, paint, interior, sceneLights, rotateSpeed
         case verifyMethod, background, notify, carName, shortcuts, widgetButtons
         case widgetData, carPose, modelCache
         var id: String { rawValue }
@@ -133,7 +136,6 @@ struct SettingsView: View {
             case .modelScale: return "模型大小"
             case .paint: return "车身颜色"
             case .interior: return "内饰颜色"
-            case .rim: return "轮毂颜色"
             case .sceneLights: return "场景灯光"
             case .rotateSpeed: return "车模转速"
             case .verifyMethod: return "验证方式"
@@ -144,7 +146,7 @@ struct SettingsView: View {
             case .widgetButtons: return "组件按钮"
             case .widgetData: return "组件数据"
             case .carPose: return "组件车姿"
-            case .modelCache: return "模型缓存"
+            case .modelCache: return "模型选择"
             }
         }
     }
@@ -228,18 +230,26 @@ struct SettingsView: View {
 
     // MARK: 车模设置（v205：顶部图标栏，复刻参考图；v210 扩为五格）
 
-    /// 五格：模型大小 / 车身颜色 / 轮毂颜色 / 场景灯光（原
-    /// 「灯光设置」改名）/ 车模转速（v210 新增）。点格开对应
+    /// 首行「模型选择」（v224 自通用区移入）+ 四格：模型大小
+    /// / 车身颜色 / 场景灯光（原
+    /// 「灯光设置」改名）/ 车模转速（v210 新增；轮毂颜色格
+    /// v224 整项移除、轮毂不再染色）。点格开对应
     /// 设置页（与现状相同的 sheet 内容；场景灯光由旧的点按
     /// 循环改开页选档，落点仍是 app.lightCount）；最近打开
     /// 的格带青色描边高亮。氛围灯颜色格随氛围灯整项移除（Lu 定）
     private var modelSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("车模设置")
+            // v224（Lu 定）：原通用区「模型缓存」行改名「模型
+            // 选择」移入本组第一行——先选模型，再调大小/颜色
+            // 等；目标页仍是同一张卡（展示车型选择 + 四车型
+            // 缓存管理，见 modelCacheCard）
+            menuRow("arrow.down.circle.fill", "模型选择", value: modelCacheSummary) {
+                activeSheet = .modelCache
+            }
             HStack(spacing: 10) {
                 modelTile("arrow.up.left.and.arrow.down.right", "模型大小", kind: .modelScale)
                 modelTile("car.fill", "车身颜色", kind: .paint)
-                modelTile("circle.circle", "轮毂颜色", kind: .rim)
                 modelTile("lightbulb.fill", "场景灯光", kind: .sceneLights)
                 modelTile("speedometer", "车模转速", kind: .rotateSpeed)
             }
@@ -248,20 +258,19 @@ struct SettingsView: View {
 
     // MARK: 车辆设置（v210 新增组：车牌号码 / 自定义车名 / 验证方式）
 
-    /// 三项自 v205 的长条行列迁入本组，功能与弹窗不变（车牌
-    /// 号码仍走居中弹窗输入）；验证方式行下方挂面容切换失败
+    /// 三项原为 v205 长条行，v224 统一改图标瓷砖（与车模设置
+    /// 同一 moduleTile 组件与式样）；功能与弹窗不变（车牌
+    /// 号码仍走居中弹窗输入）；验证方式格下方挂面容切换失败
     /// 的原因文案（verifyReason，留在原模式时写明）
     private var vehicleSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("车辆设置")
-            menuRow("creditcard.fill", "车牌号码", value: plateNumber.isEmpty ? "账号车牌" : plateNumber) {
-                openInputDialog(.plate)
-            }
-            menuRow("car.fill", "自定义车名", value: customCarName.isEmpty ? "使用车辆车名" : customCarName) {
-                activeSheet = .carName
-            }
-            menuRow("faceid", "验证方式", value: verifyMethodName) {
-                activeSheet = .verifyMethod
+            HStack(spacing: 10) {
+                moduleTile("creditcard.fill", "车牌号码") {
+                    openInputDialog(.plate)
+                }
+                modelTile("car.fill", "自定义车名", kind: .carName)
+                modelTile("faceid", "验证方式", kind: .verifyMethod)
             }
             if let verifyReason {
                 Text(verifyReason)
@@ -285,81 +294,82 @@ struct SettingsView: View {
     // MARK: 组件设置（v210 新增组：组件按钮 / 组件数据 / 组件车姿）
 
     /// 三项自 v205 的长条行列迁入本组并改名（小组件按钮 →
-    /// 组件按钮、车模姿态 → 组件车姿），目标页（sheet 内容）
-    /// 与落盘口径全不变
+    /// 组件按钮、车模姿态 → 组件车姿），v224 统一改图标瓷砖；
+    /// 目标页（sheet 内容）与落盘口径全不变
     private var widgetSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             sectionHeader("组件设置")
-            menuRow("square.grid.2x2.fill", "组件按钮", value: "\(widgetButtonIDs.count) 个") {
-                activeSheet = .widgetButtons
-            }
-            menuRow("chart.bar.fill", "组件数据", value: "\(widgetDataIDs.count) 项") {
-                activeSheet = .widgetData
-            }
-            menuRow("rotate.3d", "组件车姿", value: poseSummary) {
-                activeSheet = .carPose
+            HStack(spacing: 10) {
+                modelTile("square.grid.2x2.fill", "组件按钮", kind: .widgetButtons)
+                modelTile("chart.bar.fill", "组件数据", kind: .widgetData)
+                modelTile("rotate.3d", "组件车姿", kind: .carPose)
             }
         }
     }
 
     // MARK: 其余通用行（v210：各组之后续排，v205 行样式不变）
 
-    /// 通知 / 高德密钥 / 快捷指令 / 模型缓存 / 内饰颜色 /
+    /// 通知 / 高德密钥 / 快捷指令 / 内饰颜色 /
     /// App 背景色 / 控制确认——归类改版后无组归属的现有项
-    /// 全部在此，一项不丢
+    /// 全部在此，一项不丢（原「模型缓存」行 v224 改名「模型
+    /// 选择」移入车模设置组第一行）；v224 统一改图标瓷砖
+    /// 两排三格；控制确认是开关项：点格切换，开启时格带
+    /// 青色高亮（与 active 口径一致）
     private var restSection: some View {
         VStack(spacing: 10) {
-            menuRow("bell.fill", "通知", value: notifySummary) {
-                activeSheet = .notify
+            HStack(spacing: 10) {
+                modelTile("bell.fill", "通知", kind: .notify)
+                moduleTile("key.fill", "高德密钥") {
+                    openInputDialog(.amap)
+                }
+                modelTile("command", "快捷指令", kind: .shortcuts)
             }
-            menuRow("key.fill", "高德密钥", value: amapKey.isEmpty ? "未填写" : "已填写") {
-                openInputDialog(.amap)
+            HStack(spacing: 10) {
+                modelTile("paintpalette.fill", "内饰颜色", kind: .interior)
+                modelTile("paintbrush.fill", "App 背景色", kind: .background)
+                moduleTile("checkmark.shield.fill", "控制确认", active: controlConfirm) {
+                    controlConfirm.toggle()
+                }
             }
-            menuRow("command", "快捷指令", value: "22 个动作") {
-                activeSheet = .shortcuts
-            }
-            menuRow("arrow.down.circle.fill", "模型缓存", value: modelCacheSummary) {
-                activeSheet = .modelCache
-            }
-            menuRow("paintpalette.fill", "内饰颜色", value: (InteriorTint(rawValue: interiorTint) ?? .original).label) {
-                activeSheet = .interior
-            }
-            menuRow("paintbrush.fill", "App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .graphite).label) {
-                activeSheet = .background
-            }
-            toggleRow("checkmark.shield.fill", "控制确认", isOn: $controlConfirm)
         }
     }
 
-    /// 图标格：图标在上、名在下；选中（最近打开）时青色描边
-    /// 高亮，其余发丝描边；底色走全局 tile 令牌
-    private func modelTile(_ icon: String, _ title: String, kind: SheetKind) -> some View {
-        let selected = selectedTile == kind
-        return Button {
-            selectedTile = kind
-            activeSheet = kind
-        } label: {
+    /// 图标格（v205 车模设置定版式样，v224 起全设置页统一
+    /// 复用）：图标在上、名在下；active 时青色描边高亮，其余
+    /// 发丝描边；底色走全局 tile 令牌
+    private func moduleTile(_ icon: String, _ title: String, active: Bool = false,
+                            action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             VStack(spacing: 8) {
                 Image(systemName: icon)
                     .font(.system(size: 21, weight: .light))
-                    .foregroundStyle(selected ? Color.mint : Color.titanium)
+                    .foregroundStyle(active ? Color.mint : Color.titanium)
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(Color.softWhite)
                     .lineLimit(1)
+                    .minimumScaleFactor(0.85)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
             .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
             .overlay(RoundedRectangle(cornerRadius: 18)
-                .strokeBorder(selected ? Color.mint : Color.hairline,
-                              lineWidth: selected ? 1.5 : 1))
+                .strokeBorder(active ? Color.mint : Color.hairline,
+                              lineWidth: active ? 1.5 : 1))
             .contentShape(RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(PressableButtonStyle())
     }
 
-    // MARK: 模型缓存（v199：三车型——展示车型切换 + 逐车型缓存管理；v220 起四车型，v221 补齐缓存行）
+    /// 开 sheet 的图标格：点格记录最近打开格（高亮）并开页
+    private func modelTile(_ icon: String, _ title: String, kind: SheetKind) -> some View {
+        moduleTile(icon, title, active: selectedTile == kind) {
+            selectedTile = kind
+            activeSheet = kind
+        }
+    }
+
+    // MARK: 模型选择（v199 起本卡即承载展示车型切换 + 逐车型缓存管理；v220 起四车型，v221 补齐缓存行；v224 改名「模型选择」，入口移入车模设置组第一行）
 
     /// 当前生效的展示车型（覆盖优先、否则按登录车辆识别）：
     /// 缓存摘要与姿态预览共用同一解析口，与首页 CarShowcase 一致
@@ -520,24 +530,9 @@ struct SettingsView: View {
     }
 
     /// 整行开关（v118 控制确认）：与 menuRow 同容器样式，右侧换成开关
-    private func toggleRow(_ icon: String, _ title: String, isOn: Binding<Bool>) -> some View {
-        HStack(spacing: 12) {
-            rowIconChip(icon)
-            Text(title)
-                .font(.system(size: 15))
-                .foregroundStyle(Color.softWhite)
-            Spacer()
-            Toggle("", isOn: isOn)
-                .labelsHidden()
-                .tint(Color.mint)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 13)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
-        .contentShape(RoundedRectangle(cornerRadius: 20))
-    }
+    // v224：toggleRow 随通用行瓷砖化删除（控制确认改点格
+    // 切换 + 高亮，见 restSection）；menuRow 保留给个人中心
+    // 与模型选择两行使用
 
     // MARK: 弹出设置（标题栏 + 完成；内容沿用各设置项原有控件与口径）
 
@@ -558,7 +553,6 @@ struct SettingsView: View {
             case .modelScale: modelScaleCard
             case .paint: paintCard
             case .interior: interiorCard
-            case .rim: rimCard
             case .sceneLights: sceneLightsCard
             case .rotateSpeed: rotateSpeedCard
             case .verifyMethod: verifyMethodCard
@@ -1299,19 +1293,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 轮毂颜色
-
-    private var rimCard: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 8) {
-            ForEach(RimColor.allCases, id: \.rawValue) { choice in
-                swatch(ui: choice.uiColor, label: choice.label, size: 36,
-                       selected: rimColor == choice.rawValue) {
-                    rimColor = choice.rawValue
-                }
-            }
-        }
-    }
-
     // MARK: 验证方式（v210 三模式：免密执行 / 密码验证 / 面容 ID）
 
     /// 取代 v171 两档与原「车控密码」独立行（管理已存 PIN 的
@@ -1480,12 +1461,7 @@ struct SettingsView: View {
         }
     }
 
-    /// 车模姿态条目摘要（v140）：出厂角度与已自定义两态
-    private var poseSummary: String {
-        (poseYaw == 0 && posePitch == 0) ? "默认角度" : "已自定义"
-    }
-
-    /// 模型缓存条目摘要（v199）：当前生效展示车型的缓存状态
+    /// 模型选择条目摘要（v199 起，原模型缓存摘要）：当前生效展示车型的缓存状态
     private var modelCacheSummary: String {
         switch modelStore.phase(for: resolvedModelKind) {
         case .ready: return "已下载"
@@ -1496,11 +1472,6 @@ struct SettingsView: View {
     }
 
     // MARK: 通知（v111：结果通知开关存 App Group，扩展发通知前读；系统权限只读展示）
-
-    /// 条目摘要：「结果通知 开 / 系统 已允许」口径
-    private var notifySummary: String {
-        "\(notifyEnabled ? "结果通知 开" : "结果通知 关") / 系统 \(authStatusLabel)"
-    }
 
     private var authStatusLabel: String {
         switch authStatus {

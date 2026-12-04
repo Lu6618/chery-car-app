@@ -65,6 +65,10 @@ struct CarShowcase: View {
     /// 快照链末端失效的项，本版给它一条绕过快照的独立通道（快照里的
     /// lightsOn 字段保留不动，合并层分支仍在，两条路写同一个权威状态）。
     var demoLights: Bool? = nil
+    /// 演示一键启动直连通道（v224）：演示手动模式下 = HomeView 的
+    /// demoEngineOn，其余情形 = nil。与车灯通道同构（演示无独立
+    /// 发动机状态项，不进 CarModelState 快照）
+    var demoEngine: Bool? = nil
     /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式
     var onEnterDemo: (() -> Void)? = nil
     /// 空调面板开合（v114 面板落位 / v118 迁入首页控制层）：面板打开时
@@ -129,6 +133,7 @@ struct CarShowcase: View {
                              widgetPosePitch: widgetPosePitch,
                              demoState: demoState,
                              demoLights: demoLights,
+                             demoEngine: demoEngine,
                              onTwoFingerDoubleTap: onEnterDemo,
                              liftProgress: liftProgress,
                              onModelTap: onModelTap,
@@ -362,6 +367,9 @@ private struct SceneCarView: UIViewRepresentable {
     /// 演示车灯直连通道（v79；非 nil = 演示手动模式的车灯值，updateUIView
     /// 直接送 Coordinator.applyDemoLights，不经快照/diff）
     var demoLights: Bool? = nil
+    /// 演示一键启动直连通道（v224；与 demoLights 同构，updateUIView
+    /// 直接送 Coordinator.applyDemoEngine）
+    var demoEngine: Bool? = nil
     /// 双指双击车模 → 进入演示模式（Coordinator 手势回调）
     var onTwoFingerDoubleTap: (() -> Void)? = nil
     /// 控制层展开进度（v118）：透传 Coordinator.setLift，驱动模型平移缩放
@@ -627,6 +635,8 @@ private struct SceneCarView: UIViewRepresentable {
         //（Coordinator 内部按值去重，变了才调 setLights；放在 applyModelState
         // 之后，让同一次更新里直连通道拥有最终话语权）
         context.coordinator.applyDemoLights(demoLights)
+        // v224：一键启动直连通道（同车灯口径，内部按值去重）
+        context.coordinator.applyDemoEngine(demoEngine)
         // 小组件用的本车模型渲染图：车漆/车牌/灯数量/姿态角度/真实
         // 状态变了才重渲（Coordinator 内部去重，没变不反复渲）
         context.coordinator.renderWidgetCarIfNeeded(
@@ -734,11 +744,11 @@ private struct SceneCarView: UIViewRepresentable {
             mat.roughness.contents = 0.95
             mat.transparency = 1.0
         } else if key.contains("rim") || key.contains("wheel") || key.contains("hub") {
-            // 轮毂金属件（hub_metal / hub_black_metal）：颜色 = 车模设置「轮毂颜色」
-            mat.diffuse.contents = appearance.rim.uiColor
-            mat.metalness.contents = 1.0
-            mat.roughness.contents = 0.30
-            mat.transparency = 1.0
+            // 轮毂金属件：v224 起「轮毂颜色」设置整项移除、染色
+            // 停用——本分支只占位拦截（防 hub 件落入后续 plastic /
+            // paint 分支被二次改色），材质一律保持模型作者原样，
+            // 不写任何参数。app.rimColor 已存值保留无害残留、
+            // 不再被读取生效（appearance.rim 字段仅存续兼容）
         } else if key.contains("plastic") || key.contains("trim") || key.contains("black") {
             if !hasTexture(mat) {
                 mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
@@ -962,6 +972,20 @@ private struct SceneCarView: UIViewRepresentable {
             mat.transparency = 1.0
             mat.transparencyMode = .aOne
         }
+    }
+
+    /// 虎款轮胎基础处理（v224）：官网 luntai 的 diffuse
+    /// （tire_map_c.jpg）是带烘焙光影的胎侧图，胎侧本体为
+    /// 中灰（约 115/255）——官网在暗展厅环境里读作深色橡胶，
+    /// 本 App 的明亮舞台光下被抬成近白（Lu v223 实机截图：
+    /// 胎面中位约 174），轮毂与车漆均正常、独轮胎发白。
+    /// 以 multiply 0.5 把胎侧压回深灰带（与瑞虎8 PRO 胎图
+    /// 的作者灰阶相当），金属度归 0（橡胶非金属，作者的
+    /// 0.33 在强环境光下是发白的另一半）。贴图本体、法线、
+    /// AO 通道一律不动；仅 tiggo8 的 luntai 材质命中
+    static func applyTigerTireBase(to mat: SCNMaterial) {
+        mat.multiply.contents = UIColor(white: 0.5, alpha: 1)
+        mat.metalness.contents = CGFloat(0)
     }
 
     /// v205：首页主线程导入回合与组件渲染队列都会走到玻璃
@@ -1869,6 +1893,11 @@ private struct SceneCarView: UIViewRepresentable {
                 lastDemoLights = nil
                 applyDemoLights(dl)
             }
+            // v224：一键启动直连通道同口径重放
+            if let de = lastDemoEngine {
+                lastDemoEngine = nil
+                applyDemoEngine(de)
+            }
             applyLampState()
             updateAmbientStrips()
             armIntro(pivot)
@@ -2220,10 +2249,20 @@ private struct SceneCarView: UIViewRepresentable {
                         } else {
                             SceneCarView.applyProGlassOpacity(to: m)
                         }
+                    } else if modelKind == .tiggo8 && name == "luntai" {
+                        // v224：虎款轮胎基础压暗（见
+                        // applyTigerTireBase）——官网中灰胎侧
+                        // 在本 App 舞台光下发白，压回深色橡胶
+                        SceneCarView.applyTigerTireBase(to: m)
                     }
                     return m
                 }
                 geo.materials = fresh
+            }
+            // v224：外观重建会把虎款演示效果（开灯 / 一键启动
+            // 的材质替换）一并冲掉，重建收尾按演示记账重落一次
+            if modelKind == .tiggo8 {
+                applyTigerDemoEffects(to: root)
             }
             return paintMats
         }
@@ -2398,7 +2437,13 @@ private struct SceneCarView: UIViewRepresentable {
         func applyDemoLights(_ v: Bool?) {
             guard v != lastDemoLights else { return }
             lastDemoLights = v
-            guard let v else { return }
+            // v224：虎款演示开灯效果与演示车灯同通道记账
+            //（nil = 退出演示 / 动态跟随 → 虎款效果还原）
+            tigerDemoLightsOn = v ?? false
+            guard let v else {
+                if modelLoaded { applyTigerDemoEffects() }
+                return
+            }
             // v200：未就绪只存值（lastDemoLights 已记账），
             // commit 时清账重走本函数真正落灯
             guard modelLoaded else { return }
@@ -2406,7 +2451,131 @@ private struct SceneCarView: UIViewRepresentable {
             SCNTransaction.animationDuration = 0.4
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             setLights(on: v)
+            applyTigerDemoEffects()
             SCNTransaction.commit()
+        }
+
+        /// 虎款演示效果记账（v224；仅 tiggo8、仅演示手动模式
+        /// 经直连通道下发，其余车型 / 真实路径恒为关态）
+        private var tigerDemoLightsOn = false
+        private var tigerDemoEngineOn = false
+        private var lastDemoEngine: Bool? = nil
+
+        /// 演示一键启动直连通道的落点（v224，与 v79 车灯通道
+        /// 同构）：HomeView.demoEngineOn 经 CarShowcase.demoEngine
+        /// prop 直达。演示模式没有独立的发动机状态项（
+        /// CarModelState 无此字段），故不进快照、单独走直连——
+        /// 与车灯当年前三轮失效后摘出快照的处置一致。值变才
+        /// 动作；nil（退出演示 / 动态跟随）只记账并还原虎款
+        /// 轮胎材质，合并层不涉及发动机、无接管方
+        func applyDemoEngine(_ v: Bool?) {
+            guard v != lastDemoEngine else { return }
+            lastDemoEngine = v
+            tigerDemoEngineOn = v ?? false
+            guard modelLoaded else { return }
+            SCNTransaction.begin()
+            SCNTransaction.animationDuration = 0.4
+            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+            applyTigerDemoEffects()
+            SCNTransaction.commit()
+        }
+
+        /// 虎款演示效果落地（v224）：官网 Fontre 的
+        /// ModelSwitching 口径（model.config.json 实证）——
+        /// 开灯 kaideng：隐藏前大灯玻璃盖 hu_dadeng_glass；
+        /// 尾门灯壳玻璃 trunk_wd_dengke_glass 换 kaideng_glass
+        ///（#1F1F1F、opacity 0.1、金属 0.4、粗糙 0、清漆 1）；
+        /// 尾门红塑料 trunk_wd_red_plastic 换 kaideng_xiaoguo
+        ///（#FF0000、金属 1、粗糙 0.57）。一键启动
+        /// yijianqidong：两轮胎几何（hub_luntai /
+        /// hub_luntai_B）材质换启动版（同贴图 × #1C1C1C
+        /// 色调、金属 0），还原 yijianqidong_huanyuan 即回
+        /// luntai。官网的灯光辉光靠引擎精灵图（SpriteLights）
+        /// 与 envMapIntensity，SceneKit 无对应物——前 LED
+        ///（hu_dadeng_LED）与尾门 LED（trunk_wd_led）以
+        /// emission 补光（与 App 车灯自建材质同口径），
+        /// kaideng_xiaoguo 同理带红色 emission。配置里另有
+        /// light_map_c_kaideng 灯图集材质，但 ModelSwitching
+        /// 任何条目都未引用它（官网运行时不换图集），故不换。
+        /// 全部走 pristine 副本换新（不原地改材质）；关态 /
+        /// nil 时同一函数以关态重落即精确还原（轮胎恢复含
+        /// applyTigerTireBase 的基础压暗）。外观重建收尾与
+        /// 模型加载完成重放都会再调本函数防冲掉
+        func applyTigerDemoEffects(to root: SCNNode? = nil) {
+            guard modelKind == .tiggo8,
+                  let root = root ?? carPivot else { return }
+            root.childNode(withName: "hu_dadeng_glass", recursively: true)?
+                .isHidden = tigerDemoLightsOn
+            for node in geometryNodes(root) {
+                guard let geo = node.geometry,
+                      let pristine = pristineMats[ObjectIdentifier(geo)]
+                else { continue }
+                // 几何节点名可能是 USD 的 prim 名，语义名在
+                // 父 Xform 上——两者拼接匹配（与 rig 的
+                // childNode(withName:) 口径互补）
+                let nn = ((node.name ?? "") + "/" + (node.parent?.name ?? ""))
+                    .lowercased()
+                if nn.contains("trunk_wd_dengke_glass") {
+                    geo.materials = pristine.map { src in
+                        let m = src.copy() as! SCNMaterial
+                        if tigerDemoLightsOn {
+                            m.lightingModel = .physicallyBased
+                            m.diffuse.contents = UIColor(white: 0x1F / 255.0, alpha: 1)
+                            m.transparency = 0.9
+                            m.metalness.contents = CGFloat(0.4)
+                            m.roughness.contents = CGFloat(0)
+                            m.clearCoat.contents = CGFloat(1)
+                        }
+                        return m
+                    }
+                } else if nn.contains("trunk_wd_red_plastic") {
+                    geo.materials = pristine.map { src in
+                        let m = src.copy() as! SCNMaterial
+                        if tigerDemoLightsOn {
+                            m.lightingModel = .physicallyBased
+                            m.diffuse.contents = UIColor(red: 1, green: 0, blue: 0, alpha: 1)
+                            m.metalness.contents = CGFloat(1)
+                            m.roughness.contents = CGFloat(0.57)
+                            m.emission.contents = UIColor(red: 1, green: 0.05, blue: 0.03, alpha: 1)
+                            m.emission.intensity = 1.2
+                        }
+                        return m
+                    }
+                } else if nn.contains("hu_dadeng_led") {
+                    geo.materials = pristine.map { src in
+                        let m = src.copy() as! SCNMaterial
+                        if tigerDemoLightsOn {
+                            m.emission.contents = UIColor.white
+                            m.emission.intensity = 2.0
+                        }
+                        return m
+                    }
+                } else if nn.contains("trunk_wd_led") {
+                    geo.materials = pristine.map { src in
+                        let m = src.copy() as! SCNMaterial
+                        if tigerDemoLightsOn {
+                            m.emission.contents = UIColor(red: 1, green: 0.06, blue: 0.04, alpha: 1)
+                            m.emission.intensity = 2.0
+                        }
+                        return m
+                    }
+                } else if nn.contains("hub_luntai")
+                            || pristine.contains(where: {
+                                ($0.name ?? "").lowercased() == "luntai"
+                            }) {
+                    geo.materials = pristine.map { src in
+                        let m = src.copy() as! SCNMaterial
+                        if tigerDemoEngineOn {
+                            // yijianqidong：贴图 × #1C1C1C、金属 0
+                            m.multiply.contents = UIColor(white: 0x1C / 255.0, alpha: 1)
+                            m.metalness.contents = CGFloat(0)
+                        } else {
+                            SceneCarView.applyTigerTireBase(to: m)
+                        }
+                        return m
+                    }
+                }
+            }
         }
 
         /// 车灯生效（v79 双通道）：只遍历 Coordinator 持有的自建材质

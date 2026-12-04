@@ -42,7 +42,7 @@ enum CarModelKind: String, CaseIterable {
 
     /// CDN 期望字节数（下载落盘与缓存命中的双重校验值，与图床仓
     /// 里实际文件逐字节对齐：arrizo8 10,991,055；tiggo8
-    /// 29,702,929（v223，见下）；arrizo8pro 14,405,131——v199 换装官方 GLB 全量
+    /// 28,580,822（v224 覆写，见下）；arrizo8pro 14,405,131——v199 换装官方 GLB 全量
     /// 直转版（未减面），v201 覆写 subdivisionScheme 修复版
     /// （全部 mesh 补写 =none，治导入楔死），v202 再覆写 v2：
     /// 全部 UV 做 V 翻转（glTF 与 USD 的 V 原点约定相反、直转
@@ -58,7 +58,9 @@ enum CarModelKind: String, CaseIterable {
     /// 车体包围盒 2.056×1.746×4.744m、删 CarShadow prim、
     /// subdivisionScheme 全 =none、UV V 翻转、车牌图集里的黄
     /// 色「懂车帝」牌已在贴图内涂改为标准蓝牌底
-    /// tiggo8 29,702,929——v223 换装奇瑞官方第五代瑞虎8·虎款
+    /// tiggo8 28,580,822——v224 覆写：内饰贴图换官网默认黑色
+    /// 套（seat/door/zhongkong 三图棕→黑，官网 ModelSwitching
+    /// neishi_black 口径；装配版 GLB 误烤了棕色套）；v223 换装奇瑞官方第五代瑞虎8·虎款
     /// 模型（Fontre 引擎 model.ftrm 原始包→装配版 GLB，Draco
     /// 解码后 pxr 直转）：463,250 面、27 材质、11 贴图（内嵌
     /// 14 张中剔除展厅地板/背景/尺寸标注的 3 张）、车体包围
@@ -72,7 +74,7 @@ enum CarModelKind: String, CaseIterable {
     var expectedBytes: Int {
         switch self {
         case .arrizo8: return 10_991_055
-        case .tiggo8: return 29_702_929
+        case .tiggo8: return 28_580_822
         case .arrizo8pro: return 14_405_131
         case .tiggo8pro: return 13_171_139
         }
