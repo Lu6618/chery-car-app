@@ -8,7 +8,10 @@ import CoreBluetooth
 /// → B2 连接并全量发现服务/特征，与定版 UUID 表逐项对照 →
 /// B3 订阅 FFF2 / FFE1 通知（写 CCCD），静置观察 10 秒 →
 /// B4 按定版帧格式发明文 BleGetRTCRandomRequest
-/// （msgId 0x0A，body = VIN 的 ASCII 字节）试探车端应答。
+/// （msgId 0x0A，body = VIN 的 ASCII 字节）试探车端应答 →
+/// B5（v225 新增）读 FFE1 / FFF2 值、诱导系统配对后以
+/// serial=2 重试 B4，判别「未绑定不理」与「RTC 需认证
+/// 上下文」两嫌疑（真车两跑 B4 均无 0x90 应答后的跟进）。
 /// 止步于认证前：S1 认证包（msgId 0x02）由英吉斯 native TA
 /// 铸造，算法待解（已知阻塞，非失败）。本类绝不发任何
 /// 认证 / 会话 / 绑定帧（0x02 / 0x03 / 1355 / 1356 一律不碰）。
@@ -58,7 +61,8 @@ final class BleProbe: NSObject, ObservableObject {
 
     private enum Step {
         case idle, waitPower, scanFiltered, scanFallback, connecting
-        case discovering, subscribing, observing, writing, waitResponse, done
+        case discovering, subscribing, observing, writing, waitResponse
+        case b5Reads, b5PairWait, done
     }
 
     private var step: Step = .idle
@@ -72,6 +76,8 @@ final class BleProbe: NSObject, ObservableObject {
     private var notifyConfirmed: Set<CBUUID> = []
     private var candidates: [(peripheral: CBPeripheral, name: String, rssi: Int)] = []
     private var frameSerial: UInt16 = 1
+    /// 帧发送/解析日志前缀：B4 首发为 "B4"，B5 配对后重试为 "B5重试"。
+    private var probeLabel = "B4"
     private var fragHead: Data?
     private var fragBody = Data()
     private var got90 = false
@@ -104,10 +110,11 @@ final class BleProbe: NSObject, ObservableObject {
         candidates = []
         notifyConfirmed = []
         frameSerial = 1
+        probeLabel = "B4"
         running = true
-        log("==== 近车探针（BLE）B1–B4 ====")
+        log("==== 近车探针（BLE）B1–B5 ====")
         log("VIN: \(vin)")
-        log("范围：扫描 → 连接发现 → 订阅观察 → 只读试探（RTC 随机数请求）。不发认证/会话/绑定帧；止步于认证前（S1 认证包由英吉斯 native TA 铸造，算法待解，已知阻塞）。")
+        log("范围：扫描 → 连接发现 → 订阅观察 → 只读试探（RTC 随机数请求）→ 配对判别（读 FFE1/FFF2 + 诱导系统配对后重试 RTC 请求）。不发认证/会话/绑定帧；止步于认证前（S1 认证包由英吉斯 native TA 铸造，算法待解，已知阻塞）。")
         log("正在初始化蓝牙…")
         publish()
         central = CBCentralManager(delegate: self, queue: .main)
@@ -236,6 +243,9 @@ extension BleProbe: CBCentralManagerDelegate {
 
     func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
         if closing || step == .done || step == .idle { return }
+        if step == .b5Reads || step == .b5PairWait {
+            log("B5 期间连接断开（可能与配对流程有关）。")
+        }
         log("连接已断开\(error.map { "（\($0.localizedDescription)）" } ?? "")，结束。")
         finish()
     }
@@ -310,12 +320,28 @@ extension BleProbe: CBPeripheralDelegate {
     }
 
     func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
-        guard let data = characteristic.value else { return }
         if let error {
-            log("RX \(characteristic.uuid.uuidString) 读取出错：\(error.localizedDescription)")
+            if step == .b5Reads || step == .b5PairWait {
+                log("B5 读/更新 \(characteristic.uuid.uuidString) 出错：\(error.localizedDescription)")
+            } else {
+                log("RX \(characteristic.uuid.uuidString) 读取出错：\(error.localizedDescription)")
+            }
+            publish()
             return
         }
-        log("RX ← \(characteristic.uuid.uuidString) (\(data.count)B): \(hex(data))")
+        guard let data = characteristic.value else { return }
+        if step == .b5Reads || step == .b5PairWait {
+            // B5 段：读值与 FFE1 通知变化都带 B5 锚点回显（原始 hex + 长度，语义不解读）
+            if characteristic.uuid == Self.chrPair {
+                log("B5 FFE1 值（\(data.count)B）: \(hex(data))")
+            } else if characteristic.uuid == Self.chrNotify {
+                log("B5 FFF2 值（\(data.count)B）: \(hex(data))")
+            } else {
+                log("RX ← \(characteristic.uuid.uuidString) (\(data.count)B): \(hex(data))")
+            }
+        } else {
+            log("RX ← \(characteristic.uuid.uuidString) (\(data.count)B): \(hex(data))")
+        }
         if step == .waitResponse && characteristic.uuid == Self.chrNotify {
             feedResponseChunk(data)
         }
@@ -325,9 +351,9 @@ extension BleProbe: CBPeripheralDelegate {
     func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
         if characteristic.uuid == Self.chrWrite {
             if let error {
-                log("B4 FFF1 写入回调：失败（\(error.localizedDescription)）")
+                log("\(probeLabel) FFF1 写入回调：失败（\(error.localizedDescription)）")
             } else {
-                log("B4 FFF1 写入回调：成功（withResponse 已确认）")
+                log("\(probeLabel) FFF1 写入回调：成功（withResponse 已确认）")
             }
         }
         publish()
@@ -451,15 +477,34 @@ extension BleProbe {
     }
 
     private func beginReadProbe() {
-        step = .writing
         log("--- B4 只读试探（BleGetRTCRandomRequest，明文） ---")
-        guard let peripheral = target,
-              let fff1 = charsByUUID[Self.chrWrite],
+        guard charsByUUID[Self.chrWrite] != nil,
               charsByUUID[Self.chrNotify] != nil else {
             log("B4 缺 FFF1 写特征或 FFF2 通知特征，无法试探，结束。")
             finish()
             return
         }
+        probeLabel = "B4"
+        frameSerial = 1
+        sendRTCFrame()
+        schedule(after: 8) { [weak self] in
+            guard let self, self.step == .waitResponse else { return }
+            if self.got90 {
+                self.log("B4 小结：已收到 0x90 应答 ✓（车端 Ingeek 协议栈在 FFF0 上应答了我们的帧）。")
+            } else {
+                self.log("B4 小结：8 秒内未收到 0x90 应答。判读：GATT 版本 V0/V1 对 RTC 请求 msgId 同为 0x0A 无差异；可能车端深睡（需 FFA0 唤醒或开车门唤醒整车电）或该请求需先经配对/认证上下文。原始帧已全量回显，可离线对账。")
+            }
+            self.beginB5()
+        }
+        publish()
+    }
+
+    /// 发送一帧明文 BleGetRTCRandomRequest（msgId 0x0A，body = VIN ASCII）。
+    /// B4 首发（serial=1）与 B5 配对后重试（serial=2）共用；日志前缀由 probeLabel 区分。
+    private func sendRTCFrame() {
+        guard let peripheral = target,
+              let fff1 = charsByUUID[Self.chrWrite] else { return }
+        step = .writing
         let vinBytes = [UInt8](vin.utf8)
         var frame = Data()
         frame.append(0x0A) // msgId: BleGetRTCRandomRequest
@@ -472,17 +517,94 @@ extension BleProbe {
         let writeType: CBCharacteristicWriteType = fff1.properties.contains(.write) ? .withResponse : .withoutResponse
         let maxWith = peripheral.maximumWriteValueLength(for: .withResponse)
         let maxWithout = peripheral.maximumWriteValueLength(for: .withoutResponse)
-        log("B4 帧（\(frame.count)B）: msgId=0x0A unicode=0xA1 bodyLen=\(vinBytes.count) serial=\(frameSerial) body=VIN ASCII")
-        log("B4 FFF1 写类型：选 \(writeType == .withResponse ? "withResponse（properties 含 write）" : "withoutResponse（properties 仅 writeNoResp）")；maximumWriteValueLength withResponse=\(maxWith) withoutResponse=\(maxWithout)")
+        log("\(probeLabel) 帧（\(frame.count)B）: msgId=0x0A unicode=0xA1 bodyLen=\(vinBytes.count) serial=\(frameSerial) body=VIN ASCII")
+        log("\(probeLabel) FFF1 写类型：选 \(writeType == .withResponse ? "withResponse（properties 含 write）" : "withoutResponse（properties 仅 writeNoResp）")；maximumWriteValueLength withResponse=\(maxWith) withoutResponse=\(maxWithout)")
         log("TX → FFF1 (\(frame.count)B): \(hex(frame))")
         step = .waitResponse
         peripheral.writeValue(frame, for: fff1, type: writeType)
+        publish()
+    }
+
+    // MARK: - B5 配对判别（v225 新增）
+
+    /// B5：读 FFE1 / FFF2 值 → 诱导系统配对（再读一次 FFE1）→ 等 15 秒
+    /// → 以 serial=2 重试 B4。判别「未绑定不理」与「RTC 需认证上下文」。
+    /// 本段只有读与配对诱导，不发任何认证 / 会话 / 绑定帧。
+    private func beginB5() {
+        step = .b5Reads
+        log("--- B5 配对判别（读 FFE1/FFF2 → 诱导系统配对 → 重试 B4） ---")
+        guard let peripheral = target else {
+            log("B5 无连接目标，结束。")
+            finish()
+            return
+        }
+        if let ffe1 = charsByUUID[Self.chrPair] {
+            log("B5 读 FFE1（配对状态）值…")
+            peripheral.readValue(for: ffe1)
+        } else {
+            log("B5 FFE1 不存在，跳过读取。")
+        }
+        schedule(after: 2.5) { [weak self] in
+            guard let self, self.step == .b5Reads, let peripheral = self.target else { return }
+            if let fff2 = self.charsByUUID[Self.chrNotify] {
+                self.log("B5 读 FFF2 值…")
+                peripheral.readValue(for: fff2)
+            } else {
+                self.log("B5 FFF2 不存在，跳过读取。")
+            }
+            self.publish()
+        }
+        schedule(after: 5) { [weak self] in
+            guard let self, self.step == .b5Reads else { return }
+            self.beginB5Pairing()
+        }
+        publish()
+    }
+
+    private func beginB5Pairing() {
+        step = .b5PairWait
+        log("B5 诱导系统配对：再次读 FFE1（访问可能要求加密的特征会触发 iOS 系统配对对话框）。")
+        log("B5 提示：若系统弹出配对对话框，请点「配对」；若对话框要求输入配对码——不要猜码、不要输入，记下提示原话回报。")
+        guard let peripheral = target else {
+            log("B5 无连接目标，结束。")
+            finish()
+            return
+        }
+        if let ffe1 = charsByUUID[Self.chrPair] {
+            peripheral.readValue(for: ffe1)
+            log("B5 已发起配对诱导读 FFE1，等待 15 秒（期间连接/订阅状态变化全量回显）…")
+        } else {
+            log("B5 FFE1 不存在，无法诱导配对，直接进入重试。")
+        }
+        publish()
+        schedule(after: 15) { [weak self] in
+            guard let self, self.step == .b5PairWait else { return }
+            self.log("B5 配对等待结束，进入重试 B4。")
+            self.beginB4Retry()
+        }
+    }
+
+    private func beginB4Retry() {
+        log("--- B5 重试 B4（配对尝试后，serial=2） ---")
+        guard charsByUUID[Self.chrWrite] != nil,
+              charsByUUID[Self.chrNotify] != nil else {
+            log("B5 重试缺 FFF1 写特征或 FFF2 通知特征，结束。")
+            log("止步声明：本版止步于认证前——S1 认证包（msgId 0x02）由英吉斯 native TA 铸造，算法待解，属已知阻塞，非失败。")
+            finish()
+            return
+        }
+        probeLabel = "B5重试"
+        frameSerial = 2
+        got90 = false
+        fragHead = nil
+        fragBody = Data()
+        sendRTCFrame()
         schedule(after: 8) { [weak self] in
             guard let self, self.step == .waitResponse else { return }
             if self.got90 {
-                self.log("B4 小结：已收到 0x90 应答 ✓（车端 Ingeek 协议栈在 FFF0 上应答了我们的帧）。")
+                self.log("B5 小结：配对尝试后重试收到 0x90 应答 ✓ —— 配对是 B4（明文 RTC 请求）的前置条件，车端对未绑定 central 不理。")
             } else {
-                self.log("B4 小结：8 秒内未收到 0x90 应答。判读：GATT 版本 V0/V1 对 RTC 请求 msgId 同为 0x0A 无差异；可能车端深睡（需 FFA0 唤醒或开车门唤醒整车电）或该请求需先经配对/认证上下文。原始帧已全量回显，可离线对账。")
+                self.log("B5 小结：配对尝试后重试仍未收到 0x90 应答。「未绑定不理」与「RTC 请求需认证上下文」两嫌疑仍未分开；明文试探到此为止，下一步是会话复刻（encKey 解包），而非继续明文试探。")
             }
             self.log("止步声明：本版止步于认证前——S1 认证包（msgId 0x02）由英吉斯 native TA 铸造，算法待解，属已知阻塞，非失败。")
             self.finish()
@@ -490,7 +612,8 @@ extension BleProbe {
         publish()
     }
 
-    /// B4 应答组包/解析：处理单包与分片（0xF0 首片 / 0x01 末片）。
+    /// 应答组包/解析：处理单包与分片（0xF0 首片 / 0x01 末片）。
+    /// B4 首发与 B5 重试共用，日志前缀由 probeLabel 区分。
     private func feedResponseChunk(_ data: Data) {
         guard data.count >= 2 else { return }
         let unicode = data[1]
@@ -499,10 +622,10 @@ extension BleProbe {
         } else if unicode == 0xF0 {
             fragHead = data.subdata(in: 0..<min(6, data.count))
             fragBody = data.count > 6 ? data.subdata(in: 6..<data.count) : Data()
-            log("B4 分片：收到首片（unicode=0xF0），已缓存 body \(fragBody.count)B，等待末片…")
+            log("\(probeLabel) 分片：收到首片（unicode=0xF0），已缓存 body \(fragBody.count)B，等待末片…")
         } else if unicode == 0x01 {
             guard fragHead != nil else {
-                log("B4 分片：收到末片但无首片缓存，按单帧尝试解析。")
+                log("\(probeLabel) 分片：收到末片但无首片缓存，按单帧尝试解析。")
                 tryParseFrame(data, source: "末片(无首片)")
                 return
             }
@@ -518,10 +641,10 @@ extension BleProbe {
             full.append(fragBody)
             fragHead = nil
             fragBody = Data()
-            log("B4 分片组包完成：整帧 \(full.count)B: \(hex(full))")
+            log("\(probeLabel) 分片组包完成：整帧 \(full.count)B: \(hex(full))")
             tryParseFrame(full, source: "组包")
         } else {
-            log("B4 收到 unicode=0x\(String(format: "%02X", unicode)) 的帧，按单帧尝试解析。")
+            log("\(probeLabel) 收到 unicode=0x\(String(format: "%02X", unicode)) 的帧，按单帧尝试解析。")
             tryParseFrame(data, source: "其他unicode")
         }
         publish()
@@ -529,15 +652,15 @@ extension BleProbe {
 
     private func tryParseFrame(_ frame: Data, source: String) {
         guard frame.count >= 6 else {
-            log("B4 解析[\(source)]：帧长 \(frame.count)B < 6，非完整帧。")
+            log("\(probeLabel) 解析[\(source)]：帧长 \(frame.count)B < 6，非完整帧。")
             return
         }
         let msgId = frame[0]
         let bodyLen = (Int(frame[2]) << 8) | Int(frame[3])
         let serial = (Int(frame[4]) << 8) | Int(frame[5])
-        log("B4 解析[\(source)]：msgId=0x\(String(format: "%02X", msgId)) bodyLen=\(bodyLen) msgSerialCode=\(serial) 帧实际 \(frame.count)B")
+        log("\(probeLabel) 解析[\(source)]：msgId=0x\(String(format: "%02X", msgId)) bodyLen=\(bodyLen) msgSerialCode=\(serial) 帧实际 \(frame.count)B")
         guard msgId == 0x90 else {
-            log("B4 解析[\(source)]：非 0x90 应答帧（msgId=0x\(String(format: "%02X", msgId))），仅记录。")
+            log("\(probeLabel) 解析[\(source)]：非 0x90 应答帧（msgId=0x\(String(format: "%02X", msgId))），仅记录。")
             return
         }
         got90 = true
@@ -549,9 +672,9 @@ extension BleProbe {
             let res = body[4]
             let err = body[5]
             let rest = body.count > 6 ? body.subdata(in: 6..<body.count) : Data()
-            log("B4 BleBaseResponse 剥头：answerSerialCode=\(ansSerial)（我方 serial=\(frameSerial)，\(ansSerial == Int(frameSerial) ? "匹配 ✓" : "不匹配")） answerId=0x\(String(format: "%02X", ansId)) stage=\(stage) res=\(res) errCode=\(err) 后续数据(\(rest.count)B): \(hex(rest))")
+            log("\(probeLabel) BleBaseResponse 剥头：answerSerialCode=\(ansSerial)（我方 serial=\(frameSerial)，\(ansSerial == Int(frameSerial) ? "匹配 ✓" : "不匹配")） answerId=0x\(String(format: "%02X", ansId)) stage=\(stage) res=\(res) errCode=\(err) 后续数据(\(rest.count)B): \(hex(rest))")
         } else {
-            log("B4 0x90 帧 body 仅 \(body.count)B，不足 BleBaseResponse 6B 头，仅记录原始帧。")
+            log("\(probeLabel) 0x90 帧 body 仅 \(body.count)B，不足 BleBaseResponse 6B 头，仅记录原始帧。")
         }
     }
 
