@@ -9,15 +9,18 @@ import UIKit
 /// op 00（App-Token 带当前会话 sdk_token 引导、Authorization
 /// 首次空串、从响应头铸 VCK 令牌；落盘令牌未过期则跳过）→
 /// op 01（建钥匙记录；有落盘记录则跳过）→ op 62（申请签发）
-/// → op 64（下载证书），只验证「领证」这一步能不能过；不做
-/// 蓝牙连接、不开锁。每次调用的服务端原始响应完整回显，
-/// 截图即可判读。
+/// → op 64（下载证书），本区只验证「领证」这一步能不能过。
+/// v219 起页面下方加第二区「近车探针（BLE）」：跑 B1–B4
+/// 最小链（扫描 / 连接发现 / 订阅观察 / 只读试探），止步于
+/// 认证前。每次调用的原始响应/原始帧完整回显，截图即可判读。
 struct BleKeyProbeView: View {
     @EnvironmentObject private var store: AppStore
     @State private var running = false
     @State private var result: String?
     @State private var copied = false
     @State private var identityTick = 0
+    @StateObject private var bleProbe = BleProbe()
+    @State private var bleCopied = false
 
     var body: some View {
         ScrollView {
@@ -28,11 +31,17 @@ struct BleKeyProbeView: View {
                 if let result {
                     resultCard(text: result)
                 }
+                bleIntroCard
+                bleButton
+                if let bleLog = bleProbe.logText {
+                    bleResultCard(text: bleLog)
+                }
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 8)
             .padding(.bottom, 34)
         }
+        .onDisappear { bleProbe.stop() }
     }
 
     // MARK: - 说明
@@ -42,7 +51,7 @@ struct BleKeyProbeView: View {
             Text("实验探针：验证领证通道")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-            Text("本页使用一把探针自有的设备身份（与奇瑞官方 App 里的钥匙互不影响；身份、VCK 令牌与钥匙记录存本机钥匙串，再次打开自动复用），按官方 iOS SDK 的抓包定版头组向奇瑞 DKtrans 服务申请数字钥匙证书：先 op 102 版本协商，op 00 由 App-Token 携带当前会话 sdk_token 引导（Authorization 首次为空）、从响应头铸出 VCK 令牌（落盘令牌未过期可跳过），然后建钥匙记录、申请签发、下载证书。只验证「领证」这一步能不能过；不做蓝牙连接、不开锁。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
+            Text("本页使用一把探针自有的设备身份（与奇瑞官方 App 里的钥匙互不影响；身份、VCK 令牌与钥匙记录存本机钥匙串，再次打开自动复用），按官方 iOS SDK 的抓包定版头组向奇瑞 DKtrans 服务申请数字钥匙证书：先 op 102 版本协商，op 00 由 App-Token 携带当前会话 sdk_token 引导（Authorization 首次为空）、从响应头铸出 VCK 令牌（落盘令牌未过期可跳过），然后建钥匙记录、申请签发、下载证书。本区只验证「领证」这一步能不能过；蓝牙近车探针在本页下方第二区。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(4)
@@ -198,6 +207,118 @@ struct BleKeyProbeView: View {
                         Image(systemName: copied ? "checkmark" : "doc.on.doc")
                             .font(.system(size: 12, weight: .semibold))
                         Text(copied ? "已复制" : "复制全部")
+                            .font(.system(size: 13, weight: .medium))
+                    }
+                    .foregroundStyle(Color.mint)
+                    .padding(.vertical, 4)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PressableButtonStyle())
+            }
+            .padding(.vertical, 12)
+        }
+    }
+
+    // MARK: - 近车探针（BLE）第二区（v219 新增 B1–B4）
+
+    private var bleMissingPrecondition: String? {
+        guard let s = store.session else { return "未登录：请先在 App 内登录奇瑞账号（近车探针要用当前车辆 VIN），再回到本页。" }
+        if s.vin.isEmpty { return "当前会话没有车辆 VIN：请重新登录拉取车辆信息后再试。" }
+        return nil
+    }
+
+    private var bleIntroCard: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("近车探针（BLE）：B1–B4 最小链")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+            Text("第二区验证蓝牙近车链路：B1 扫描车辆蓝牙模块（按 FFF0 服务过滤，同时记录广播名含本车 VIN 的设备）→ B2 连接并全量发现服务/特征，与定版 UUID 表逐项对照 → B3 订阅 FFF2 / FFE1 通知（写 CCCD），静置观察 10 秒 → B4 发一帧明文只读试探（BleGetRTCRandomRequest，msgId 0x0A，body 为 VIN 的 ASCII 字节），看车端是否回 0x90 应答。全程 TX/RX 原始帧带时戳完整回显。本区不发任何认证/会话/绑定帧：本版止步于认证前——下一步 S1 认证包（msgId 0x02）由英吉斯 native TA 铸造，算法待解，属已知阻塞、不是失败。近车时请先开车门或上电唤醒车辆，并保持本页打开（退出即断开连接）。")
+                .font(.system(size: 13))
+                .foregroundStyle(Color.dimText)
+                .lineSpacing(4)
+            if let miss = bleMissingPrecondition {
+                HStack(alignment: .top, spacing: 6) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.redSoft)
+                    Text(miss)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.redSoft)
+                        .lineSpacing(3)
+                }
+                .padding(.top, 2)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+        .padding(.top, 26)
+    }
+
+    private var bleButton: some View {
+        VStack(spacing: 12) {
+            Button {
+                if let vin = store.session?.vin {
+                    bleProbe.start(vin: vin)
+                }
+            } label: {
+                HStack(spacing: 10) {
+                    if bleProbe.running {
+                        ProgressView().scaleEffect(0.85)
+                    } else {
+                        Image(systemName: "antenna.radiowaves.left.and.right")
+                            .font(.system(size: 14, weight: .semibold))
+                    }
+                    Text(bleProbe.running ? "近车探针进行中…" : "开始近车探针")
+                        .font(.system(size: 15, weight: .semibold))
+                    Spacer()
+                    Text("B1–B4")
+                        .font(.system(size: 11, design: .monospaced))
+                        .opacity(0.75)
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
+                .padding(.horizontal, 16)
+                .background(
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .fill(LinearGradient(colors: [Color(hex: 0x2E7CD6), Color(hex: 0x1F66B8)],
+                                             startPoint: .top, endPoint: .bottom))
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
+            .buttonStyle(PressableButtonStyle())
+            .disabled(bleProbe.running || bleMissingPrecondition != nil)
+            .opacity(bleMissingPrecondition != nil ? 0.45 : 1)
+            Text("近车探针依次跑 B1 扫描（FFF0 过滤 12 秒，无果转无过滤找 VIN 广播名）→ B2 连接 + 全量发现（对照定版 UUID 表）→ B3 订阅 FFF2/FFE1 观察 10 秒 → B4 明文 RTC 试探（等 0x90 应答 8 秒）；全程约 40 秒，请把手机放在车旁并保持页面打开。")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.dimText)
+                .lineSpacing(3)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.top, 22)
+    }
+
+    private func bleResultCard(text: String) -> some View {
+        groupCard("近车探针结果（BLE · B1–B4）") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text(text)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(Color.softWhite.opacity(0.9))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                Button {
+                    UIPasteboard.general.string = text
+                    bleCopied = true
+                    Task {
+                        try? await Task.sleep(nanoseconds: 1_600_000_000)
+                        bleCopied = false
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: bleCopied ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 12, weight: .semibold))
+                        Text(bleCopied ? "已复制" : "复制全部")
                             .font(.system(size: 13, weight: .medium))
                     }
                     .foregroundStyle(Color.mint)
