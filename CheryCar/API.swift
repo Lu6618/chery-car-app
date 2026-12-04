@@ -136,11 +136,12 @@ enum CheryAPI {
     }
 
     private static func http(_ url: String, method: String,
-                             headers: [String: String], body: String?) async throws -> HTTPResult {
+                             headers: [String: String], body: String?,
+                             timeout: TimeInterval = 20) async throws -> HTTPResult {
         guard let u = URL(string: url) else { throw APIError(message: "URL 无效") }
         var req = URLRequest(url: u)
         req.httpMethod = method
-        req.timeoutInterval = 20
+        req.timeoutInterval = timeout
         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
         if let body { req.httpBody = Data(body.utf8) }
         let (data, resp) = try await URLSession.shared.data(for: req)
@@ -863,8 +864,16 @@ enum CheryAPI {
     static func checkAuthorization(_ sess: Session) async -> AuthCheckResult {
         let body = orderedJSON([(K.phone, sess.phone), (K.sdkToken, sess.sdkToken),
                                 (K.deviceId, deviceId)])
+        // v200：预检单次超时 20s → 8s。本机到授权服务域名的
+        // QX 路径有间歇传输故障（12-03 诊断实证），连接挂起
+        // 时旧口径要等满 20s 才落 .unreachable 走离线宽限，
+        // 冷启动表象就是「启动几十秒」的一半。收紧后超时即
+        // 按不可达收口（语义不变：放行与否仍只认服务端明确
+        // 回复——200 放行、403 照旧拦截，只有连不上/超时走
+        // 宽限），进门后回前台/横幅按钮的复检会再落账
         guard let r = try? await http("\(authService)\(K.authCheckPath)", method: "POST",
-                                      headers: ["Content-Type": "application/json"], body: body)
+                                      headers: ["Content-Type": "application/json"], body: body,
+                                      timeout: 8)
         else { return .unreachable }
         if r.status == 200 { return .passed }
         if r.status == 403 {
@@ -922,12 +931,22 @@ enum CheryAPI {
         var signed: HTTPResult? = nil
         var attempt = 0
         while signed == nil {
+            let attemptStart = Date()
             do {
                 signed = try await http("\(authService)\(K.authSignPath)", method: "POST",
                                         headers: ["Content-Type": "application/json"], body: body)
             } catch {
                 attempt += 1
-                if attempt > maxRetries {
+                // v200：挂起型失败（单次耗时耗满超时量级，≥18s
+                // ≈ 20s 超时被连接挂起吃满）与快速失败分开——
+                // 挂起说明这条路径此刻是堵死的，连着重试只会
+                // 把一轮刷新拖到最坏约 87s（4 次 × 20s + 间
+                // 隔，诊断账），表象是首页数据迟迟不落。当轮
+                // 直接放弃、照旧报连接失败，下轮刷新（3 秒轮
+                // 询）再试；快速失败（瞬断/拒绝）维持原重试
+                // 节奏与间隔，一字不动
+                let hung = Date().timeIntervalSince(attemptStart) >= 18
+                if hung || attempt > maxRetries {
                     throw APIError(message: "授权服务连接失败，请检查网络后重试")
                 }
                 let delay: UInt64 = attempt == 1 ? 1_000_000_000

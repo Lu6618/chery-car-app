@@ -198,6 +198,29 @@ private struct ModelDownloadOverlay: View {
     }
 }
 
+// MARK: - 模型导入串行闸（v200）
+
+/// SCNScene(url:) 全量导入的唯一串行通道：首页展示与组件车图
+/// 建场（WidgetCarRender.buildScene）共用一条 userInitiated
+/// 串行队列——同一份模型文件不再被两处并发全量导入（PRO
+/// 14.5MB / 430k 面，两份导入同时抢 CPU 与内存带宽是 v199
+/// 卡顿账的一笔，诊断实证）。首页走 async 在队列上整段做后台
+/// 准备（beginModelLoad，本来就在队列里、直接调 SCNScene）；
+/// buildScene 在别的队列/主线程被调用，走 importScene 的
+/// sync 入口排队等闸——它原本就是同步导入，排队语义不变，
+/// 只是与首页导入互斥串行
+enum ModelImportGate {
+    private static let queue = DispatchQueue(label: "cherycar.modelimport",
+                                             qos: .userInitiated)
+    static func async(_ work: @escaping () -> Void) {
+        queue.async(execute: work)
+    }
+
+    static func importScene(url: URL) -> SCNScene? {
+        queue.sync { try? SCNScene(url: url, options: nil) }
+    }
+}
+
 // MARK: - SceneKit 视图（仅当模型缓存就绪时才会实例化）
 
 /// 模型状态快照（v66）：CarShowcase 从真实 condition 打包，Coordinator 据此驱动
@@ -310,14 +333,22 @@ private struct SceneCarView: UIViewRepresentable {
     }
 
     func makeUIView(context: Context) -> SCNView {
+        // v200：车型先定——渲染规格（帧率 / 地面反射 / 渲染模式）
+        // 与 Coordinator 的 rig 门控都按它分流
+        let kind = CarModelKind.from(url: modelURL)
         let view = SCNView()
         view.backgroundColor = .clear
         view.antialiasingMode = .multisampling4X
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
-        view.rendersContinuously = true
+        // v200：PRO 改按需渲染（rendersContinuously = false，
+        // 理由见 updateUIView 的同名改动）；其余车型恒连续（原样）
+        view.rendersContinuously = kind != .arrizo8pro
         // ProMotion 120Hz（v48 流畅度）：默认上限 60，旋转/拖动在 15 Pro Max 上发涩
-        view.preferredFramesPerSecond = 120
+        // v200：PRO 降到 60——430k 面在 120Hz 下 GPU 持续饱和
+        //（诊断实证的「进首页卡死」一半账），60 帧对展示旋转
+        // 已足够；其余车型维持 120
+        view.preferredFramesPerSecond = kind == .arrizo8pro ? 60 : 120
 
         let scene = SCNScene()
         // 场景背景跟随用户自选的 app 背景色，展示区与页面无缝一体
@@ -325,7 +356,7 @@ private struct SceneCarView: UIViewRepresentable {
         view.scene = scene
         context.coordinator.attach(view: view)
         // v153：按实际所载模型给 Coordinator 定车型（rig 门控的依据）
-        context.coordinator.modelKind = CarModelKind.from(url: modelURL)
+        context.coordinator.modelKind = kind
         context.coordinator.onDemoRequest = onTwoFingerDoubleTap
         context.coordinator.onModelTap = onModelTap
 
@@ -425,8 +456,13 @@ private struct SceneCarView: UIViewRepresentable {
 
         // 镜面反射地面（Lu v33 要求，展厅倒影效果）：SCNFloor 实时反射车身，反射随距离衰减；
         // 地面色跟随用户自选背景色，与页面无缝一体。从车底下方看时地板单面剔除，不挡底盘视角。
+        // v200：PRO 关实时反射（reflectivity 0）——反射等于整场
+        // 每帧多渲一遍，430k 面 ×2 遍是 GPU 饱和的另一半账；
+        // 接地感由 pivot 上的静态阴影斑（groundShadow）顶上，
+        // 与组件车图同制。其余车型维持 0.45（applyBackground
+        // 里的同名赋值已同步门控）
         let floorGeo = SCNFloor()
-        floorGeo.reflectivity = 0.45
+        floorGeo.reflectivity = kind == .arrizo8pro ? 0 : 0.45
         floorGeo.reflectionFalloffStart = 1.5
         floorGeo.reflectionFalloffEnd = 8
         floorGeo.firstMaterial?.diffuse.contents = bg
@@ -437,54 +473,27 @@ private struct SceneCarView: UIViewRepresentable {
         floorNode.name = "reflectFloor"
         scene.rootNode.addChildNode(floorNode)
 
-        // 模型：加载 → 归一化尺寸/中心 → 按件赋材质 → 交给手动拖动旋转
-        if let carScene = try? SCNScene(url: modelURL, options: nil) {
-            let pivot = SCNNode()
-            for child in carScene.rootNode.childNodes {
-                child.removeFromParentNode()
-                pivot.addChildNode(child)
-            }
-            Self.normalize(pivot)
-            // v72：任何材质处理（外观重建 / 牌照图集 / 状态骨架）之前，先把每个
-            // geometry 的原始材质各 copy 一份存进 Coordinator——外观重建以它为底，
-            // 保证每次重建都从未被改过的原材质出发（applyPlateTexture 会替换
-            // chepai 材质，捕获必须赶在它前面；重建时 chepai 整组跳过）。
-            context.coordinator.capturePristine(pivot)
-            context.coordinator.paintMaterials = context.coordinator.rebuildAppearance(pivot, paint: paint, appearance: appearance)
-            context.coordinator.appliedPaint = paint
-            context.coordinator.appliedAppearance = appearance
-            scene.rootNode.addChildNode(pivot)
-            // v126：setModelScale 必须排在 setCarPivot 之前——setCarPivot
-            // 内的 applyModelScale 是 pivot.scale 的首次写入，若此刻
-            // userScale 还是 Coordinator 默认 1，scale 先被写成不带设置
-            // 值的版本、随即再被 setModelScale 改写（两次写入，差值 =
-            // 设置倍率本身，设置 ≠ 1.0 时即 Lu 报的落位大小跳变源）。
-            // 先存设置值，首次写入即最终值；配合 playIntro 的起步钉固，
-            // 入场第一帧到落位后 scale 恒为最终值、无二次改写路径。
-            context.coordinator.setModelScale(Float(modelScale))
-            context.coordinator.setCarPivot(pivot)
-            context.coordinator.plateMaterials = Self.applyPlateTexture(to: pivot, text: plate)
-            context.coordinator.currentPlate = plate
-            // v66：玻璃加深 / 车灯材质 / 车门·天窗·后备箱 pivot 骨架（状态动画的地基）
-            context.coordinator.setupModelState(pivot)
-            context.coordinator.setDemoState(demoState)
-            context.coordinator.armIntro(pivot)
-            // v172 接地阴影（Lu 看 CarPlus 入场视频后定）：首页地板
-            // 是恒定色材质（v35 无缝口径）、不承接光影，车容易显
-            // 飘——补一片与组件场景同制的柔边影斑（shadowBlobImage，
-            // 尺寸同组件场景），挂 pivot 随车驶入与旋转，车底恒有
-            // 压地感。装配顺序在 rig/材质管线之后，不进任何收集口径
-            let shadowMat = SCNMaterial()
-            shadowMat.diffuse.contents = Self.shadowBlobImage()
-            shadowMat.lightingModel = .constant
-            shadowMat.writesToDepthBuffer = false
-            let groundShadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
-            groundShadow.geometry?.materials = [shadowMat]
-            groundShadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-            groundShadow.position = SCNVector3(0, 0.01, 0)
-            groundShadow.name = "groundShadow"
-            pivot.addChildNode(groundShadow)
-        }
+        // v200：模型导入改两段式（异步化）——旧管线把 SCNScene
+        // (url:) 全量导入 + normalize + capturePristine +
+        // rebuildAppearance + applyPlateTexture + setupModelState
+        // 全压在 makeUIView 的主线程里同步跑完才返回；PRO
+        //（430k 面 / 14.5MB）的导入长达数十秒，期间主线程整
+        // 段堵死，启动图退出计时器同在主队列跟着被堵（表象
+        // 「启动几十秒」），导入后又满负荷渲染（表象「进首
+        // 页卡死」），诊断实证。改法：这里只把空场景（背景 /
+        // 相机 / 灯光 / 地板，全是轻量节点）建好立刻上屏，导
+        // 入与整条准备管线由 Coordinator.beginModelLoad 在
+        // ModelImportGate 串行队列后台完成，再回主线程
+        // commitModelLoad 挂载——主线程全程不堵：启动图按原
+        // 时序退、首页 UI 先出、车随后经 armIntro 原入场逻辑
+        // 落位（驶入/钉固机制不变，不闪现）。三款车型同路；
+        // 艾瑞泽8/瑞虎8 的管线顺序（归一化 → pristine 捕获
+        // → 外观重建 → 牌照 → rig → 接地阴影）与旧同步版逐
+        // 步一致，只是搬到后台准备 + 主线程挂载两段
+        context.coordinator.beginModelLoad(modelURL: modelURL, paint: paint,
+                                           plate: plate, appearance: appearance,
+                                           modelScale: modelScale,
+                                           demoState: demoState)
         return view
     }
 
@@ -493,7 +502,14 @@ private struct SceneCarView: UIViewRepresentable {
         // 首页被子页盖住时暂停渲染（v50）：首页常驻省掉重建开销，但不白烧 GPU；
         // 旋转等场景动画随 isPlaying 一起冻结，回到首页从原位继续
         uiView.isPlaying = isActive
-        uiView.rendersContinuously = isActive
+        // v200：PRO 改按需渲染——rendersContinuously = false 时
+        // SceneKit 只在有动作/事务动画进行、或场景内容变化时逐
+        // 帧渲染，真正静止（无自转/无状态动画/无手势）时停渲，
+        // 不再以连续渲染满负荷空转；自转、入场、PRO 参数轨道、
+        // 升降平滑（逐帧写相机）都是动画源，进行中照常逐帧出
+        // 图。其余车型维持 isActive 连续渲染原样
+        uiView.rendersContinuously = context.coordinator.modelKind == .arrizo8pro
+            ? false : isActive
         // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）
         context.coordinator.baseEnvIntensity = Self.envIntensity(bg)
         // 场景背景与反射地面归 Coordinator.applyBackground 统一管理
@@ -1121,6 +1137,110 @@ private struct SceneCarView: UIViewRepresentable {
             view.addGestureRecognizer(demoTap)
         }
 
+        /// v200 模型异步导入的就绪门：makeUIView 先建空场景上屏，
+        /// 导入在 ModelImportGate 队列后台完成后回主线程
+        /// commitModelLoad 置真。此前（false）状态/灯光入口只存
+        /// 最新值、不落 rig——applyEffectiveState / applyDemoLights /
+        /// setDemoState 的材质重申都被它挡住（rig 尚不存在，且后
+        /// 台段正在写 rig 字段，主线程并发读会读到半成品）；commit
+        /// 时以首次落位（无动画）把积压的最新值一次性落下，状态
+        /// 不丢。组件车图管线的临时 Coordinator 不走本门（见
+        /// prepareWidgetPivot 的预置）
+        private var modelLoaded = false
+        /// 加载代次：SceneCarView 按车型 .id 重建时新 Coordinator
+        /// 接管，旧实例的后台段即便迟到也被代次挡下（实例本身随
+        /// 视图销毁，weak self 已足够，这里是双保险）
+        private var loadToken = 0
+
+        /// 模型导入两段式·后台段（v200）：在 ModelImportGate 串行
+        /// 队列上完成旧 makeUIView 同步管线的全部准备工作——
+        /// SCNScene 全量导入 → pivot 组装 → normalize →
+        /// capturePristine（v72：必须赶在任何材质处理之前）→
+        /// rebuildAppearance → applyPlateTexture →
+        /// setupModelState（rig 建置）→ 接地阴影（v172），顺序与
+        /// 旧同步版逐一一致；做完回主线程 commitModelLoad 挂载。
+        /// 导入失败（try? 落空）直接收尾不 commit——与旧版
+        /// `if let` 落空时只剩空场景的行为一致
+        func beginModelLoad(modelURL: URL, paint: UIColor, plate: String,
+                            appearance: ModelAppearance, modelScale: Double,
+                            demoState: CarModelState?) {
+            // 前置存值（与旧管线的相对顺序一致）：setModelScale
+            // 只存 userScale——v126 钉固口径：setCarPivot 内的
+            // applyModelScale 是 pivot.scale 的首次写入，必须
+            // 此刻 userScale 已是设置值，首次写入即最终值；
+            // setDemoState 在未就绪时只存覆盖值（合并层被
+            // modelLoaded 挡住），commit 时随首次落位生效
+            setModelScale(Float(modelScale))
+            setDemoState(demoState)
+            loadToken += 1
+            let token = loadToken
+            ModelImportGate.async { [weak self] in
+                guard let self else { return }
+                guard let carScene = try? SCNScene(url: modelURL, options: nil)
+                else { return }
+                let pivot = SCNNode()
+                for child in carScene.rootNode.childNodes {
+                    child.removeFromParentNode()
+                    pivot.addChildNode(child)
+                }
+                SceneCarView.normalize(pivot)
+                capturePristine(pivot)
+                let paintMats = rebuildAppearance(pivot, paint: paint,
+                                                  appearance: appearance)
+                let plateMats = SceneCarView.applyPlateTexture(to: pivot,
+                                                               text: plate)
+                setupModelState(pivot)
+                // v172 接地阴影（与旧管线同制同位：rig/材质管线
+                // 之后挂 pivot，不进任何收集口径）
+                let shadowMat = SCNMaterial()
+                shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
+                shadowMat.lightingModel = .constant
+                shadowMat.writesToDepthBuffer = false
+                let groundShadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
+                groundShadow.geometry?.materials = [shadowMat]
+                groundShadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+                groundShadow.position = SCNVector3(0, 0.01, 0)
+                groundShadow.name = "groundShadow"
+                pivot.addChildNode(groundShadow)
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.loadToken == token else { return }
+                    self.commitModelLoad(pivot: pivot, paintMats: paintMats,
+                                         plateMats: plateMats, paint: paint,
+                                         appearance: appearance, plate: plate)
+                }
+            }
+        }
+
+        /// 模型导入两段式·挂载段（v200，主线程）：把后台备好的
+        /// pivot 挂进已上屏的场景，补齐旧管线在导入后的收尾
+        /// 赋值（外观/牌照账面、setCarPivot），置就绪门后以首次
+        /// 落位（无动画）落下加载期间积压的最新状态（真实状态 +
+        /// 演示覆盖 + 演示车灯 + 氛围灯），最后 armIntro 按原入
+        /// 场逻辑接手（启动图广播/直接驶入，与旧时序一致）
+        private func commitModelLoad(pivot: SCNNode, paintMats: [SCNMaterial],
+                                     plateMats: [SCNMaterial], paint: UIColor,
+                                     appearance: ModelAppearance, plate: String) {
+            guard let scene = scnView?.scene else { return }
+            scene.rootNode.addChildNode(pivot)
+            paintMaterials = paintMats
+            appliedPaint = paint
+            appliedAppearance = appearance
+            plateMaterials = plateMats
+            currentPlate = plate
+            setCarPivot(pivot)
+            modelLoaded = true
+            applyEffectiveState()
+            // 演示车灯直连通道在未就绪时只存了 lastDemoLights：
+            // 清掉去重账重走一次 applyDemoLights，把值真正落灯
+            if let dl = lastDemoLights {
+                lastDemoLights = nil
+                applyDemoLights(dl)
+            }
+            applyLampState()
+            updateAmbientStrips()
+            armIntro(pivot)
+        }
+
         /// 双指双击 → 进入演示模式（v118：俯视取消后无地盘之争，恒可进）
         @objc private func handleTwoFingerDoubleTap(_ g: UITapGestureRecognizer) {
             guard g.state == .recognized else { return }
@@ -1423,6 +1543,10 @@ private struct SceneCarView: UIViewRepresentable {
             SceneCarView.normalize(pivot)
             let c = Coordinator()
             c.modelKind = kind
+            // v200：临时 Coordinator 的 pivot 是调用方同步备好
+            // 的，不走首页的两段式加载——预置就绪门，否则
+            // applyModelState 被 modelLoaded 挡下、组件图丢状态
+            c.modelLoaded = true
             c.capturePristine(pivot)
             c.appliedAppearance = appearance
             c.rebuildAppearance(pivot, paint: paint, appearance: appearance)
@@ -1506,6 +1630,9 @@ private struct SceneCarView: UIViewRepresentable {
             guard v != lastDemoLights else { return }
             lastDemoLights = v
             guard let v else { return }
+            // v200：未就绪只存值（lastDemoLights 已记账），
+            // commit 时清账重走本函数真正落灯
+            guard modelLoaded else { return }
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0.4
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -1549,7 +1676,7 @@ private struct SceneCarView: UIViewRepresentable {
         private var appliedBgColor: UIColor?
 
         /// 背景应用：scene.background = 所选背景色，SCNFloor 纯色 diffuse
-        /// + reflectivity 0.45、不透明（即 v86 的 flat 口径）；lightingModel
+        /// + reflectivity 0.45（v200：PRO 为 0）、不透明（即 v86 的 flat 口径）；lightingModel
         /// 恒 .constant（地板创建时即此值，v35 定版：地面不吃光照、恒定
         /// 色 = 背景色，不拉地平线色块）
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
@@ -1586,7 +1713,9 @@ private struct SceneCarView: UIViewRepresentable {
             floorMat?.lightingModel = .constant
             floorMat?.diffuse.contents = bg
             floorMat?.transparency = 1
-            floor?.reflectivity = 0.45
+            // v200：与 makeUIView 的地板创建同门控——PRO 恒 0
+            //（关实时反射），其余车型 0.45
+            floor?.reflectivity = modelKind == .arrizo8pro ? 0 : 0.45
         }
 
         /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建
@@ -1858,7 +1987,13 @@ private struct SceneCarView: UIViewRepresentable {
             if widgetRenderPendingSince == nil { widgetRenderPendingSince = Date() }
             widgetRenderWork?.cancel()
             let waited = Date().timeIntervalSince(widgetRenderPendingSince ?? Date())
-            let delay = waited >= 4 ? 0 : 0.9
+            // v200：PRO 的一次离屏重渲要全量导入 430k 面模型，
+            // 静默窗由 0.9s 放宽到 2s——动态跟随里短时多次状态
+            // 变化攒得更厚、少渲几轮（攒批上限仍 4s 不变，去重
+            // 键在 renderWidgetCarIfNeeded 已按全参数比对、同
+            // 状态不重复渲）；其余车型维持 0.9s
+            let quiet: TimeInterval = modelKind == .arrizo8pro ? 2.0 : 0.9
+            let delay = waited >= 4 ? 0 : quiet
             let work = DispatchWorkItem { [weak self] in
                 self?.flushPendingWidgetRender()
             }
@@ -2723,6 +2858,10 @@ private struct SceneCarView: UIViewRepresentable {
                 demoOverride = s
                 applyEffectiveState()
             }
+            // v200：未就绪时下面两处材质重申一并挡住（光带/灯
+            // 材质尚不存在，且后台段正在建它们）；commit 时
+            // 统一补做（commitModelLoad 收尾）
+            guard modelLoaded else { return }
             if ambientChanged {
                 updateAmbientStrips()
             }
@@ -2744,6 +2883,11 @@ private struct SceneCarView: UIViewRepresentable {
         /// 与上次有效值同值直接 no-op（condition 周期刷新，不能反复重启动画）；
         /// 首次应用（lastEffectiveState == nil）无动画直接到位。
         private func applyEffectiveState() {
+            // v200：模型未就绪（异步导入中）只存值不落 rig——
+            // lastRawState / demoOverride 已由入口存好，commit
+            // 时本函数以首次落位（lastEffectiveState 仍为 nil
+            // → first = true、无动画）把最新值一次性落下
+            guard modelLoaded else { return }
             guard let raw = lastRawState else { return }
             let s = demoOverride ?? raw
             guard s != lastEffectiveState else { return }
@@ -2961,7 +3105,14 @@ enum WidgetCarRender {
                            appearance: ModelAppearance, lightCount: Int,
                            state: CarModelState)
         -> (scene: SCNScene, cam: SCNNode, bounds: (min: SCNVector3, max: SCNVector3))? {
-        guard let carScene = try? SCNScene(url: modelURL, options: nil) else { return nil }
+        // v200：导入走 ModelImportGate 串行闸——与首页异步导入
+        // 互斥串行，同一份模型不再被两处并发全量导入（PRO
+        // 430k 面两份导入并发抢 CPU/内存带宽是卡顿账的一笔）；
+        // 本函数其余建场逻辑不变（独立场景/独立节点树，与首页
+        // 活场景不共享几何——首页外观重建会整体替换 geometry
+        // 材质、rig 会重挂节点父子，克隆共享并不安全，故按
+        // 「串行导入 + PRO 节流」收口，见 Coordinator 侧注）
+        guard let carScene = ModelImportGate.importScene(url: modelURL) else { return nil }
         let scene = SCNScene()
         scene.background.contents = UIColor.white
         scene.lightingEnvironment.contents = SceneCarView.environmentImage()
