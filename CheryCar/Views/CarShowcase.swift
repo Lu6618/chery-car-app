@@ -867,20 +867,34 @@ private struct SceneCarView: UIViewRepresentable {
 
     // MARK: PRO 精修（v203：玻璃透度 / 自绘车牌）
 
-    /// 材质贴图内容取图（v205 白名单收口）：只认 UIImage /
-    /// CGImage 两支。v204 曾全收 String / URL / Data 三支，
-    /// 其中 URL 分支对导入器给的 URL 同步 Data(contentsOf:)
-    /// 会抛 ObjC 异常——Swift 的 try? 拦不住、直接终止进程
-    /// （v204 真机闪退实锤；v203 因材质名零命中提前退出没
-    /// 踩到）。模型代码自此禁止对导入器给的值做
-    /// Data(contentsOf:) / UIImage(contentsOfFile:) 同步
-    /// IO；取不到图返回 nil，调用方走既有合成兜底
+    /// 材质贴图内容取图（v205 白名单收口，v208 修正归因）：
+    /// 只认 UIImage / CGImage 两支。String / URL / Data 三
+    /// 支已删——理由是模型代码不该对导入器给的值做
+    /// Data(contentsOf:) / UIImage(contentsOfFile:) 这类同
+    /// 步 IO（与闪退无关，v204 的「URL 分支」归因是误判）。
+    /// v204 起切 PRO 闪退的真凶（三份 .ips 实证）是本函数
+    /// 的 CGImage 直包分支：PRO 玻璃材质的 diffuse.contents
+    /// 是 USD 导入器给出的 CGImage，直接 UIImage(cgImage:)
+    /// 重包装时被 iOS 27 的 UIKit 断言拒绝
+    /// （NSInternalInconsistencyException → abort）。故
+    /// CGImage 一律先光栅化（自建上下文重绘）再包，永远不
+    /// 直包导入器的 CGImage；取不到图返回 nil，调用方走
+    /// 既有合成兜底
     static func image(fromContents contents: Any?) -> UIImage? {
         switch contents {
         case let img as UIImage:
             return img
         case let cg as CGImage:
-            return UIImage(cgImage: cg)
+            let w = cg.width, h = cg.height
+            guard w > 0, h > 0,
+                  let ctx = CGContext(data: nil, width: w, height: h,
+                                      bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(w), height: CGFloat(h)))
+            guard let out = ctx.makeImage() else { return nil }
+            return UIImage(cgImage: out)
         default:
             return nil
         }
@@ -1093,14 +1107,13 @@ private struct SceneCarView: UIViewRepresentable {
         }
     }
 
-    /// v207 二分开关：PRO 自绘车牌装饰总开关。v204 起车牌
-    /// 通道（节点名定位版）首次真正执行后切 PRO 必闪退，
-    /// 取图白名单（v205）、缓存锁与地面反射（v206）逐一修
-    /// 过仍复现——本版把车牌装饰整段停用做单变量二分：
-    /// 关闭时所有调用点跳过 applyProPlateTexture（代码保
-    /// 留不删），PRO 车牌显示模型自带 v3 贴图。若真机不再
-    /// 闪退即坐实车牌通道，下一版再逐段回开定位
-    static let proPlateDecorationEnabled = false
+    /// PRO 自绘车牌装饰总开关。v207 曾置 false 做二分，
+    /// 随后三份 .ips 实证真凶是玻璃取图的 CGImage 直包
+    /// （见 image(fromContents:) 注释），车牌无罪——v208
+    /// 随光栅化修复回开。关闭时所有调用点跳过
+    /// applyProPlateTexture（代码保留不删），PRO 车牌显示
+    /// 模型自带 v3 贴图
+    static let proPlateDecorationEnabled = true
 
     /// PRO 自绘车牌落地（v204 改按节点名定位）：命中
     /// Body_Plate（前）/ Trunk_Body_Plate（后，后者在后备
