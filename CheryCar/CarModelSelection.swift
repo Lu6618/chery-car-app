@@ -29,15 +29,20 @@ enum CarModelKind: String, CaseIterable {
     /// 重型官方模型（pxr 直转、数十万面）：导入必须走主线程
     /// 防砖回合、渲染规格降载、官方枢轴 + 参数表驱动——与
     /// 艾瑞泽8 PRO 同制（v220 起瑞虎8 PRO 同入此列）。轻型
-    /// 社区模型（艾瑞泽8 / 瑞虎8）维持后台导入 + 合成 rig
-    var usesProPipeline: Bool { self == .arrizo8pro || self == .tiggo8pro }
+    /// 社区模型（艾瑞泽8）维持后台导入 + 合成 rig。
+    /// v223 起瑞虎8 同入此列：展示槽换装第五代瑞虎8·虎款
+    /// 奇瑞官方模型（Fontre 引擎装配版 GLB，Draco 解码后 pxr
+    /// 直转），原 Ddiaz 社区模型退役
+    var usesProPipeline: Bool {
+        self == .arrizo8pro || self == .tiggo8pro || self == .tiggo8
+    }
 
     /// 缓存文件名（Application Support/models/ 下，与旧包内名一致）
     var cacheFileName: String { "\(rawValue).usdz" }
 
     /// CDN 期望字节数（下载落盘与缓存命中的双重校验值，与图床仓
     /// 里实际文件逐字节对齐：arrizo8 10,991,055；tiggo8
-    /// 8,331,755；arrizo8pro 14,405,131——v199 换装官方 GLB 全量
+    /// 29,702,929（v223，见下）；arrizo8pro 14,405,131——v199 换装官方 GLB 全量
     /// 直转版（未减面），v201 覆写 subdivisionScheme 修复版
     /// （全部 mesh 补写 =none，治导入楔死），v202 再覆写 v2：
     /// 全部 UV 做 V 翻转（glTF 与 USD 的 V 原点约定相反、直转
@@ -53,10 +58,21 @@ enum CarModelKind: String, CaseIterable {
     /// 车体包围盒 2.056×1.746×4.744m、删 CarShadow prim、
     /// subdivisionScheme 全 =none、UV V 翻转、车牌图集里的黄
     /// 色「懂车帝」牌已在贴图内涂改为标准蓝牌底
+    /// tiggo8 29,702,929——v223 换装奇瑞官方第五代瑞虎8·虎款
+    /// 模型（Fontre 引擎 model.ftrm 原始包→装配版 GLB，Draco
+    /// 解码后 pxr 直转）：463,250 面、27 材质、11 贴图（内嵌
+    /// 14 张中剔除展厅地板/背景/尺寸标注的 3 张）、车体包围
+    /// 盒 2.164×1.681×4.709m（源文件为米制，无缩放；源帧
+    /// 前=-X/左=+Z，转换时以 /root/Car 的 +90° Y 旋转对齐 App
+    /// 帧 前=+Z/左=+X，节点局部变换全矩阵直写、逐节点世界
+    /// 包围盒与源 GLB 逐项比对一致）；展厅道具（地板 plane/
+    /// 背景 Rectangle/12 件尺寸标注）已剔除。注意：29.7MB 超
+    /// 过 jsDelivr 20MB 单文件上限，gh-proxy 线路取不到此
+    /// 文件，下载走 ModelStore 多源兜底的 GitHub 原始直链
     var expectedBytes: Int {
         switch self {
         case .arrizo8: return 10_991_055
-        case .tiggo8: return 8_331_755
+        case .tiggo8: return 29_702_929
         case .arrizo8pro: return 14_405_131
         case .tiggo8pro: return 13_171_139
         }
@@ -64,9 +80,15 @@ enum CarModelKind: String, CaseIterable {
 
     /// CDN 上的文件名（与缓存文件名分离）：tiggo8pro 的图床仓
     /// 里还躺着旧的无贴图 3D66 版 tiggo8pro.usdz（不引用、不
-    /// 覆盖），官方版另名 tiggo8pro-v2.usdz；其余车型两名一致
+    /// 覆盖），官方版另名 tiggo8pro-v2.usdz；tiggo8 同理，旧
+    /// Ddiaz 社区版 tiggo8.usdz 留档不覆盖，官方版另名
+    /// tiggo8-v2.usdz；其余车型两名一致
     var remoteFileName: String {
-        self == .tiggo8pro ? "tiggo8pro-v2.usdz" : cacheFileName
+        switch self {
+        case .tiggo8pro: return "tiggo8pro-v2.usdz"
+        case .tiggo8: return "tiggo8-v2.usdz"
+        default: return cacheFileName
+        }
     }
 
     /// CDN 下载地址（Lu6618/tubiao 图床仓经 gh-proxy 反代的固定地址）
@@ -227,8 +249,37 @@ enum CarPaintPalette {
     /// 分车型色表（唯一数据源；增删颜色只动这里）
     static func options(for kind: CarModelKind) -> [CarPaintOption] {
         switch kind {
-        case .arrizo8, .tiggo8, .arrizo8pro:
+        case .arrizo8, .arrizo8pro:
             return standard
+        case .tiggo8:
+            // v223：第五代瑞虎8·虎款官方 5 套车漆（奇瑞官方
+            // Fontre 配置 CarColors 全参数：albedo / 金属度 /
+            // 粗糙度 / 清漆；配置未给 clearcoatRoughness 字段，
+            // 按 three.js MeshPhysicalMaterial 默认 0 落值）。
+            // 珍珠白在官网走贴图（纯白高光、无 albedo 色值），
+            // App 染色口径以近白 #FAFAF7 近似落值
+            return [
+                CarPaintOption(id: "tigerGreen", name: "祖母绿",
+                               hex: 0x1D1F25,
+                               metallic: 0.22, roughness: 0.54,
+                               clearcoat: 0.1, clearcoatRoughness: 0.0),
+                CarPaintOption(id: "tigerGray", name: "钛金灰",
+                               hex: 0x272A2F,
+                               metallic: 0.20, roughness: 0.70,
+                               clearcoat: 0.05, clearcoatRoughness: 0.0),
+                CarPaintOption(id: "tigerPearlWhite", name: "珍珠白",
+                               hex: 0xFAFAF7,
+                               metallic: 0.10, roughness: 0.25,
+                               clearcoat: 1, clearcoatRoughness: 0.0),
+                CarPaintOption(id: "tigerBlack", name: "墨玉黑",
+                               hex: 0x050505,
+                               metallic: 0.10, roughness: 0.25,
+                               clearcoat: 1, clearcoatRoughness: 0.0),
+                CarPaintOption(id: "tigerSilver", name: "冰川银",
+                               hex: 0x8EADE6,
+                               metallic: 0.22, roughness: 0.54,
+                               clearcoat: 0.5, clearcoatRoughness: 0.0),
+            ]
         case .tiggo8pro:
             // v221：Lu 给的 6 套官方车漆参数（albedo / 金属度 /
             // 粗糙度 / 清漆 / 清漆粗糙度），顺序与数值照原表；

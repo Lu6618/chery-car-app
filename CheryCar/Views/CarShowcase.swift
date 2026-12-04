@@ -951,12 +951,17 @@ private struct SceneCarView: UIViewRepresentable {
     /// 实机截图实证）。故虎八只落原图、作者参数整组保留；
     /// 艾瑞泽8 PRO 仍走 applyProGlassOpacity 原路，一字不动
     static func applyProGlassAuthored(to mat: SCNMaterial) {
+        // v223：虎款玻璃无贴图（作者口径 = 深色 factor +
+        // opacity 0.7 常量），取不到图时整段跳过——导入器落
+        // 下的 authored 透度原样保留，绝不把 transparency
+        // 标量强行归 1（那会把无贴图玻璃抬成不透明）。虎八
+        // PRO 玻璃恒有贴图，本函数的既有行为一字不变
         if let img = image(fromContents: mat.diffuse.contents) {
             mat.diffuse.contents = img
             mat.transparent.contents = img
+            mat.transparency = 1.0
+            mat.transparencyMode = .aOne
         }
-        mat.transparency = 1.0
-        mat.transparencyMode = .aOne
     }
 
     /// v205：首页主线程导入回合与组件渲染队列都会走到玻璃
@@ -2182,7 +2187,10 @@ private struct SceneCarView: UIViewRepresentable {
                 let fresh = pristine.map { src -> SCNMaterial in
                     let m = src.copy() as! SCNMaterial
                     let name = (m.name ?? "").lowercased()
-                    if name.contains("m_ext_paint") || name.contains("car_paint") {
+                    // v223：虎款车漆材质名 cheqi（按车型门控
+                    // 命中，其余车型材质名口径不变）
+                    if name.contains("m_ext_paint") || name.contains("car_paint")
+                        || (modelKind == .tiggo8 && name == "cheqi") {
                         m.diffuse.contents = paint
                         // v221：选项带官方 PBR 参数（瑞虎8 PRO
                         // 色表）时全套写入漆面副本；按本车型当
@@ -2198,11 +2206,16 @@ private struct SceneCarView: UIViewRepresentable {
                             m.clearCoatRoughness.contents = CGFloat(option.clearcoatRoughness!)
                         }
                         paintMats.append(m)
-                    } else if name.contains("m_ext_glass"), !deferGlass {
+                    } else if name.contains("m_ext_glass")
+                                || (modelKind == .tiggo8 && name == "glass"),
+                              !deferGlass {
                         // v222：玻璃处理按车型分流——瑞虎8 PRO
                         // 保作者原图（applyProGlassAuthored），
                         // 艾瑞泽8 PRO 维持 0.92 重映射原路
-                        if modelKind == .tiggo8pro {
+                        // v223：虎款车窗玻璃材质名 glass（精确
+                        // 命中，不碰 headlight_glass 灯玻璃），
+                        // 同走作者原图保真路
+                        if modelKind == .tiggo8pro || modelKind == .tiggo8 {
                             SceneCarView.applyProGlassAuthored(to: m)
                         } else {
                             SceneCarView.applyProGlassOpacity(to: m)
@@ -2231,9 +2244,12 @@ private struct SceneCarView: UIViewRepresentable {
             for node in geometryNodes(pivot) {
                 guard let geo = node.geometry else { continue }
                 for m in geo.materials
-                where (m.name ?? "").lowercased().contains("m_ext_glass") {
+                where (m.name ?? "").lowercased().contains("m_ext_glass")
+                    || (modelKind == .tiggo8
+                        && (m.name ?? "").lowercased() == "glass") {
                     // v222：与 rebuildProAppearance 同口径分流
-                    if modelKind == .tiggo8pro {
+                    // v223：虎款 glass 同走作者原图保真路
+                    if modelKind == .tiggo8pro || modelKind == .tiggo8 {
                         SceneCarView.applyProGlassAuthored(to: m)
                     } else {
                         SceneCarView.applyProGlassOpacity(to: m)
@@ -2246,6 +2262,8 @@ private struct SceneCarView: UIViewRepresentable {
             // 与整车图集共用 M_Ext_Image 材质，没有可单独换
             // 图的车牌材质，自绘通道不适用（其车牌已在模型
             // 贴图内涂改为蓝牌底，自定义号码不上模型）
+            // v223：虎款同理不进自绘通道（本 guard 恒只放行
+            // arrizo8pro，虎款自定义车牌号不上模型）
             guard modelKind == .arrizo8pro,
                   SceneCarView.proPlateDecorationEnabled else { return [] }
             return SceneCarView.applyProPlateTexture(to: pivot, text: plate)
@@ -3112,6 +3130,13 @@ private struct SceneCarView: UIViewRepresentable {
             case .tiggo8pro:
                 names = ["Door_LF", "Door_RF", "Door_LB", "Door_RB",
                          "Roof_Sunroof", "Trunk_Body"]
+            case .tiggo8:
+                // v223 第五代瑞虎8·虎款：官方动画只有四门 /
+                // 尾门 / 车窗三组（车窗是全车玻璃一条耦合
+                // clip，见 applyProState 的虎款分支）；无天
+                // 窗 / 后视镜 / 把手 clip，对应驱动不建
+                names = ["Door_LF", "Door_RF", "Door_LB", "Door_RB",
+                         "Trunk_Body", "Windows"]
             default:
                 names = []
             }
@@ -3198,6 +3223,20 @@ private struct SceneCarView: UIViewRepresentable {
                 }
                 if i < s.windows.count, first || prev?.windows[i] != s.windows[i] {
                     proDrive(windowClips[i], toProgress: s.windows[i],
+                             animated: !first)
+                }
+            }
+            // v223 虎款车窗：官方只有一条全车玻璃耦合 clip
+            //（open_window），没有逐窗轨道——四窗状态合成一
+            // 个进度（取最大值：任一窗未全关即按最开的那扇
+            // 落位）驱动 "Windows"；上面的逐窗 proDrive 对
+            // 虎款无对应 driver、天然 no-op。天窗 / 后视镜虎
+            // 款同样无 clip，下方两段对虎款自动 no-op
+            if modelKind == .tiggo8 {
+                let combined = s.windows.max() ?? 0
+                let prevCombined = prev?.windows.max() ?? 0
+                if first || prevCombined != combined {
+                    proDrive("Windows", toProgress: combined,
                              animated: !first)
                 }
             }

@@ -95,6 +95,7 @@ enum ProAnimationTable {
         switch kind {
         case .arrizo8pro: resource = "arrizo8pro-animation-parameters"
         case .tiggo8pro: resource = "tiggo8pro-animation-parameters"
+        case .tiggo8: resource = "tiggo8-animation-parameters"
         default: return [:]
         }
         guard let url = Bundle.main.url(forResource: resource,
