@@ -15,6 +15,11 @@ import UserNotifications
 /// 一个模型；原车型 sheet 里的模型缓存管理改由列表
 /// 里独立的「模型缓存」行进入。蓝牙钥匙入口与探针页一并移除。
 /// v203：素材授权页与全部署名展示按 Lu 要求整删。
+/// v205：设置页按 Lu 参考图复刻——「车模设置」改顶部四格图标
+/// 栏（模型大小 / 车身颜色 / 轮毂颜色 / 场景灯光，原「灯光设置」
+/// 改名、由点按循环改开页选档）；其余项统一为左图标片长条行；
+/// 车牌号码 / 车控密码 / 高德密钥三项改居中弹窗输入（原 sheet
+/// 内行内输入框整删）；氛围灯颜色整项移除（Lu 定）。
 /// v138：「卡钳颜色」入口删除（app.caliperColor 已存值与上色代码保留、
 /// 继续生效，只删入口），原位换「灯光设置」——不是 sheet，点按直接循环
 /// 首页外观光照的灯数量（1–5 盏，存 app.lightCount，默认 3）。
@@ -29,7 +34,8 @@ struct SettingsView: View {
     @AppStorage("app.plateNumber") private var plateNumber = ""
     @AppStorage("app.modelScale") private var modelScale = 1.25
     @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
-    @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
+    // v205：氛围灯颜色整项移除——app.ambientColor 不再订阅，
+    // 外观参数恒 .off（见 poseAppearance）
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
     /// 灯光设置（v138）：首页外观光照的灯数量 1/2/3（点按循环，默认 2 =
@@ -50,10 +56,16 @@ struct SettingsView: View {
     /// 车控验证方式（v171）：pin = 控制密码（旧行为）/ face = 面容 ID
     @AppStorage("app.verifyMethod") private var verifyMethod = "pin"
     @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
-    @State private var pinInput = ""
     @State private var pinSaved = false
-    @State private var pinNote: String?
     @State private var activeSheet: SheetKind?
+    /// v205 弹窗输入（车牌号码 / 车控密码 / 高德密钥）：点行打开、
+    /// 草稿先进 dialogText，保存才落盘、取消不改（替换原 sheet
+    /// 卡里的行内输入框）
+    @State private var inputDialog: InputDialogKind?
+    @State private var dialogText = ""
+    @State private var dialogError: String?
+    /// v205 车模设置图标格的高亮格（最近打开过的那格，青色描边）
+    @State private var selectedTile: SheetKind?
     /// v111 通知设置：「执行结果通知」开关（存 App Group，扩展侧发通知前读；
     /// 缺省 = 开）与系统授权状态（进页 / 开 sheet 时刷新）
     @State private var notifyEnabled = true
@@ -84,10 +96,11 @@ struct SettingsView: View {
     private static let notifyGroupID = "group.8c6ed0795f944b89.5"
     private static let notifyEnabledKey = "notify.enabled.v1"
 
-    /// 弹出设置的项（个人中心是跳转页，不在此列）
+    /// 弹出设置的项（个人中心是跳转页，不在此列；车牌号码 /
+    /// 车控密码 / 高德密钥 v205 起走 InputDialogKind 弹窗，不在此列）
     private enum SheetKind: String, Identifiable {
-        case modelScale, paint, interior, ambient, rim
-        case plate, pin, verifyMethod, background, amap, notify, carName, shortcuts, widgetButtons
+        case modelScale, paint, interior, rim, sceneLights
+        case verifyMethod, background, notify, carName, shortcuts, widgetButtons
         case widgetData, carPose, modelCache
         var id: String { rawValue }
         var title: String {
@@ -95,13 +108,10 @@ struct SettingsView: View {
             case .modelScale: return "模型大小"
             case .paint: return "车身颜色"
             case .interior: return "内饰颜色"
-            case .ambient: return "氛围灯颜色"
             case .rim: return "轮毂颜色"
-            case .plate: return "车牌号码"
-            case .pin: return "车控密码"
+            case .sceneLights: return "场景灯光"
             case .verifyMethod: return "验证方式"
             case .background: return "App 背景色"
-            case .amap: return "高德地图"
             case .notify: return "通知"
             case .carName: return "自定义车名"
             case .shortcuts: return "快捷指令"
@@ -113,55 +123,74 @@ struct SettingsView: View {
         }
     }
 
+    /// v205 居中弹窗输入的三项（替换原 .plate/.pin/.amap sheet 卡）
+    private enum InputDialogKind: String, Identifiable {
+        case plate, pin, amap
+        var id: String { rawValue }
+        var title: String {
+            switch self {
+            case .plate: return "车牌号码"
+            case .pin: return "车控密码"
+            case .amap: return "高德密钥"
+            }
+        }
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                // v149：个人中心入口置顶为设置页第一项（原在列表
-                // 末尾的「账号」行，Lu 改名「个人中心」并要求置顶）
-                navRow(title: "个人中心", value: "车辆 · 账号 · 关于") { go(.profile) }
-                    .entrance(0)
                 modelSection
-                    .entrance(1)
+                    .entrance(0)
                 VStack(spacing: 10) {
-                    menuRow("车牌号码", value: plateNumber.isEmpty ? "账号车牌" : plateNumber) {
-                        activeSheet = .plate
+                    menuRow("creditcard.fill", "车牌号码", value: plateNumber.isEmpty ? "账号车牌" : plateNumber) {
+                        openInputDialog(.plate)
                     }
-                    menuRow("自定义车名", value: customCarName.isEmpty ? "使用车辆车名" : customCarName) {
+                    menuRow("car.fill", "自定义车名", value: customCarName.isEmpty ? "使用车辆车名" : customCarName) {
                         activeSheet = .carName
                     }
-                    menuRow("车控密码", value: pinSaved ? "已保存" : "未保存") {
-                        activeSheet = .pin
+                    menuRow("lock.fill", "车控密码", value: pinSaved ? "已保存" : "未保存") {
+                        openInputDialog(.pin)
                     }
-                    menuRow("验证方式", value: verifyMethod == "face" ? "面容 ID" : "控制密码") {
+                    menuRow("faceid", "验证方式", value: verifyMethod == "face" ? "面容 ID" : "控制密码") {
                         activeSheet = .verifyMethod
                     }
-                    menuRow("App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .graphite).label) {
-                        activeSheet = .background
-                    }
-                    menuRow("高德地图", value: amapKey.isEmpty ? "未填写" : "已填写") {
-                        activeSheet = .amap
-                    }
-                    menuRow("通知", value: notifySummary) {
+                    menuRow("bell.fill", "通知", value: notifySummary) {
                         activeSheet = .notify
                     }
-                    toggleRow("控制确认", isOn: $controlConfirm)
-                    menuRow("快捷指令", value: "22 个动作") {
+                    menuRow("key.fill", "高德密钥", value: amapKey.isEmpty ? "未填写" : "已填写") {
+                        openInputDialog(.amap)
+                    }
+                    menuRow("command", "快捷指令", value: "22 个动作") {
                         activeSheet = .shortcuts
                     }
-                    menuRow("小组件按钮", value: "\(widgetButtonIDs.count) 个") {
+                    menuRow("square.grid.2x2.fill", "小组件按钮", value: "\(widgetButtonIDs.count) 个") {
                         activeSheet = .widgetButtons
                     }
-                    menuRow("组件数据", value: "\(widgetDataIDs.count) 项") {
+                    menuRow("chart.bar.fill", "组件数据", value: "\(widgetDataIDs.count) 项") {
                         activeSheet = .widgetData
                     }
-                    menuRow("车模姿态", value: poseSummary) {
+                    menuRow("rotate.3d", "车模姿态", value: poseSummary) {
                         activeSheet = .carPose
                     }
-                    menuRow("模型缓存", value: modelCacheSummary) {
+                    menuRow("arrow.down.circle.fill", "模型缓存", value: modelCacheSummary) {
                         activeSheet = .modelCache
                     }
+                    // 参考图上没有的现有项同式续后，一项不丢：
+                    // 内饰颜色（原车模设置网格格）、App 背景色、
+                    // 控制确认、个人中心（原置顶跳转行，v205
+                    // 随版式收进列表尾）
+                    menuRow("paintpalette.fill", "内饰颜色", value: (InteriorTint(rawValue: interiorTint) ?? .original).label) {
+                        activeSheet = .interior
+                    }
+                    menuRow("paintbrush.fill", "App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .graphite).label) {
+                        activeSheet = .background
+                    }
+                    toggleRow("checkmark.shield.fill", "控制确认", isOn: $controlConfirm)
+                    menuRow("person.crop.circle.fill", "个人中心", value: "车辆 · 账号 · 关于") {
+                        go(.profile)
+                    }
                 }
-                .entrance(2)
+                .entrance(1)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
@@ -183,10 +212,17 @@ struct SettingsView: View {
         .sheet(item: $activeSheet) { kind in
             sheetContent(kind)
         }
+        .overlay { inputDialogOverlay }
+        .animation(.easeInOut(duration: 0.18), value: inputDialog?.id)
     }
 
-    // MARK: 车模设置（六个按钮，一行三个）
+    // MARK: 车模设置（v205：顶部四格图标栏，复刻参考图）
 
+    /// 四格：模型大小 / 车身颜色 / 轮毂颜色 / 场景灯光（原
+    /// 「灯光设置」改名）。点格开对应设置页（与现状相同的
+    /// sheet 内容；场景灯光由旧的点按循环改开页选档，落点
+    /// 仍是 app.lightCount）；最近打开的格带青色描边高亮。
+    /// 氛围灯颜色格随氛围灯整项移除（Lu 定）
     private var modelSection: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("车模设置")
@@ -194,31 +230,41 @@ struct SettingsView: View {
                 .foregroundStyle(Color.dimText)
                 .tracking(1.2)
                 .padding(.leading, 4)
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3), spacing: 10) {
-                menuButton("模型大小", value: "\(Int((modelScale * 100).rounded()))%") {
-                    activeSheet = .modelScale
-                }
-                menuButton("车身颜色", value: (PaintChoice(rawValue: paintChoice) ?? .silver).label) {
-                    activeSheet = .paint
-                }
-                menuButton("内饰颜色", value: (InteriorTint(rawValue: interiorTint) ?? .original).label) {
-                    activeSheet = .interior
-                }
-                menuButton("氛围灯颜色", value: (AmbientColor(rawValue: ambientColor) ?? .off).label) {
-                    activeSheet = .ambient
-                }
-                menuButton("轮毂颜色", value: (RimColor(rawValue: rimColor) ?? .silver).label) {
-                    activeSheet = .rim
-                }
-                // v138：原「卡钳颜色」位改「灯光设置」——不弹 sheet，点按
-                // 直接循环灯数量（v164 扩到 5 盏：1 仅环境光 → 2 加主方向
-                // 光 → 3 再加顶部聚光 → 4 加辅光 → 5 加轮廓光 → 回 1），
-                // 摘要即当前盏数；卡钳已存颜色继续生效
-                menuButton("灯光设置", value: "\(lightCount) 盏") {
-                    lightCount = lightCount % 5 + 1
-                }
+            HStack(spacing: 10) {
+                modelTile("arrow.up.left.and.arrow.down.right", "模型大小", kind: .modelScale)
+                modelTile("car.fill", "车身颜色", kind: .paint)
+                modelTile("circle.circle", "轮毂颜色", kind: .rim)
+                modelTile("lightbulb.fill", "场景灯光", kind: .sceneLights)
             }
         }
+    }
+
+    /// 图标格：图标在上、名在下；选中（最近打开）时青色描边
+    /// 高亮，其余发丝描边；底色走全局 tile 令牌
+    private func modelTile(_ icon: String, _ title: String, kind: SheetKind) -> some View {
+        let selected = selectedTile == kind
+        return Button {
+            selectedTile = kind
+            activeSheet = kind
+        } label: {
+            VStack(spacing: 8) {
+                Image(systemName: icon)
+                    .font(.system(size: 21, weight: .light))
+                    .foregroundStyle(selected ? Color.mint : Color.titanium)
+                Text(title)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.softWhite)
+                    .lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 14)
+            .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 18)
+                .strokeBorder(selected ? Color.mint : Color.hairline,
+                              lineWidth: selected ? 1.5 : 1))
+            .contentShape(RoundedRectangle(cornerRadius: 18))
+        }
+        .buttonStyle(PressableButtonStyle())
     }
 
     // MARK: 模型缓存（v199：三车型——展示车型切换 + 逐车型缓存管理）
@@ -339,33 +385,25 @@ struct SettingsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
-    /// 网格小按钮：项名 + 当前值摘要，点按弹出该项设置
-    private func menuButton(_ title: String, value: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.softWhite)
-                    .lineLimit(1)
-                Text(value)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.dimText)
-                    .lineLimit(1)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 12)
-            .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
-            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 16))
-        }
-        .buttonStyle(PressableButtonStyle())
+    /// 行左图标片（v205 复刻参考图）：30×30 圆角片 + 线性图标，
+    /// 长条行与开关行共用
+    private func rowIconChip(_ icon: String) -> some View {
+        Image(systemName: icon)
+            .font(.system(size: 14, weight: .light))
+            .foregroundStyle(Color.titanium)
+            .frame(width: 30, height: 30)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color.softWhite.opacity(0.08)))
     }
 
-    /// 整行菜单按钮：项名 + 当前值摘要 + 箭头，点按弹出该项设置
-    private func menuRow(_ title: String, value: String, action: @escaping () -> Void) -> some View {
+    /// 整行菜单按钮（v205）：左图标片 + 项名 + 当前值摘要 + 箭头，
+    /// 点按弹出该项设置（弹窗输入三项走 InputDialogKind、个人
+    /// 中心走页面跳转，都经本行同式呈现）
+    private func menuRow(_ icon: String, _ title: String, value: String,
+                         action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
+                rowIconChip(icon)
                 Text(title)
                     .font(.system(size: 15))
                     .foregroundStyle(Color.softWhite)
@@ -378,33 +416,8 @@ struct SettingsView: View {
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(Color.dimText)
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
-            .contentShape(RoundedRectangle(cornerRadius: 20))
-        }
-        .buttonStyle(PressableButtonStyle())
-    }
-
-    /// 整行跳转按钮（个人中心：目标是页面而非弹窗，保持跳转）。
-    /// v118：去掉这两项原有的图标——其他设置项都没有图标，整页统一无图标
-    private func navRow(title: String, value: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Text(title)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                Text(value)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                    .lineLimit(1)
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Color.dimText)
-            }
-            .padding(16)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
             .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
@@ -414,8 +427,9 @@ struct SettingsView: View {
     }
 
     /// 整行开关（v118 控制确认）：与 menuRow 同容器样式，右侧换成开关
-    private func toggleRow(_ title: String, isOn: Binding<Bool>) -> some View {
+    private func toggleRow(_ icon: String, _ title: String, isOn: Binding<Bool>) -> some View {
         HStack(spacing: 12) {
+            rowIconChip(icon)
             Text(title)
                 .font(.system(size: 15))
                 .foregroundStyle(Color.softWhite)
@@ -424,7 +438,8 @@ struct SettingsView: View {
                 .labelsHidden()
                 .tint(Color.mint)
         }
-        .padding(16)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 13)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
         .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
@@ -450,13 +465,10 @@ struct SettingsView: View {
             case .modelScale: modelScaleCard
             case .paint: paintCard
             case .interior: interiorCard
-            case .ambient: ambientCard
             case .rim: rimCard
-            case .plate: plateCard
-            case .pin: pinCard
+            case .sceneLights: sceneLightsCard
             case .verifyMethod: verifyMethodCard
             case .background: bgCard
-            case .amap: amapCard
             case .notify: notifyCard
             case .carName: carNameCard
             case .shortcuts: shortcutsCard
@@ -473,6 +485,224 @@ struct SettingsView: View {
         .background(AppBackground())
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+
+    // MARK: 场景灯光（v205：原「灯光设置」改名 + 改开页选档）
+
+    /// 首页外观光照的灯数量选档（1–5，落点仍是 app.lightCount、
+    /// CarShowcase 即时生效）：旧版在网格格上点按循环，v205 随
+    /// 设置页复刻改成开页点选——档位构成与 Coordinator
+    /// .applyLightCount 的 v173 三面漫射口径一致
+    private var sceneLightsCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            lightOption(1, "仅正面方向光")
+            lightOption(2, "正面 + 左面")
+            lightOption(3, "正面 + 左面 + 右面（三面漫射）")
+            lightOption(4, "三面 + 顶部漫射")
+            lightOption(5, "四面 + 轮廓光")
+            Text("只管首页 3D 模型的外观光照，不影响车辆真实灯光")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+        }
+    }
+
+    private func lightOption(_ n: Int, _ desc: String) -> some View {
+        let selected = lightCount == n
+        return Button {
+            lightCount = n
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("\(n) 盏")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                    Text(desc)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(Color.mint)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(selected ? Color.mint.opacity(0.55) : Color.hairline,
+                              lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    // MARK: 弹窗输入（v205：车牌号码 / 车控密码 / 高德密钥）
+
+    /// 打开弹窗：草稿预填现值（车控密码预填钥匙串里已存的，
+    /// 与旧 pinCard 同口径——本机钥匙串、不出设备），错误清零
+    private func openInputDialog(_ kind: InputDialogKind) {
+        switch kind {
+        case .plate: dialogText = plateNumber
+        case .pin: dialogText = PinVault.load() ?? ""
+        case .amap: dialogText = amapKey
+        }
+        dialogError = nil
+        inputDialog = kind
+    }
+
+    /// 保存：校验通过才落盘并关弹窗；车控密码沿用旧 savePin
+    /// 的 4–8 位数字校验，不过则留在弹窗内报错、不落盘
+    private func saveInputDialog(_ kind: InputDialogKind) {
+        let text = dialogText.trimmingCharacters(in: .whitespacesAndNewlines)
+        switch kind {
+        case .plate:
+            plateNumber = text
+        case .amap:
+            amapKey = text
+        case .pin:
+            guard text.range(of: #"^\d{4,8}$"#, options: .regularExpression) != nil else {
+                dialogError = "密码须为 4–8 位数字"
+                return
+            }
+            PinVault.save(text)
+            pinSaved = true
+        }
+        inputDialog = nil
+    }
+
+    /// 居中弹窗（与壳层控制确认卡同语言：暗幕 + bg1 卡 +
+    /// 发丝描边 + 底部分隔双按钮）：标题 → 明确的单行输入框
+    /// （tile 底 + 描边）→ 说明小字 → 取消｜保存。点暗幕 =
+    /// 取消（不落盘）。车控密码弹窗另带「清除已存密码」（旧
+    /// pinCard 的清除能力保留）；高德弹窗保留免费申请入口
+    @ViewBuilder
+    private var inputDialogOverlay: some View {
+        if let kind = inputDialog {
+            ZStack {
+                Color.black.opacity(0.35)
+                    .ignoresSafeArea()
+                    .onTapGesture { inputDialog = nil }
+                VStack(spacing: 0) {
+                    VStack(spacing: 14) {
+                        Text(kind.title)
+                            .font(.system(size: 17, weight: .semibold))
+                            .foregroundStyle(Color.softWhite)
+                            .frame(maxWidth: .infinity)
+                        dialogField(kind)
+                        if let err = dialogError {
+                            Text(err)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Color.redSoft)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        Text(dialogHint(kind))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color.dimText)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        if kind == .amap {
+                            Link(destination: URL(string: "https://console.amap.com/dev/key/app")!) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text("免费申请 Key")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundStyle(Color.softWhite)
+                                    Text("console.amap.com/dev/key/app")
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(Color.dimText)
+                                }
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
+                        if kind == .pin, pinSaved {
+                            Button {
+                                PinVault.delete()
+                                pinSaved = false
+                                inputDialog = nil
+                            } label: {
+                                Text("清除已存密码")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(Color.redSoft)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                        }
+                    }
+                    .padding(.top, 20)
+                    .padding(.horizontal, 20)
+                    Divider().overlay(Color.hairline)
+                        .padding(.top, 16)
+                    HStack(spacing: 0) {
+                        Button { inputDialog = nil } label: {
+                            Text("取消")
+                                .font(.system(size: 16))
+                                .foregroundStyle(Color.softWhite)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                        Divider().overlay(Color.hairline)
+                            .frame(height: 26)
+                        Button { saveInputDialog(kind) } label: {
+                            Text("保存")
+                                .font(.system(size: 16, weight: .semibold))
+                                .foregroundStyle(Color.mint)
+                                .frame(maxWidth: .infinity)
+                                .padding(.vertical, 13)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressableButtonStyle())
+                    }
+                }
+                .frame(width: 320)
+                .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.bg1))
+                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(Color.hairline, lineWidth: 1))
+                .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+            }
+            .transition(.opacity)
+        }
+    }
+
+    /// 弹窗输入框（三项共用样式：tile 底 + 发丝描边 + 圆角 12；
+    /// 车控密码走 SecureField + 数字键盘）
+    @ViewBuilder
+    private func dialogField(_ kind: InputDialogKind) -> some View {
+        Group {
+            switch kind {
+            case .plate:
+                TextField(store.session?.plate ?? "苏U·5WX81", text: $dialogText)
+                    .font(.system(size: 15, weight: .semibold))
+                    .autocorrectionDisabled()
+            case .pin:
+                SecureField("4–8 位数字", text: $dialogText)
+                    .font(.system(size: 15, weight: .medium))
+                    .keyboardType(.numberPad)
+            case .amap:
+                TextField("粘贴你的高德 Key", text: $dialogText)
+                    .font(.system(size: 13, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
+            }
+        }
+        .foregroundStyle(Color.softWhite)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline, lineWidth: 1))
+    }
+
+    private func dialogHint(_ kind: InputDialogKind) -> String {
+        switch kind {
+        case .plate:
+            return "显示在首页模型与小组件车图的牌照上；留空 = 用账号车牌"
+        case .pin:
+            return "只存这台手机的钥匙串里，不上传、不出设备；执行车控时自动验证免输入。密码若改过，验证失败会自动清除预存并让你重新输入"
+        case .amap:
+            return "把行程起终点、车辆位置的坐标解析成地名用；只存这台手机，不上传。不填则不解析地名（地图和轨迹不受影响）"
+        }
     }
 
     // MARK: 小组件按钮（v137：多选 + 拖动排序，存 App Group 立刻生效）
@@ -750,10 +980,11 @@ struct SettingsView: View {
     }
 
     /// 预览外观参数组：与首页 CarShowcase.appearance 同口径
+    ///（v205：ambient 恒 .off，氛围灯已移除）
     private var poseAppearance: ModelAppearance {
         ModelAppearance(
             interior: InteriorTint(rawValue: interiorTint) ?? .original,
-            ambient: AmbientColor(rawValue: ambientColor) ?? .off,
+            ambient: .off,
             rim: RimColor(rawValue: rimColor) ?? .silver,
             caliper: CaliperColor(rawValue: caliperColor) ?? .original)
     }
@@ -896,19 +1127,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 氛围灯颜色（内饰硬饰板发光，座椅不发光；默认关）
-
-    private var ambientCard: some View {
-        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 4), spacing: 8) {
-            ForEach(AmbientColor.allCases, id: \.rawValue) { choice in
-                swatch(ui: choice.uiColor, label: choice.label, size: 36,
-                       selected: ambientColor == choice.rawValue) {
-                    ambientColor = choice.rawValue
-                }
-            }
-        }
-    }
-
     // MARK: 轮毂颜色
 
     private var rimCard: some View {
@@ -919,28 +1137,6 @@ struct SettingsView: View {
                     rimColor = choice.rawValue
                 }
             }
-        }
-    }
-
-    // MARK: 车牌号码（只存本机；留空 = 用账号车牌）
-
-    private var plateCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("模型车牌")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                TextField(store.session?.plate ?? "苏U·5WX81", text: $plateNumber)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Color.softWhite)
-                    .multilineTextAlignment(.trailing)
-                    .autocorrectionDisabled()
-                    .frame(maxWidth: 170)
-            }
-            Text("显示在首页模型与小组件车图的牌照上；留空 = 用账号车牌")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.dimText)
         }
     }
 
@@ -1002,67 +1198,6 @@ struct SettingsView: View {
         .opacity(disabled ? 0.45 : 1)
     }
 
-    // MARK: 车控密码预存（只存本机钥匙串；执行时自动验证免输）
-
-    private var pinCard: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 10) {
-                Image(systemName: pinSaved ? "lock.shield.fill" : "lock.shield")
-                    .font(.system(size: 17, weight: .light))
-                    .foregroundStyle(Color.titanium)
-                Text(pinSaved ? "已保存车控密码" : "预填车控密码")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                if pinSaved {
-                    Text("执行时免输")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.mint)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(Capsule().fill(Color.mint.opacity(0.14)))
-                    Button("清除") {
-                        PinVault.delete()
-                        pinSaved = false
-                        pinInput = ""
-                        pinNote = "已清除预存密码，下次执行车控时需手动输入"
-                    }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Color.redSoft)
-                    .buttonStyle(PressableButtonStyle())
-                } else {
-                    SecureField("4–8 位数字", text: $pinInput)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Color.softWhite)
-                        .multilineTextAlignment(.trailing)
-                        .keyboardType(.numberPad)
-                        .frame(maxWidth: 110)
-                    Button("保存") { savePin() }
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Color.softWhite)
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 6)
-                        .background(Capsule().fill(Color.softWhite.opacity(0.12)))
-                        .buttonStyle(PressableButtonStyle())
-                }
-            }
-            Text(pinNote ?? "只存这台手机的钥匙串里，不上传、不出设备；密码若改过，验证失败会自动清除预存并让你重新输入")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.dimText)
-        }
-    }
-
-    private func savePin() {
-        guard pinInput.range(of: #"^\d{4,8}$"#, options: .regularExpression) != nil else {
-            pinNote = "密码须为 4–8 位数字"
-            return
-        }
-        PinVault.save(pinInput)
-        pinInput = ""
-        pinSaved = true
-        pinNote = "已保存。下次上锁/解锁会自动验证，不再弹输入框"
-    }
-
     // MARK: App 背景色（16 档预置 + 任意自定义色）
 
     private var bgCard: some View {
@@ -1104,40 +1239,6 @@ struct SettingsView: View {
         }
         .onAppear {
             customColor = Color(uiColor: UIColor(hexString: bgCustomHex) ?? .white)
-        }
-    }
-
-    // MARK: 高德地图 Key（行程起终点 / 车辆位置的地名解析；只存本机）
-
-    private var amapCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("API Key")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer()
-                TextField("粘贴你的高德 Key", text: $amapKey)
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(Color.softWhite)
-                    .multilineTextAlignment(.trailing)
-                    .autocorrectionDisabled()
-                    .textInputAutocapitalization(.never)
-                    .frame(maxWidth: 200)
-            }
-            Text("把行程起终点、车辆位置的坐标解析成地名用；只存这台手机，不上传。不填则不解析地名（地图和轨迹不受影响）")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.dimText)
-            // v90：免费申请入口（点开跳 Safari 到高德开放平台创建 Key 页）
-            Link(destination: URL(string: "https://console.amap.com/dev/key/app")!) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("免费申请 Key")
-                        .font(.system(size: 13, weight: .medium))
-                    Text("console.amap.com/dev/key/app")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.dimText)
-                }
-            }
-            .padding(.top, 4)
         }
     }
 

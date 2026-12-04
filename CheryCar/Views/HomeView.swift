@@ -15,8 +15,6 @@ struct HomeView: View {
     // 停在旧主题色上——白底时车控面板白字白图标几乎看不见（Lu 实测）
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
-    // 只读订阅氛围灯设置色：进演示模式时据此初始化演示氛围灯开关（设置 != 关 = 开）
-    @AppStorage("app.ambientColor") private var ambientColorSetting = AmbientColor.off.rawValue
 
     /// 自定义车名（v118 设置项）：非空时全 App 显示它，空则真实车名
     ///（解析出口 CarNameDisplay.resolve，首页 / 详情页 / 小组件同口径）
@@ -66,15 +64,13 @@ struct HomeView: View {
     @State private var demoMirrorsFolded = false
     @State private var demoSunroofOpen = false
     @State private var demoTrunkOpen = false
-    @State private var demoHoodOpen = false
     @State private var demoLightsOn = false
-    @State private var demoAmbientOn = false
     @AppStorage("app.demoFollowReal") private var demoFollowReal = false
 
     /// 下发给模型的演示覆盖：未进演示 / 动态跟随开 = nil（零覆盖，真实状态实时跟随）；
-    /// 手动时七项打包成全量快照（车门四门同动、车窗全开 = 下滑 0.78、天窗打开 = 后滑 2）。
-    /// 氛围灯（v72 追加）走快照里的 ambientOn 字段：仅手动模式下发 true/false，
-    /// 其余情形整个快照为 nil、ambientOn 也为 nil = 不覆盖（模型按设置色发光）
+    /// 手动时六项打包成全量快照（车门四门同动、车窗全开 = 下滑 0.78、天窗打开 = 后滑 2）。
+    /// v205：氛围灯 / 引擎盖演示项移除（Lu 定）——快照里 hoodOpen
+    /// 恒 false（真实快照本就恒关）、ambientOn 恒 nil（不覆盖）
     private var demoOverride: CarModelState? {
         guard demoMode, !demoFollowReal else { return nil }
         return CarModelState(
@@ -82,10 +78,10 @@ struct HomeView: View {
             windows: [Float](repeating: demoWindowsOpen ? 0.78 : 0, count: 4),
             sunroof: demoSunroofOpen ? 2 : 0,
             trunkOpen: demoTrunkOpen,
-            hoodOpen: demoHoodOpen,
+            hoodOpen: false,
             lightsOn: demoLightsOn,
             mirrorsFolded: demoMirrorsFolded,
-            ambientOn: demoAmbientOn)
+            ambientOn: nil)
     }
 
     /// 进入演示模式：五项按当前真实状态初始化（与 CarShowcase.modelState 同口径），
@@ -114,13 +110,9 @@ struct HomeView: View {
         let sr = store.condStr(K.sunroofOperateState)
         demoSunroofOpen = sr == "1" || sr == "8" || sr == "6"
         demoTrunkOpen = store.condStr(K.trunkDoor) == "1"
-        // 引擎盖（v80）无真实状态可读（真车无此功能/上报），恒从关开始
-        demoHoodOpen = false
         // 车灯（v99）一律从关初始化，不再由 车锁状态字段 推导（Lu 截图报：解锁时
         // 进演示车灯默认开、模型灯亮着，与预期不符）；演示外跟锁联动逻辑不动
         demoLightsOn = false
-        // 氛围灯按当前有效状态初始化：设置里氛围灯颜色 != 关 = 当前亮着 = 开
-        demoAmbientOn = (AmbientColor(rawValue: ambientColorSetting) ?? .off) != .off
         // 动态跟随（v99）：不再强制置关——demoFollowReal 已持久化，进演示
         // 保持上次开关（开则 demoOverride 为 nil，手动值初始化了也不下发）
         // v118：进演示先收起控制层、关空调面板（演示面板要占底部整块）
@@ -796,9 +788,10 @@ struct HomeView: View {
     }
 
     // MARK: 演示按钮组（v71：Lu 定版式；收进与浮岛坞同风格的容器）
-    // v86 行排版（Lu 定）：六个状态键两行（3+3）→ 氛围灯｜引擎盖 →
-    // 动态跟随｜退出演示模式（退出从整行胶囊改半宽格，与动态跟随同尺寸）。
-    // v80 的第三行（引擎盖 + 两格占位）与占位格 demoBlankCell 随之取消。
+    // v86 行排版（Lu 定）：六个状态键两行（3+3）→ 动态跟随｜退出
+    // 演示模式（退出从整行胶囊改半宽格，与动态跟随同尺寸）。
+    // v205：第三行「氛围灯｜引擎盖」整行移除（Lu 定，两项演示
+    // 功能下线），面板收为两行部件键 + 一行跟随/退出。
     // v81 定高纪律保留：面板加纵向 fixedSize，高度只随内容、行以固定
     // 行距连续堆叠（v80 用 Color.clear 占位曾把面板撑成近全屏）。
 
@@ -820,16 +813,7 @@ struct HomeView: View {
                 demoButton(name: "车灯", word: demoLightsOn ? "开" : "关",
                            active: demoLightsOn, dimmed: demoFollowReal) { demoLightsOn.toggle() }
             }
-            // 第三行（v86）：氛围灯｜引擎盖并排等宽。引擎盖从 v80 的第三行
-            // 挪上来与氛围灯同行；两键的 dimmed 规则与六枚部件键一致
-            //（动态跟随开时变暗不可点；引擎盖纯演示，真车无远程开机盖）
-            HStack(spacing: 10) {
-                demoButton(name: "氛围灯", word: demoAmbientOn ? "开" : "关",
-                           active: demoAmbientOn, dimmed: demoFollowReal) { demoAmbientOn.toggle() }
-                demoButton(name: "引擎盖", word: demoHoodOpen ? "开" : "关",
-                           active: demoHoodOpen, dimmed: demoFollowReal) { demoHoodOpen.toggle() }
-            }
-            // 第四行（v86）：动态跟随｜退出演示模式并排等宽。退出从 v72 的
+            // 第三行（v86）：动态跟随｜退出演示模式并排等宽。退出从 v72 的
             // 整行居中胶囊改成与动态跟随同尺寸的半宽格（同款圆角框 + 浅底
             // + 发丝描边、同内边距），文案仍「退出演示模式」
             HStack(spacing: 10) {

@@ -21,19 +21,19 @@ struct ACView: View {
     /// v154：车模下载/缓存状态（内饰视角恒用艾瑞泽8 模型，未就绪
     /// 时先走下载，好了自动换上 3D 视角）
     @ObservedObject private var modelStore = ModelStore.shared
-    // 外观订阅（与 CarShowcase 同一组键）：车内视角的车漆 / 内饰 / 氛围灯跟随用户设置
+    // 外观订阅（与 CarShowcase 同一组键）：车内视角的车漆 / 内饰跟随用户设置
+    // v205：氛围灯移除——ambient 恒 .off（见 appearance），订阅一并删除
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
     @AppStorage("app.paintChoice") private var paintChoice = PaintChoice.silver.rawValue
     @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
-    @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
 
     private var appearance: ModelAppearance {
         ModelAppearance(
             interior: InteriorTint(rawValue: interiorTint) ?? .original,
-            ambient: AmbientColor(rawValue: ambientColor) ?? .off,
+            ambient: .off,
             rim: RimColor(rawValue: rimColor) ?? .silver,
             caliper: CaliperColor(rawValue: caliperColor) ?? .original)
     }

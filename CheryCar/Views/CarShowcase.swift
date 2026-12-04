@@ -35,7 +35,7 @@ struct CarShowcase: View {
     @AppStorage("app.modelScale") private var modelScale = 1.25
     // 车模外观参数（v70 车模设置页）：与车漆同路——任一变化，SceneCarView 整组重跑材质处理
     @AppStorage("app.interiorTint") private var interiorTint = InteriorTint.original.rawValue
-    @AppStorage("app.ambientColor") private var ambientColor = AmbientColor.off.rawValue
+    // v205：氛围灯移除——app.ambientColor 订阅一并删除（见 appearance 注）
     @AppStorage("app.rimColor") private var rimColor = RimColor.silver.rawValue
     @AppStorage("app.caliperColor") private var caliperColor = CaliperColor.original.rawValue
     /// 灯光设置（v138，设置页点按循环）：首页外观光照的灯数量 1/2/3，
@@ -68,9 +68,12 @@ struct CarShowcase: View {
     private var appearance: ModelAppearance {
         // v89：玻璃膜深浅设置删除——glassTint 不再读 app.glassTint，
         // 用 ModelAppearance 默认 0.92（与 v69 模型烘焙值一致）
+        // v205：氛围灯整项移除（Lu 定）——外观参数恒 .off，
+        // 已存的 app.ambientColor 不再被读取（光带机制保留
+        // 在代码里、恒不亮，与卡钳颜色同例：删入口、留代码）
         ModelAppearance(
             interior: InteriorTint(rawValue: interiorTint) ?? .original,
-            ambient: AmbientColor(rawValue: ambientColor) ?? .off,
+            ambient: .off,
             rim: RimColor(rawValue: rimColor) ?? .silver,
             caliper: CaliperColor(rawValue: caliperColor) ?? .original)
     }
@@ -492,13 +495,14 @@ private struct SceneCarView: UIViewRepresentable {
 
         // 镜面反射地面（Lu v33 要求，展厅倒影效果）：SCNFloor 实时反射车身，反射随距离衰减；
         // 地面色跟随用户自选背景色，与页面无缝一体。从车底下方看时地板单面剔除，不挡底盘视角。
-        // v200：PRO 关实时反射（reflectivity 0）——反射等于整场
-        // 每帧多渲一遍，430k 面 ×2 遍是 GPU 饱和的另一半账；
-        // 接地感由 pivot 上的静态阴影斑（groundShadow）顶上，
-        // 与组件车图同制。其余车型维持 0.45（applyBackground
-        // 里的同名赋值已同步门控）
+        // v205：PRO 恢复与艾瑞泽8 相同的地面处理（Lu 定）——
+        // reflectivity 回 0.45、车底静态阴影斑对 PRO 不再挂
+        // （见 preparePivot 的门控）；v200 为降负载关反射 + 阴影
+        // 斑顶接地感的口径就此撤销。PRO 的静态渲染规格（AA 关
+        // + 分辨率钳 2.0，v204）保留不动（applyBackground 里的
+        // 同名赋值已同步改回 0.45）
         let floorGeo = SCNFloor()
-        floorGeo.reflectivity = kind == .arrizo8pro ? 0 : 0.45
+        floorGeo.reflectivity = 0.45
         floorGeo.reflectionFalloffStart = 1.5
         floorGeo.reflectionFalloffEnd = 8
         floorGeo.firstMaterial?.diffuse.contents = bg
@@ -858,26 +862,20 @@ private struct SceneCarView: UIViewRepresentable {
 
     // MARK: PRO 精修（v203：玻璃透度 / 自绘车牌）
 
-    /// 材质贴图内容取图（v204 加固）：USD 导入后
-    /// diffuse.contents 的实际类型不保证是 UIImage——
-    /// v203 只认 UIImage 一种，PRO 车牌底图因此可能取不
-    /// 到、整条自绘牌通道被 guard 静默挡死（Lu 真机车牌
-    /// 纹丝没动的头号嫌疑之一）。可达类型全收：UIImage /
-    /// CGImage / 路径字符串 / URL / 图片数据
+    /// 材质贴图内容取图（v205 白名单收口）：只认 UIImage /
+    /// CGImage 两支。v204 曾全收 String / URL / Data 三支，
+    /// 其中 URL 分支对导入器给的 URL 同步 Data(contentsOf:)
+    /// 会抛 ObjC 异常——Swift 的 try? 拦不住、直接终止进程
+    /// （v204 真机闪退实锤；v203 因材质名零命中提前退出没
+    /// 踩到）。模型代码自此禁止对导入器给的值做
+    /// Data(contentsOf:) / UIImage(contentsOfFile:) 同步
+    /// IO；取不到图返回 nil，调用方走既有合成兜底
     static func image(fromContents contents: Any?) -> UIImage? {
         switch contents {
         case let img as UIImage:
             return img
         case let cg as CGImage:
             return UIImage(cgImage: cg)
-        case let path as String:
-            return UIImage(contentsOfFile: path)
-        case let url as URL:
-            if url.isFileURL { return UIImage(contentsOfFile: url.path) }
-            if let data = try? Data(contentsOf: url) { return UIImage(data: data) }
-            return nil
-        case let data as Data:
-            return UIImage(data: data)
         default:
             return nil
         }
@@ -904,6 +902,10 @@ private struct SceneCarView: UIViewRepresentable {
         mat.transparencyMode = .aOne
     }
 
+    /// v205：首页主线程导入回合与组件渲染队列都会走到玻璃
+    /// 重映射，静态缓存读写加锁收口（重活在锁外算，最坏
+    /// 情况重复算一次，不互相踩）
+    private static let proGlassCacheLock = NSLock()
     private static var proGlassCache: (source: UIImage, result: UIImage)?
 
     /// 玻璃 alpha 仿射重映射 a' = k·a + (1−k)：k 按源图实测
@@ -913,7 +915,10 @@ private struct SceneCarView: UIViewRepresentable {
     /// 放——预乘空间里保持未预乘颜色不变。结果按源图实例
     /// 缓存（同一模型只算一次）
     static func proGlassRemappedImage(_ src: UIImage) -> UIImage? {
-        if let cache = proGlassCache, cache.source === src { return cache.result }
+        proGlassCacheLock.lock()
+        let cached = proGlassCache
+        proGlassCacheLock.unlock()
+        if let cached, cached.source === src { return cached.result }
         guard let cg = src.cgImage else { return nil }
         let w = cg.width, h = cg.height
         guard w > 0, h > 0 else { return nil }
@@ -952,7 +957,9 @@ private struct SceneCarView: UIViewRepresentable {
         }
         guard let outCG = ctx.makeImage() else { return nil }
         let result = UIImage(cgImage: outCG)
+        proGlassCacheLock.lock()
         proGlassCache = (src, result)
+        proGlassCacheLock.unlock()
         return result
     }
 
@@ -1515,9 +1522,14 @@ private struct SceneCarView: UIViewRepresentable {
         /// 与 v199/v200 管线逐一一致。纯节点树操作、不碰
         /// scnView，在哪个线程跑由调用方决定（非 PRO 在闸队
         /// 列、PRO 在主线程回合）
+        /// deferProDecoration（v205，仅 PRO 主线程回合传
+        /// true）：车牌自绘与玻璃重映射不在本段做（plateMats
+        /// 返回空），改由回合在防砖标记清除后调
+        /// applyProDecoration 补做——装饰永不进防砖窗口
         private func preparePivot(carScene: SCNScene, paint: UIColor,
                                   plate: String,
-                                  appearance: ModelAppearance)
+                                  appearance: ModelAppearance,
+                                  deferProDecoration: Bool = false)
             -> (pivot: SCNNode, paintMats: [SCNMaterial], plateMats: [SCNMaterial]) {
             let pivot = SCNNode()
             for child in carScene.rootNode.childNodes {
@@ -1527,26 +1539,38 @@ private struct SceneCarView: UIViewRepresentable {
             SceneCarView.normalize(pivot)
             capturePristine(pivot)
             let paintMats = rebuildAppearance(pivot, paint: paint,
-                                              appearance: appearance)
+                                              appearance: appearance,
+                                              deferProGlass: deferProDecoration)
             // v203：PRO 的车牌是独立 prim + 自带贴图（无
             // chepai 节点、图集通道零命中），走 PRO 专用通
-            // 道；其余车型沿用图集通道
-            let plateMats = modelKind == .arrizo8pro
-                ? SceneCarView.applyProPlateTexture(to: pivot, text: plate)
-                : SceneCarView.applyPlateTexture(to: pivot, text: plate)
+            // 道；其余车型沿用图集通道。v205：PRO 延迟装饰
+            // 时本段跳过，回合尾单独补做
+            let plateMats: [SCNMaterial]
+            if deferProDecoration {
+                plateMats = []
+            } else if modelKind == .arrizo8pro {
+                plateMats = SceneCarView.applyProPlateTexture(to: pivot, text: plate)
+            } else {
+                plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate)
+            }
             setupModelState(pivot)
             // v172 接地阴影（与旧管线同制同位：rig/材质管线
             // 之后挂 pivot，不进任何收集口径）
-            let shadowMat = SCNMaterial()
-            shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
-            shadowMat.lightingModel = .constant
-            shadowMat.writesToDepthBuffer = false
-            let groundShadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
-            groundShadow.geometry?.materials = [shadowMat]
-            groundShadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-            groundShadow.position = SCNVector3(0, 0.01, 0)
-            groundShadow.name = "groundShadow"
-            pivot.addChildNode(groundShadow)
+            // v205：PRO 不挂阴影斑（Lu 定）——其接地感改由
+            // SCNFloor 实时反射承担（reflectivity 已回 0.45），
+            // 与艾瑞泽8 的地面处理一致；其余车型维持阴影斑
+            if modelKind != .arrizo8pro {
+                let shadowMat = SCNMaterial()
+                shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
+                shadowMat.lightingModel = .constant
+                shadowMat.writesToDepthBuffer = false
+                let groundShadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
+                groundShadow.geometry?.materials = [shadowMat]
+                groundShadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
+                groundShadow.position = SCNVector3(0, 0.01, 0)
+                groundShadow.name = "groundShadow"
+                pivot.addChildNode(groundShadow)
+            }
             return (pivot, paintMats, plateMats)
         }
 
@@ -1599,13 +1623,18 @@ private struct SceneCarView: UIViewRepresentable {
             }
         }
 
-        /// PRO 主线程延迟回合·执行（v201）：整段管线在主线程
-        /// 同步跑完（导入 → preparePivot → commit），与 v199
-        /// 主线程导入同一条路径（慢但有界）。回合开始前先落
-        /// 防砖标记，导入 + 准备段一过立即清——进程若死在这
-        /// 段里，标记留存、下次冷启由 ProImportGuard 回退展
-        /// 示车型（见 CarModelSelection 头注）。导入失败与旧
-        /// 版落空行为一致：撤占位、只剩空场景、不 commit
+        /// PRO 主线程延迟回合·执行（v201；v205 装饰出窗）：
+        /// 结构段在主线程同步跑完（导入 → preparePivot 的组
+        /// 装/normalize/capturePristine/外观骨架/rig 建置），
+        /// 与 v199 主线程导入同一条路径（慢但有界）。回合开
+        /// 始前先落防砖标记，结构段一过立即清——进程若死在
+        /// 这段里，标记留存、下次冷启由 ProImportGuard 回退
+        /// 展示车型（见 CarModelSelection 头注）。标记清除之
+        /// 后才执行装饰段（车牌自绘 + 玻璃重映射，
+        /// applyProDecoration）：装饰失败只跳过装饰，永不置
+        /// 标记、永不拖垮已导入的车模（v205，v204 车牌取图
+        /// 闪退的教训）。导入失败与旧版落空行为一致：撤占
+        /// 位、只剩空场景、不 commit
         private func runProImportRound(modelURL: URL, paint: UIColor,
                                        plate: String,
                                        appearance: ModelAppearance) {
@@ -1614,16 +1643,22 @@ private struct SceneCarView: UIViewRepresentable {
                            plateMats: [SCNMaterial])?
             if let carScene = try? SCNScene(url: modelURL, options: nil) {
                 prepared = preparePivot(carScene: carScene, paint: paint,
-                                        plate: plate, appearance: appearance)
+                                        plate: plate, appearance: appearance,
+                                        deferProDecoration: true)
             } else {
                 prepared = nil
             }
+            // 结构段完成点 = 标记清除点（导入 + normalize +
+            // capturePristine + rig 建置都已落）
             ProImportGuard.markImportFinished()
             hideModelLoadingOverlay()
             guard let prepared else { return }
+            // 装饰段（标记已清）：车牌 + 玻璃，出事只丢装饰
+            let plateMats = applyProDecoration(pivot: prepared.pivot,
+                                               plate: plate)
             commitModelLoad(pivot: prepared.pivot,
                             paintMats: prepared.paintMats,
-                            plateMats: prepared.plateMats, paint: paint,
+                            plateMats: plateMats, paint: paint,
                             appearance: appearance, plate: plate)
         }
 
@@ -1917,7 +1952,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// 返回收集到的车漆材质（同步 paintMaterials）。
         @discardableResult
         func rebuildAppearance(_ root: SCNNode, paint: UIColor,
-                               appearance: ModelAppearance) -> [SCNMaterial] {
+                               appearance: ModelAppearance,
+                               deferProGlass: Bool = false) -> [SCNMaterial] {
             // v199：PRO 官方模型材质保持作者原样，不走下面的
             // 分类染色——分类键是艾瑞泽8 的材质 / 节点名口径，
             // 套到官方材质名上会误染（Car_Int / Car_Leather 含
@@ -1928,7 +1964,8 @@ private struct SceneCarView: UIViewRepresentable {
             // 只开车漆染色与玻璃透度两处，其余官方材质仍整组
             // 保真；内饰等其余部分一律用官方 GLB 转换的原始材质
             if modelKind == .arrizo8pro {
-                return rebuildProAppearance(root, paint: paint)
+                return rebuildProAppearance(root, paint: paint,
+                                            deferGlass: deferProGlass)
             }
             var paintMats: [SCNMaterial] = []
             for node in geometryNodes(root) {
@@ -1980,8 +2017,13 @@ private struct SceneCarView: UIViewRepresentable {
         /// 积状态，与非 PRO 同纪律）；车牌几何整跳过（材质
         /// 归 applyProPlateTexture，同艾瑞泽8 的 chepai 口
         /// 径）。返回车漆材质（paintMaterials 同口径记账）
+        /// deferGlass（v205）：PRO 主线程导入回合专用——玻璃
+        /// 重映射属装饰、移出防砖窗口（见 runProImportRound），
+        /// 本轮玻璃只装 pristine 副本，重映射由标记清除后的
+        /// applyProDecoration 对已装材质原地补做
         @discardableResult
-        func rebuildProAppearance(_ root: SCNNode, paint: UIColor) -> [SCNMaterial] {
+        func rebuildProAppearance(_ root: SCNNode, paint: UIColor,
+                                  deferGlass: Bool = false) -> [SCNMaterial] {
             var paintMats: [SCNMaterial] = []
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
@@ -1995,7 +2037,7 @@ private struct SceneCarView: UIViewRepresentable {
                     if name.contains("m_ext_paint") {
                         m.diffuse.contents = paint
                         paintMats.append(m)
-                    } else if name.contains("m_ext_glass") {
+                    } else if name.contains("m_ext_glass"), !deferGlass {
                         SceneCarView.applyProGlassOpacity(to: m)
                     }
                     return m
@@ -2003,6 +2045,29 @@ private struct SceneCarView: UIViewRepresentable {
                 geo.materials = fresh
             }
             return paintMats
+        }
+
+        /// PRO 装饰段（v205）：车牌自绘 + 玻璃重映射。原先
+        /// 两者都在 preparePivot 里、落在 ProImportGuard 防
+        /// 砖窗口内——装饰一旦出事（v204 车牌取图闪退即是）
+        /// 会把已导入的车模一起拖死、标记留存误伤下次冷启。
+        /// v205 起主线程回合把装饰移到标记清除之后单独执行
+        /// （本方法只由 runProImportRound 在 markImportFinished
+        /// 之后调用）：装饰失败只跳过装饰，车模本体与 rig
+        /// 不受影响。玻璃对已装上的 fresh 副本按材质名原地
+        /// 重映射（与 rebuildProAppearance 内的命中口径同
+        /// 一）；车牌沿用 applyProPlateTexture（节点名定
+        /// 位、合成兜底、[proplate] 日志全保留），返回其材
+        /// 质供 commitModelLoad 记账
+        func applyProDecoration(pivot: SCNNode, plate: String) -> [SCNMaterial] {
+            for node in geometryNodes(pivot) {
+                guard let geo = node.geometry else { continue }
+                for m in geo.materials
+                where (m.name ?? "").lowercased().contains("m_ext_glass") {
+                    SceneCarView.applyProGlassOpacity(to: m)
+                }
+            }
+            return SceneCarView.applyProPlateTexture(to: pivot, text: plate)
         }
 
         /// v109 空调页车内视角：把一棵刚加载的模型树处理成可直接摆进内饰
@@ -2181,7 +2246,7 @@ private struct SceneCarView: UIViewRepresentable {
         private var appliedBgColor: UIColor?
 
         /// 背景应用：scene.background = 所选背景色，SCNFloor 纯色 diffuse
-        /// + reflectivity 0.45（v200：PRO 为 0）、不透明（即 v86 的 flat 口径）；lightingModel
+        /// + reflectivity 0.45（三车型同值，v205 起 PRO 同口径）、不透明（即 v86 的 flat 口径）；lightingModel
         /// 恒 .constant（地板创建时即此值，v35 定版：地面不吃光照、恒定
         /// 色 = 背景色，不拉地平线色块）
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
@@ -2218,9 +2283,9 @@ private struct SceneCarView: UIViewRepresentable {
             floorMat?.lightingModel = .constant
             floorMat?.diffuse.contents = bg
             floorMat?.transparency = 1
-            // v200：与 makeUIView 的地板创建同门控——PRO 恒 0
-            //（关实时反射），其余车型 0.45
-            floor?.reflectivity = modelKind == .arrizo8pro ? 0 : 0.45
+            // v205：与 makeUIView 的地板创建同口径——三车型
+            // 一律 0.45（PRO 恢复实时反射，Lu 定）
+            floor?.reflectivity = 0.45
         }
 
         /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建
@@ -3744,7 +3809,10 @@ enum WidgetCarRender {
                             -Float.greatestFiniteMagnitude)
         var stack: [SCNNode] = [pivot]
         while let node = stack.popLast() {
-            if let geo = node.geometry {
+            // v205 兜底：接地阴影面（groundShadow）不是车体，
+            // 哪条管线把它挂进 pivot 都不许进取景盒（3.4×5.4
+            // 的面比车身还大、进盒必把车压小）
+            if let geo = node.geometry, node.name != "groundShadow" {
                 let (bmn, bmx) = geo.boundingBox
                 for cx in [bmn.x, bmx.x] {
                     for cy in [bmn.y, bmx.y] {
@@ -3810,12 +3878,25 @@ enum WidgetCarRender {
         let c = SCNVector3((bounds.min.x + bounds.max.x) / 2,
                            (bounds.min.y + bounds.max.y) / 2,
                            (bounds.min.z + bounds.max.z) / 2)
+        // v205 紧贴取景（Lu 定，组件车显小的取景侧主因）：原
+        // 公式按包围盒八角装满——八角多为空气（车顶前后上方
+        // 的空角），车身轮廓实际只占画面约七成。拟合前把盒
+        // 绕中心收 0.92、边距 1.06 → 1.03：收掉的主要是空角，
+        // 默认姿态下车身本体不裁；取景盒本身只由车体几何
+        // 并集构成（worldBounds 已按名排除接地阴影面，地面/
+        // 阴影从不进盒）
+        let tb = (min: SCNVector3(c.x + (bounds.min.x - c.x) * 0.92,
+                                  c.y + (bounds.min.y - c.y) * 0.92,
+                                  c.z + (bounds.min.z - c.z) * 0.92),
+                  max: SCNVector3(c.x + (bounds.max.x - c.x) * 0.92,
+                                  c.y + (bounds.max.y - c.y) * 0.92,
+                                  c.z + (bounds.max.z - c.z) * 0.92))
         let tanV = tan(Float(19 * Double.pi / 180))
         let tanH = tanV * Float(canvasSize.width / canvasSize.height)
         var d: Float = 2.0
-        for x in [bounds.min.x, bounds.max.x] {
-            for y in [bounds.min.y, bounds.max.y] {
-                for z in [bounds.min.z, bounds.max.z] {
+        for x in [tb.min.x, tb.max.x] {
+            for y in [tb.min.y, tb.max.y] {
+                for z in [tb.min.z, tb.max.z] {
                     let o = SCNVector3(x - c.x, y - c.y, z - c.z)
                     let t = dot(o, f)
                     d = max(d, abs(dot(o, r)) / tanH - t,
@@ -3823,7 +3904,7 @@ enum WidgetCarRender {
                 }
             }
         }
-        d *= 1.06
+        d *= 1.03
         return (SCNVector3(c.x + u.x * d, c.y + u.y * d, c.z + u.z * d), c)
     }
 

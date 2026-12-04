@@ -102,7 +102,7 @@ enum WidgetBridge {
 /// （映射到新开关、取首次出现位置、去重），用户配置不丢。
 enum WidgetButtonsConfig {
     static let key = "widgetButtons.v1"
-    static let defaultIDs = ["lock", "engine", "find", "air"]
+    static let defaultIDs = ["lock", "engine", "air", "find"]
 
     struct Item: Identifiable {
         let id: String
