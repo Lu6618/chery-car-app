@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import CoreBluetooth
+import CryptoKit
 
 /// BLE 近车探针（v219 新增）：在蓝牙钥匙探针页第二区跑一条
 /// 最小可验证链，全程不依赖英吉斯 native TA 算法：
@@ -18,6 +19,13 @@ import CoreBluetooth
 /// B5（v225 新增，保留不动）读 FFE1 / FFF2 值、诱导系统
 /// 配对后以 serial=2 重试 B4，判别「未绑定不理」与
 /// 「RTC 需认证上下文」两嫌疑。
+/// v227 新增配对候选码：真车会主动发起 Passkey 配对
+/// （iOS 弹窗要 6 位码，车机不显示），PIN 派生已定版
+/// （pairing_pin_derivation.md）——B1 首次记录到目标车
+/// （CHR 名）广播时，用当次 manufacturerData 按定版公式
+/// 现算四组候选（分支A/B × 缺省/rolling random）醒目
+/// 回显，B2 连接后与 B6 / B5 各段开始前再出简版回顾行，
+/// 弹窗出现时供按顺序人工输入。
 /// 止步于认证前：S1 认证包（msgId 0x02）由英吉斯 native TA
 /// 铸造，算法待解（已知阻塞，非失败）。本类绝不发任何
 /// 认证 / 会话 / 绑定帧（0x02 / 0x03 / 1355 / 1356 一律不碰）。
@@ -106,6 +114,14 @@ final class BleProbe: NSObject, ObservableObject {
     private var b6Frame2Tail: Data?
     private var b6TailChanged = false
 
+    // MARK: - 配对候选码状态（v227 新增）
+    /// 候选块在同一次运行内只输出一次（用首次扫到的目标车广播）。
+    private var pairCandidatesPrinted = false
+    private var pairCandARolling: Int?
+    private var pairCandADefault: Int?
+    private var pairCandBRolling: Int?
+    private var pairCandBDefault: Int?
+
     private var lines: [String] = []
     private var timers: [DispatchWorkItem] = []
 
@@ -134,6 +150,11 @@ final class BleProbe: NSObject, ObservableObject {
         notifyConfirmed = []
         frameSerial = 1
         probeLabel = "B4"
+        pairCandidatesPrinted = false
+        pairCandARolling = nil
+        pairCandADefault = nil
+        pairCandBRolling = nil
+        pairCandBDefault = nil
         running = true
         log("==== 近车探针（BLE）B1–B6 ====")
         log("VIN: \(vin)")
@@ -182,6 +203,88 @@ final class BleProbe: NSObject, ObservableObject {
         timers.append(item)
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
+
+    // MARK: - 配对候选码（v227 新增，pairing_pin_derivation.md 定版）
+
+    private func pad6(_ pin: Int) -> String {
+        String(format: "%06d", pin)
+    }
+
+    private func hexToBytes(_ s: String) -> [UInt8]? {
+        guard s.count % 2 == 0 else { return nil }
+        var out: [UInt8] = []
+        var idx = s.startIndex
+        while idx < s.endIndex {
+            let next = s.index(idx, offsetBy: 2)
+            guard let b = UInt8(s[idx..<next], radix: 16) else { return nil }
+            out.append(b)
+            idx = next
+        }
+        return out
+    }
+
+    /// 组合器（定版）：out[i] = key[i] ^ random[i]（i=0..3，key 取前 4B）；
+    /// val = out[3] | out[2]<<8 | out[1]<<16（out[0] 不参与）；
+    /// pin = val % 1000000；pin < 100000 时 pin += 100000。
+    private func combinePairPin(key: [UInt8], random: [UInt8]) -> Int {
+        var out = [UInt8](repeating: 0, count: 4)
+        for i in 0..<4 { out[i] = key[i] ^ random[i] }
+        let val = Int(out[3]) | (Int(out[2]) << 8) | (Int(out[1]) << 16)
+        var pin = val % 1_000_000
+        if pin < 100_000 { pin += 100_000 }
+        return pin
+    }
+
+    /// B1 首次记录到目标车（CHR 名）广播时，按定版公式现算四组候选码
+    /// 并醒目回显（同一次运行只出一次，用首次扫到的广播）。
+    /// 分支A：key = SHA-256(SHA-256(MAC 6B))，MAC 取自广播名 CHR 后缀；
+    /// 分支B：key 前 4B = 常量 AA C7 1E EB。
+    /// random 在 iOS 上不可确知，两组候选：缺省 00000000；
+    /// rolling = manufacturerData 前 4B（分支B 先字节反序再代入）。
+    private func maybePrintPairCandidates(name: String, advertisementData: [String: Any]) {
+        guard !pairCandidatesPrinted else { return }
+        guard name.hasPrefix("CHR") else { return }
+        let macHex = String(name.dropFirst(3))
+        guard let macBytes = hexToBytes(macHex), macBytes.count == 6 else { return }
+        guard let mfr = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
+              mfr.count >= 4 else { return }
+        let rolling = [UInt8](mfr.prefix(4))
+        // 分支A key：内层摘要以原始字节喂外层，取前 4B
+        let inner = SHA256.hash(data: Data(macBytes))
+        let outer = SHA256.hash(data: Data(inner))
+        let keyA = [UInt8](outer)
+        // 分支B key 前 4B（整条 key_B 与车无关的常量）
+        let keyB: [UInt8] = [0xAA, 0xC7, 0x1E, 0xEB]
+        let zero: [UInt8] = [0, 0, 0, 0]
+        let aRolling = combinePairPin(key: keyA, random: rolling)
+        let aDefault = combinePairPin(key: keyA, random: zero)
+        let bRolling = combinePairPin(key: keyB, random: Array(rolling.reversed()))
+        let bDefault = combinePairPin(key: keyB, random: zero)
+        pairCandARolling = aRolling
+        pairCandADefault = aDefault
+        pairCandBRolling = bRolling
+        pairCandBDefault = bDefault
+        pairCandidatesPrinted = true
+        log("--- 配对候选码（弹窗出现时按顺序试） ---")
+        log("候选1 A-rolling: \(pad6(aRolling))")
+        log("候选2 A-缺省: \(pad6(aDefault))（探针现算验证）")
+        log("候选3 B-rolling: \(pad6(bRolling))")
+        log("候选4 B-缺省: \(pad6(bDefault))（探针现算验证）")
+        if aDefault != 148329 || bDefault != 149579 {
+            log("⚠️ 警告：缺省组自洽校验不一致（A-缺省算得 \(pad6(aDefault))，定版应为 148329；B-缺省算得 \(pad6(bDefault))，定版应为 149579）——公式实现可能有误，候选码不可信。")
+        }
+        log("（MAC=\(macHex) rolling=\(hex(Data(rolling)))）")
+    }
+
+    /// 简版回顾行：B2 连接成功后、B6 / B5 各段开始前各输出一次。
+    private func logPairCandidatesRecap() {
+        if let a = pairCandARolling, let ad = pairCandADefault,
+           let b = pairCandBRolling, let bd = pairCandBDefault {
+            log("候选码回顾：1=\(pad6(a)) 2=\(pad6(ad)) 3=\(pad6(b)) 4=\(pad6(bd))")
+        } else {
+            log("候选码回顾：未算出（B1 未记录到目标车 CHR 广播）")
+        }
+    }
 }
 
 // MARK: - CBCentralManagerDelegate
@@ -222,6 +325,7 @@ extension BleProbe: CBCentralManagerDelegate {
             // 带 FFF0 过滤的扫描：回调到的都是广播了 FFF0 的设备
             log("B1 扫到 FFF0 设备：name=\(name) RSSI=\(RSSI.intValue) 广播名含 VIN: \(nameHasVIN ? "是 ✓" : "否")")
             dumpAdvertisement(advertisementData)
+            maybePrintPairCandidates(name: name, advertisementData: advertisementData)
             if !candidates.contains(where: { $0.peripheral.identifier == peripheral.identifier }) {
                 candidates.append((peripheral, name, RSSI.intValue))
             }
@@ -234,6 +338,7 @@ extension BleProbe: CBCentralManagerDelegate {
             guard nameHasVIN || advertisesFFF0 else { return }
             log("B1（兜底扫描）候选：name=\(name) RSSI=\(RSSI.intValue) 广播名含 VIN: \(nameHasVIN ? "是 ✓" : "否") 广播 FFF0: \(advertisesFFF0 ? "是" : "否")")
             dumpAdvertisement(advertisementData)
+            maybePrintPairCandidates(name: name, advertisementData: advertisementData)
             if !candidates.contains(where: { $0.peripheral.identifier == peripheral.identifier }) {
                 candidates.append((peripheral, name, RSSI.intValue))
             }
@@ -248,6 +353,7 @@ extension BleProbe: CBCentralManagerDelegate {
     func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
         guard step == .connecting else { return }
         log("B2 已连接：\(peripheral.name ?? "(无名)")（identifier \(peripheral.identifier.uuidString)）")
+        logPairCandidatesRecap()
         step = .discovering
         log("B2 开始全量发现服务…")
         schedule(after: 20) { [weak self] in
@@ -543,6 +649,7 @@ extension BleProbe {
         fragHead = nil
         fragBody = Data()
         log("--- B6 对照实验（基线读 FFF2 → 发 RTC 帧 serial=1 → 轮询读 FFF2 → 换 serial=7 对照） ---")
+        logPairCandidatesRecap()
         guard let peripheral = target,
               let fff2 = charsByUUID[Self.chrNotify],
               charsByUUID[Self.chrWrite] != nil else {
@@ -711,6 +818,7 @@ extension BleProbe {
     private func beginB5() {
         step = .b5Reads
         log("--- B5 配对判别（读 FFE1/FFF2 → 诱导系统配对 → 重试 B4） ---")
+        logPairCandidatesRecap()
         guard let peripheral = target else {
             log("B5 无连接目标，结束。")
             finish()
