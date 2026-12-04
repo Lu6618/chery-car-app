@@ -586,7 +586,10 @@ private struct SceneCarView: UIViewRepresentable {
         // 走图集通道）
         if context.coordinator.currentPlate != plate {
             if context.coordinator.modelKind == .arrizo8pro {
-                if let img = context.coordinator.proPlateImage(text: plate) {
+                // v207 二分：车牌装饰停用期间不重绘（plateMaterials
+                // 本就为空），只同步 currentPlate 记账
+                if SceneCarView.proPlateDecorationEnabled,
+                   let img = context.coordinator.proPlateImage(text: plate) {
                     for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
                 }
             } else if let img = Self.plateAtlasImage(plate) {
@@ -1090,6 +1093,15 @@ private struct SceneCarView: UIViewRepresentable {
         }
     }
 
+    /// v207 二分开关：PRO 自绘车牌装饰总开关。v204 起车牌
+    /// 通道（节点名定位版）首次真正执行后切 PRO 必闪退，
+    /// 取图白名单（v205）、缓存锁与地面反射（v206）逐一修
+    /// 过仍复现——本版把车牌装饰整段停用做单变量二分：
+    /// 关闭时所有调用点跳过 applyProPlateTexture（代码保
+    /// 留不删），PRO 车牌显示模型自带 v3 贴图。若真机不再
+    /// 闪退即坐实车牌通道，下一版再逐段回开定位
+    static let proPlateDecorationEnabled = false
+
     /// PRO 自绘车牌落地（v204 改按节点名定位）：命中
     /// Body_Plate（前）/ Trunk_Body_Plate（后，后者在后备
     /// 箱动画组内）两个节点，取其自身与子孙的几何，逐几何
@@ -1568,7 +1580,11 @@ private struct SceneCarView: UIViewRepresentable {
             if deferProDecoration {
                 plateMats = []
             } else if modelKind == .arrizo8pro {
-                plateMats = SceneCarView.applyProPlateTexture(to: pivot, text: plate)
+                // v207 二分：开关关闭时整段跳过（见
+                // proPlateDecorationEnabled），不落图集通道
+                plateMats = SceneCarView.proPlateDecorationEnabled
+                    ? SceneCarView.applyProPlateTexture(to: pivot, text: plate)
+                    : []
             } else {
                 plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate)
             }
@@ -2087,6 +2103,9 @@ private struct SceneCarView: UIViewRepresentable {
                     SceneCarView.applyProGlassOpacity(to: m)
                 }
             }
+            // v207 二分：车牌装饰停用期间返回空（玻璃重映射
+            // 已在上方照常完成），PRO 车牌显示模型自带贴图
+            guard SceneCarView.proPlateDecorationEnabled else { return [] }
             return SceneCarView.applyProPlateTexture(to: pivot, text: plate)
         }
 
@@ -3796,7 +3815,8 @@ enum WidgetCarRender {
         _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
         // v203：PRO 无 chepai 节点、上面的图集通道零命中，
         // 组件车图走 PRO 专用车牌通道补一刀（与首页同图）
-        if kind == .arrizo8pro {
+        // v207 二分：开关关闭时组件车图同样跳过 PRO 车牌装饰
+        if kind == .arrizo8pro && SceneCarView.proPlateDecorationEnabled {
             _ = SceneCarView.applyProPlateTexture(to: pivot, text: plate)
         }
         scene.rootNode.addChildNode(pivot)
