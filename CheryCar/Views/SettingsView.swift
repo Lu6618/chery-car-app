@@ -20,6 +20,15 @@ import UserNotifications
 /// 改名、由点按循环改开页选档）；其余项统一为左图标片长条行；
 /// 车牌号码 / 车控密码 / 高德密钥三项改居中弹窗输入（原 sheet
 /// 内行内输入框整删）；氛围灯颜色整项移除（Lu 定）。
+/// v210：归类改版（Lu 定版结构）——个人中心置顶；车模设置扩
+/// 五格（+ 车模转速四档）；新增「车辆设置」组（车牌号码 /
+/// 自定义车名 / 验证方式）与「组件设置」组（组件按钮 /
+/// 组件数据 / 组件车姿，后两项自小组件按钮 / 车模姿态改名）；
+/// 其余通用行（通知 / 高德密钥 / 快捷指令 / 模型缓存 / 内饰
+/// 颜色 / App 背景色 / 控制确认）续排在后、一项不丢。原「车控
+/// 密码」独立行删除，其管理已存 PIN 的能力并入验证方式：
+/// 三模式（免密执行 / 密码验证 / 面容 ID），选免密/面容先录
+/// PIN、选面容再当场过一次面容才落盘（v187 规则）。
 /// v138：「卡钳颜色」入口删除（app.caliperColor 已存值与上色代码保留、
 /// 继续生效，只删入口），原位换「灯光设置」——不是 sheet，点按直接循环
 /// 首页外观光照的灯数量（1–5 盏，存 app.lightCount，默认 3）。
@@ -53,10 +62,22 @@ struct SettingsView: View {
     /// 控制确认（v118，默认关）：开时 App 内离散命令先弹确认再执行；
     /// AppStore 的 request* 入口直接读此键，扩展内执行不受影响
     @AppStorage("app.controlConfirm") private var controlConfirm = false
-    /// 车控验证方式（v171）：pin = 控制密码（旧行为）/ face = 面容 ID
-    @AppStorage("app.verifyMethod") private var verifyMethod = "pin"
+    /// 车控验证方式（v210 三模式）：free = 免密执行 / manual =
+    /// 密码验证 / face = 面容 ID。v171 旧值 "pin" 在 onAppear
+    /// 迁移为 "free"（旧行为即已存 PIN 静默 = 免密语义，见
+    /// Store.swift 的 VerifyMode）；执行侧一律读 VerifyMode
+    @AppStorage("app.verifyMethod") private var verifyMethod = "free"
+    /// 车模转速（v210）：off / slow / medium / fast，默认
+    /// medium = 现行 32 秒一圈；CarShowcase 同键订阅、即时生效
+    @AppStorage("app.modelRotateSpeed") private var rotateSpeed = "medium"
     @State private var customColor: Color = Color(uiColor: UIColor(hexString: "#8FB8DD") ?? .white)
     @State private var pinSaved = false
+    /// v210：面容切换失败/取消的原因（留在原模式时写在设置页
+    /// 车辆设置组验证方式行下方，Lu 定版口径）
+    @State private var verifyReason: String?
+    /// v210：选免密/面容时还没存 PIN → 先走 PIN 弹窗录入，
+    /// 存好后待切换到的模式（free 直接切换 / face 再过面容）
+    @State private var pendingModeAfterPin: String?
     @State private var activeSheet: SheetKind?
     /// v205 弹窗输入（车牌号码 / 车控密码 / 高德密钥）：点行打开、
     /// 草稿先进 dialogText，保存才落盘、取消不改（替换原 sheet
@@ -99,7 +120,7 @@ struct SettingsView: View {
     /// 弹出设置的项（个人中心是跳转页，不在此列；车牌号码 /
     /// 车控密码 / 高德密钥 v205 起走 InputDialogKind 弹窗，不在此列）
     private enum SheetKind: String, Identifiable {
-        case modelScale, paint, interior, rim, sceneLights
+        case modelScale, paint, interior, rim, sceneLights, rotateSpeed
         case verifyMethod, background, notify, carName, shortcuts, widgetButtons
         case widgetData, carPose, modelCache
         var id: String { rawValue }
@@ -110,14 +131,15 @@ struct SettingsView: View {
             case .interior: return "内饰颜色"
             case .rim: return "轮毂颜色"
             case .sceneLights: return "场景灯光"
+            case .rotateSpeed: return "车模转速"
             case .verifyMethod: return "验证方式"
             case .background: return "App 背景色"
             case .notify: return "通知"
             case .carName: return "自定义车名"
             case .shortcuts: return "快捷指令"
-            case .widgetButtons: return "小组件按钮"
+            case .widgetButtons: return "组件按钮"
             case .widgetData: return "组件数据"
-            case .carPose: return "车模姿态"
+            case .carPose: return "组件车姿"
             case .modelCache: return "模型缓存"
             }
         }
@@ -139,64 +161,32 @@ struct SettingsView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 22) {
-                modelSection
-                    .entrance(0)
-                VStack(spacing: 10) {
-                    menuRow("creditcard.fill", "车牌号码", value: plateNumber.isEmpty ? "账号车牌" : plateNumber) {
-                        openInputDialog(.plate)
-                    }
-                    menuRow("car.fill", "自定义车名", value: customCarName.isEmpty ? "使用车辆车名" : customCarName) {
-                        activeSheet = .carName
-                    }
-                    menuRow("lock.fill", "车控密码", value: pinSaved ? "已保存" : "未保存") {
-                        openInputDialog(.pin)
-                    }
-                    menuRow("faceid", "验证方式", value: verifyMethod == "face" ? "面容 ID" : "控制密码") {
-                        activeSheet = .verifyMethod
-                    }
-                    menuRow("bell.fill", "通知", value: notifySummary) {
-                        activeSheet = .notify
-                    }
-                    menuRow("key.fill", "高德密钥", value: amapKey.isEmpty ? "未填写" : "已填写") {
-                        openInputDialog(.amap)
-                    }
-                    menuRow("command", "快捷指令", value: "22 个动作") {
-                        activeSheet = .shortcuts
-                    }
-                    menuRow("square.grid.2x2.fill", "小组件按钮", value: "\(widgetButtonIDs.count) 个") {
-                        activeSheet = .widgetButtons
-                    }
-                    menuRow("chart.bar.fill", "组件数据", value: "\(widgetDataIDs.count) 项") {
-                        activeSheet = .widgetData
-                    }
-                    menuRow("rotate.3d", "车模姿态", value: poseSummary) {
-                        activeSheet = .carPose
-                    }
-                    menuRow("arrow.down.circle.fill", "模型缓存", value: modelCacheSummary) {
-                        activeSheet = .modelCache
-                    }
-                    // 参考图上没有的现有项同式续后，一项不丢：
-                    // 内饰颜色（原车模设置网格格）、App 背景色、
-                    // 控制确认、个人中心（原置顶跳转行，v205
-                    // 随版式收进列表尾）
-                    menuRow("paintpalette.fill", "内饰颜色", value: (InteriorTint(rawValue: interiorTint) ?? .original).label) {
-                        activeSheet = .interior
-                    }
-                    menuRow("paintbrush.fill", "App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .graphite).label) {
-                        activeSheet = .background
-                    }
-                    toggleRow("checkmark.shield.fill", "控制确认", isOn: $controlConfirm)
-                    menuRow("person.crop.circle.fill", "个人中心", value: "车辆 · 账号 · 关于") {
-                        go(.profile)
-                    }
+                // v210 归类改版（Lu 定版结构）：个人中心置顶 →
+                // 车模设置（五格）→ 车辆设置 → 组件设置 → 其余
+                // 通用行续后，一项不丢（行清点见各组注释）
+                menuRow("person.crop.circle.fill", "个人中心", value: "车辆 · 账号 · 关于") {
+                    go(.profile)
                 }
-                .entrance(1)
+                .entrance(0)
+                modelSection
+                    .entrance(1)
+                vehicleSection
+                    .entrance(2)
+                widgetSection
+                    .entrance(3)
+                restSection
+                    .entrance(4)
             }
             .padding(.horizontal, Space.pagePad)
             .padding(.top, 14)
             .padding(.bottom, 34)
         }
         .onAppear {
+            // v210 迁移：v171 旧值 "pin"（已存 PIN 静默 = 免密
+            // 语义）改存为 "free"；验证方式镜像回填一次（扩展
+            // 侧 authorize 分流用，见 SharedCreds.syncVerifyMode）
+            if verifyMethod == "pin" { verifyMethod = "free" }
+            SharedCreds.syncVerifyMode(VerifyMode.current)
             pinSaved = PinVault.load() != nil
             if let v = UserDefaults(suiteName: Self.notifyGroupID)?
                 .object(forKey: Self.notifyEnabledKey) as? Bool {
@@ -212,30 +202,128 @@ struct SettingsView: View {
         .sheet(item: $activeSheet) { kind in
             sheetContent(kind)
         }
+        .onChange(of: verifyMethod) { _, _ in
+            // v210：验证方式一切换就同步镜像，扩展侧下一次
+            // 后台执行即按新方式分流
+            SharedCreds.syncVerifyMode(VerifyMode.current)
+        }
         .overlay { inputDialogOverlay }
         .animation(.easeInOut(duration: 0.18), value: inputDialog?.id)
     }
 
-    // MARK: 车模设置（v205：顶部四格图标栏，复刻参考图）
+    // MARK: 分组（v210 归类改版：组标题 + 图标格/圆角行，沿用 v205 视觉语言）
 
-    /// 四格：模型大小 / 车身颜色 / 轮毂颜色 / 场景灯光（原
-    /// 「灯光设置」改名）。点格开对应设置页（与现状相同的
-    /// sheet 内容；场景灯光由旧的点按循环改开页选档，落点
-    /// 仍是 app.lightCount）；最近打开的格带青色描边高亮。
-    /// 氛围灯颜色格随氛围灯整项移除（Lu 定）
+    /// 组标题（v205 车模设置同式）
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(Color.dimText)
+            .tracking(1.2)
+            .padding(.leading, 4)
+    }
+
+    // MARK: 车模设置（v205：顶部图标栏，复刻参考图；v210 扩为五格）
+
+    /// 五格：模型大小 / 车身颜色 / 轮毂颜色 / 场景灯光（原
+    /// 「灯光设置」改名）/ 车模转速（v210 新增）。点格开对应
+    /// 设置页（与现状相同的 sheet 内容；场景灯光由旧的点按
+    /// 循环改开页选档，落点仍是 app.lightCount）；最近打开
+    /// 的格带青色描边高亮。氛围灯颜色格随氛围灯整项移除（Lu 定）
     private var modelSection: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("车模设置")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.dimText)
-                .tracking(1.2)
-                .padding(.leading, 4)
+            sectionHeader("车模设置")
             HStack(spacing: 10) {
                 modelTile("arrow.up.left.and.arrow.down.right", "模型大小", kind: .modelScale)
                 modelTile("car.fill", "车身颜色", kind: .paint)
                 modelTile("circle.circle", "轮毂颜色", kind: .rim)
                 modelTile("lightbulb.fill", "场景灯光", kind: .sceneLights)
+                modelTile("speedometer", "车模转速", kind: .rotateSpeed)
             }
+        }
+    }
+
+    // MARK: 车辆设置（v210 新增组：车牌号码 / 自定义车名 / 验证方式）
+
+    /// 三项自 v205 的长条行列迁入本组，功能与弹窗不变（车牌
+    /// 号码仍走居中弹窗输入）；验证方式行下方挂面容切换失败
+    /// 的原因文案（verifyReason，留在原模式时写明）
+    private var vehicleSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("车辆设置")
+            menuRow("creditcard.fill", "车牌号码", value: plateNumber.isEmpty ? "账号车牌" : plateNumber) {
+                openInputDialog(.plate)
+            }
+            menuRow("car.fill", "自定义车名", value: customCarName.isEmpty ? "使用车辆车名" : customCarName) {
+                activeSheet = .carName
+            }
+            menuRow("faceid", "验证方式", value: verifyMethodName) {
+                activeSheet = .verifyMethod
+            }
+            if let verifyReason {
+                Text(verifyReason)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.redSoft)
+                    .padding(.leading, 4)
+            }
+        }
+    }
+
+    /// 验证方式行摘要（v210 三模式名；旧值迁移前按免密显示，
+    /// 与 VerifyMode.current 的映射口径一致）
+    private var verifyMethodName: String {
+        switch verifyMethod {
+        case "face": return "面容 ID"
+        case "manual": return "密码验证"
+        default: return "免密执行"
+        }
+    }
+
+    // MARK: 组件设置（v210 新增组：组件按钮 / 组件数据 / 组件车姿）
+
+    /// 三项自 v205 的长条行列迁入本组并改名（小组件按钮 →
+    /// 组件按钮、车模姿态 → 组件车姿），目标页（sheet 内容）
+    /// 与落盘口径全不变
+    private var widgetSection: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionHeader("组件设置")
+            menuRow("square.grid.2x2.fill", "组件按钮", value: "\(widgetButtonIDs.count) 个") {
+                activeSheet = .widgetButtons
+            }
+            menuRow("chart.bar.fill", "组件数据", value: "\(widgetDataIDs.count) 项") {
+                activeSheet = .widgetData
+            }
+            menuRow("rotate.3d", "组件车姿", value: poseSummary) {
+                activeSheet = .carPose
+            }
+        }
+    }
+
+    // MARK: 其余通用行（v210：各组之后续排，v205 行样式不变）
+
+    /// 通知 / 高德密钥 / 快捷指令 / 模型缓存 / 内饰颜色 /
+    /// App 背景色 / 控制确认——归类改版后无组归属的现有项
+    /// 全部在此，一项不丢
+    private var restSection: some View {
+        VStack(spacing: 10) {
+            menuRow("bell.fill", "通知", value: notifySummary) {
+                activeSheet = .notify
+            }
+            menuRow("key.fill", "高德密钥", value: amapKey.isEmpty ? "未填写" : "已填写") {
+                openInputDialog(.amap)
+            }
+            menuRow("command", "快捷指令", value: "22 个动作") {
+                activeSheet = .shortcuts
+            }
+            menuRow("arrow.down.circle.fill", "模型缓存", value: modelCacheSummary) {
+                activeSheet = .modelCache
+            }
+            menuRow("paintpalette.fill", "内饰颜色", value: (InteriorTint(rawValue: interiorTint) ?? .original).label) {
+                activeSheet = .interior
+            }
+            menuRow("paintbrush.fill", "App 背景色", value: (BgChoice(rawValue: bgChoice) ?? .graphite).label) {
+                activeSheet = .background
+            }
+            toggleRow("checkmark.shield.fill", "控制确认", isOn: $controlConfirm)
         }
     }
 
@@ -467,6 +555,7 @@ struct SettingsView: View {
             case .interior: interiorCard
             case .rim: rimCard
             case .sceneLights: sceneLightsCard
+            case .rotateSpeed: rotateSpeedCard
             case .verifyMethod: verifyMethodCard
             case .background: bgCard
             case .notify: notifyCard
@@ -539,6 +628,57 @@ struct SettingsView: View {
         .buttonStyle(PressableButtonStyle())
     }
 
+    // MARK: 车模转速（v210：四档选档，落点 app.modelRotateSpeed）
+
+    /// 首页车模自转速度选档：关 = 不转、慢 = 0.5×（64 秒一圈）、
+    /// 中 = 1×（32 秒一圈，现行速度）、快 = 2×（16 秒一圈）；
+    /// CarShowcase 同键订阅、经 Coordinator.applyRotateSpeed
+    /// 即时生效。与场景灯光同式点选行
+    private var rotateSpeedCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            rotateOption(id: "off", title: "关", desc: "车模不自动旋转（拖动旋转不受影响）")
+            rotateOption(id: "slow", title: "慢", desc: "64 秒转一圈")
+            rotateOption(id: "medium", title: "中", desc: "32 秒转一圈（一直以来的速度）")
+            rotateOption(id: "fast", title: "快", desc: "16 秒转一圈")
+            Text("只管首页 3D 模型的展示自转，不影响桌面小组件的车图")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.dimText)
+        }
+    }
+
+    private func rotateOption(id: String, title: String, desc: String) -> some View {
+        let selected = rotateSpeed == id
+        return Button {
+            rotateSpeed = id
+        } label: {
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                    Text(desc)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .multilineTextAlignment(.leading)
+                }
+                Spacer()
+                if selected {
+                    Image(systemName: "checkmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(Color.mint)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(selected ? Color.mint.opacity(0.55) : Color.hairline,
+                              lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
     // MARK: 弹窗输入（v205：车牌号码 / 车控密码 / 高德密钥）
 
     /// 打开弹窗：草稿预填现值（车控密码预填钥匙串里已存的，
@@ -569,6 +709,18 @@ struct SettingsView: View {
             }
             PinVault.save(text)
             pinSaved = true
+            // v210：若本次录入是验证方式选择流程发起的（选免密/
+            // 面容时没存 PIN 先录），存好后关弹窗续切模式——
+            // 免密直接切换，面容再当场过一次面容（v187 规则）
+            let pending = pendingModeAfterPin
+            pendingModeAfterPin = nil
+            inputDialog = nil
+            if pending == "face" {
+                evaluateFaceThenSwitch()
+            } else if let pending {
+                verifyMethod = pending
+            }
+            return
         }
         inputDialog = nil
     }
@@ -619,6 +771,13 @@ struct SettingsView: View {
                             Button {
                                 PinVault.delete()
                                 pinSaved = false
+                                // v210：免密/面容都依赖已存 PIN，
+                                // 清掉后不许停留在该方式——回落到
+                                // 密码验证（每次现场输、不依赖预存）
+                                if verifyMethod == "free" || verifyMethod == "face" {
+                                    verifyMethod = "manual"
+                                    verifyReason = "已清除保存的远控密码，验证方式已改为「密码验证」"
+                                }
                                 inputDialog = nil
                             } label: {
                                 Text("清除已存密码")
@@ -1140,26 +1299,92 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 验证方式（v171：控制密码 / 面容 ID 二选一）
+    // MARK: 验证方式（v210 三模式：免密执行 / 密码验证 / 面容 ID）
 
+    /// 取代 v171 两档与原「车控密码」独立行（管理已存 PIN 的
+    /// 能力并入本卡的选择流程）：
+    /// - 免密执行：选时无已存 PIN 先弹 PIN 弹窗录入存好，
+    ///   之后执行走已存 PIN 静默验证、不再询问；
+    /// - 密码验证：直接切换；执行每次现场输 PIN、不读已存
+    ///   （已存留着不删、本方式下不用）；
+    /// - 面容 ID：选时先录 PIN（没存时），再当场过一次系统
+    ///   面容验证——通过才切换落盘，失败/取消/未录入留在原
+    ///   方式并把原因写到设置页验证方式行下方（v187 规则）
     private var verifyMethodCard: some View {
         VStack(alignment: .leading, spacing: 10) {
-            verifyOption(id: "pin", title: "控制密码",
-                         desc: "需要验证时输入车控密码；已在「车控密码」中保存的，自动验证免输入",
+            verifyOption(id: "free", title: "免密执行",
+                         desc: "执行远程操作时用已保存的远控密码自动验证、不再询问；小组件、控制中心与快捷指令在后台同样静默执行",
+                         disabled: false)
+            verifyOption(id: "manual", title: "密码验证",
+                         desc: "每次执行远程操作都现场输入远控密码（与奇瑞汽车 App 里设置的是同一个），不使用已保存的密码；小组件、控制中心与快捷指令在后台无法输密码，会提示改在 App 内执行",
                          disabled: false)
             verifyOption(id: "face", title: "面容 ID",
                          desc: Biometrics.available
-                             ? "需要验证时先过面容，通过后用已保存的车控密码自动完成验证；面容失败可改输密码"
+                             ? "执行时先过面容，通过后用已保存的远控密码自动完成验证，面容失败可改输密码；切换到本方式时会先当场验证一次面容"
                              : "本机未录入面容或不支持面容，暂不可用",
                          disabled: !Biometrics.available)
-            if verifyMethod == "face", !pinSaved {
-                Text("面容模式需要已保存的车控密码：输对一次密码后会自动保存，也可以先在「车控密码」里预存。")
+            if let verifyReason {
+                Text(verifyReason)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Color.redSoft)
+            }
+            if (verifyMethod == "free" || verifyMethod == "face"), !pinSaved {
+                Text("当前方式依赖已保存的远控密码，但本机还没存：重新点一次上方的方式选项，会先让你输入一次密码保存。")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.dimText)
             }
-            Text("小组件、控制中心与快捷指令在后台执行、无法弹面容，仍用已保存的密码自动验证，不受此设置影响。")
+            Text("远控密码只存这台手机的钥匙串里，不上传、不出设备；面容与免密执行都依赖它，密码验证不依赖。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
+        }
+    }
+
+    /// 选方式的统一入口（点选项行调）：需要先录 PIN 的先关
+    /// sheet 再开 PIN 弹窗（弹窗是主页 overlay，盖在 sheet
+    /// 上开不出来），存好后由 saveInputDialog 续切模式
+    private func selectVerifyMethod(_ id: String) {
+        verifyReason = nil
+        switch id {
+        case "manual":
+            pendingModeAfterPin = nil
+            verifyMethod = "manual"
+        case "free":
+            if pinSaved {
+                verifyMethod = "free"
+            } else {
+                pendingModeAfterPin = "free"
+                activeSheet = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    openInputDialog(.pin)
+                }
+            }
+        case "face":
+            guard Biometrics.available else { return }
+            if pinSaved {
+                evaluateFaceThenSwitch()
+            } else {
+                pendingModeAfterPin = "face"
+                activeSheet = nil
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    openInputDialog(.pin)
+                }
+            }
+        default:
+            break
+        }
+    }
+
+    /// 切面容的当场验证（v187 规则）：通过才落盘切换；失败/
+    /// 取消留在原方式，原因写回设置页（verifyReason 同时挂
+    /// 在车辆设置组验证方式行下方与本卡内）
+    private func evaluateFaceThenSwitch() {
+        Task {
+            if await Biometrics.verify(reason: "验证面容以切换到面容 ID 验证方式") {
+                verifyMethod = "face"
+                verifyReason = nil
+            } else {
+                verifyReason = "面容验证未通过（失败或已取消），未切换，仍为「\(verifyMethodName)」"
+            }
         }
     }
 
@@ -1167,7 +1392,7 @@ struct SettingsView: View {
                               disabled: Bool) -> some View {
         let selected = verifyMethod == id
         return Button {
-            if !disabled { verifyMethod = id }
+            if !disabled { selectVerifyMethod(id) }
         } label: {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {

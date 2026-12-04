@@ -59,6 +59,11 @@ enum CarControlExecutor {
     /// 不用它、照旧丢弃，故标 discardableResult 不改既有调用）
     @discardableResult
     private static func authorize(_ sess: Session) async throws -> String {
+        // v210：密码验证方式下快捷指令不许静默用预存 PIN——
+        // 如实失败、指明出路（与扩展 ControlClient 同口径）
+        if VerifyMode.current == "manual" {
+            throw Failure(message: "当前验证方式为「密码验证」，快捷指令无法输入密码，请打开瑞云智行 App 执行，或在设置里改用免密执行 / 面容 ID")
+        }
         guard let pin = PinVault.load() else {
             throw Failure(message: "未预存车控密码，请先打开瑞云智行 App，在设置里预存车控密码")
         }

@@ -13,6 +13,30 @@ struct CheckinInfo: Equatable {
     var message: String?
 }
 
+/// 车控验证方式（v210 三模式，设置页「车辆设置 → 验证方式」）：
+/// UserDefaults 键 app.verifyMethod 存三档——
+/// "free" 免密执行：执行时用 PinVault 已存 PIN 静默验证、不询问；
+/// "manual" 密码验证：每次执行都现场输 PIN，绝不读 PinVault
+/// （已存的留着不删、本方式下不用，后台入口同理见
+/// ControlClient / CarIntents 的诚实失败）；
+/// "face" 面容 ID：执行时先过面容、通过后用已存 PIN 静默验证。
+/// 迁移（v171 旧两档）：旧 "pin"（控制密码）的实际行为就是
+/// 已存 PIN 静默 = 免密语义，映射为 "free"；旧 "face" 不变；
+/// 未设置同旧默认 = "free"
+enum VerifyMode {
+    static let key = "app.verifyMethod"
+    static var current: String {
+        switch UserDefaults.standard.string(forKey: key) {
+        case "face": return "face"
+        case "manual": return "manual"
+        default: return "free"
+        }
+    }
+    /// 静默链（App 内预存验证 + 扩展/快捷指令）可否用已存 PIN：
+    /// 只有密码验证方式禁用
+    static var usesSavedPin: Bool { current != "manual" }
+}
+
 /// 全局状态：调用时机与 Scripting 原型 index.tsx 保持一致
 /// （进 App 自动拉状态、控制成功后自动刷新、PIN 验证后 10 分钟免输）。
 /// 临时输入的 PIN 只在内存中短暂存在、验证完成立即丢弃；车控令牌 同样只存内存。
@@ -792,7 +816,7 @@ final class AppStore: ObservableObject {
         if case .running = doorPhase { return }
         if pinStillValid {
             Task { await executeDoor(lock: lock) }
-        } else if let saved = PinVault.load() {
+        } else if VerifyMode.usesSavedPin, let saved = PinVault.load() {
             pendingLock = lock
             doorPhase = .running("正在验证车控密码…")
             submitSavedPinWithGate(saved)
@@ -817,7 +841,7 @@ final class AppStore: ObservableObject {
         // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeEngine(start: start) }
-        } else if let saved = PinVault.load() {
+        } else if VerifyMode.usesSavedPin, let saved = PinVault.load() {
             pendingEngine = start
             doorPhase = .running("正在验证车控密码…")
             submitSavedPinWithGate(saved)
@@ -848,7 +872,7 @@ final class AppStore: ObservableObject {
         // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeWindow(action) }
-        } else if let saved = PinVault.load() {
+        } else if VerifyMode.usesSavedPin, let saved = PinVault.load() {
             pendingWindow = action
             doorPhase = .running("正在验证车控密码…")
             submitSavedPinWithGate(saved)
@@ -874,7 +898,7 @@ final class AppStore: ObservableObject {
         // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeFindCar() }
-        } else if let saved = PinVault.load() {
+        } else if VerifyMode.usesSavedPin, let saved = PinVault.load() {
             pendingFindCar = true
             doorPhase = .running("正在验证车控密码…")
             submitSavedPinWithGate(saved)
@@ -900,7 +924,7 @@ final class AppStore: ObservableObject {
         // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeTrunk() }
-        } else if let saved = PinVault.load() {
+        } else if VerifyMode.usesSavedPin, let saved = PinVault.load() {
             pendingTrunk = true
             doorPhase = .running("正在验证车控密码…")
             submitSavedPinWithGate(saved)
@@ -927,7 +951,7 @@ final class AppStore: ObservableObject {
         // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeSunroof(op: op, name: name) }
-        } else if let saved = PinVault.load() {
+        } else if VerifyMode.usesSavedPin, let saved = PinVault.load() {
             pendingSunroof = (op, name)
             doorPhase = .running("正在验证车控密码…")
             submitSavedPinWithGate(saved)
@@ -1032,7 +1056,7 @@ final class AppStore: ObservableObject {
         // 分发在各 execute* 内的 channel 分支（与 executeDoor 同构）
         if pinStillValid {
             Task { await executeAir(orders, label: label) }
-        } else if let saved = PinVault.load() {
+        } else if VerifyMode.usesSavedPin, let saved = PinVault.load() {
             pendingAirOrders = orders
             pendingAirLabel = label
             doorPhase = .running("正在验证车控密码…")
@@ -1057,14 +1081,14 @@ final class AppStore: ObservableObject {
         pinError = nil
     }
 
-    /// 预存 PIN 的验证入口（v171）：验证方式（设置 app.verifyMethod）
-    /// 为面容且本机面容可用时，先过面容——通过才静默提交预存 PIN，
+    /// 预存 PIN 的验证入口（v171 建 / v210 三模式）：验证方式为
+    /// 面容且本机面容可用时，先过面容——通过才静默提交预存 PIN，
     /// 失败/取消回退弹 PIN sheet 手动输入（各 request* 入口的挂起
-    /// 指令原样保留，sheet 提交后照常续跑）；控制密码方式与旧行为
-    /// 一致，直接静默提交
+    /// 指令原样保留，sheet 提交后照常续跑）；免密执行直接静默
+    /// 提交。密码验证方式根本到不了这里（各 perform* 的预存
+    /// 分支已被 VerifyMode.usesSavedPin 挡下、直接弹 sheet）
     private func submitSavedPinWithGate(_ saved: String) {
-        let method = UserDefaults.standard.string(forKey: "app.verifyMethod") ?? "pin"
-        guard method == "face", Biometrics.available else {
+        guard VerifyMode.current == "face", Biometrics.available else {
             Task { await submitPin(saved, silent: true) }
             return
         }
@@ -1096,10 +1120,10 @@ final class AppStore: ObservableObject {
             jtwUntil = Date().addingTimeInterval(TimeInterval(r.expiresIn) / 1000 - 30)
             pinVerified = true
             // v171：面容模式下手动输对一次即预存 PIN，之后走面容+
-            // 静默验证、不必每次手输；控制密码模式不自动预存（预存
-            // 仍由设置页「车控密码」主动保存，语义不变）
-            if !silent,
-               UserDefaults.standard.string(forKey: "app.verifyMethod") == "face" {
+            // 静默验证、不必每次手输；免密/密码验证两方式不自动
+            // 预存（免密的预存由设置页验证方式选择流程主动保存、
+            // 密码验证压根不用预存，语义不变）
+            if !silent, VerifyMode.current == "face" {
                 PinVault.save(pin)
             }
             pinSheetPresented = false

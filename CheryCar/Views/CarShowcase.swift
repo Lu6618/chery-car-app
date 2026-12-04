@@ -42,6 +42,10 @@ struct CarShowcase: View {
     /// 默认 2 = 现状（环境光 + 主方向光）；经 SceneCarView 下发
     /// Coordinator.applyLightCount，即时生效；只管外观页，内饰页不走
     @AppStorage("app.lightCount") private var lightCount = 3
+    /// 车模转速（v210，设置页「车模设置」四档）：off / slow /
+    /// medium / fast，默认 medium = 现行 32 秒一圈；经 SceneCarView
+    /// 下发 Coordinator.applyRotateSpeed，即时生效
+    @AppStorage("app.modelRotateSpeed") private var rotateSpeed = "medium"
     /// 组件车模姿态（v140，设置页「车模姿态」拖定）：方位 / 俯仰增量，
     /// 默认 (0, 0) = 组件车图出厂取景；经 SceneCarView 透传给离屏
     /// 渲染，首页展示相机不受影响
@@ -115,6 +119,7 @@ struct CarShowcase: View {
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
                              appearance: appearance,
                              lightCount: lightCount,
+                             rotateSpeed: rotateSpeed,
                              widgetPoseYaw: widgetPoseYaw,
                              widgetPosePitch: widgetPosePitch,
                              demoState: demoState,
@@ -334,6 +339,10 @@ private struct SceneCarView: UIViewRepresentable {
     /// 灯光设置（v138；app.lightCount，1/2/3，默认 2 = 现状）：updateUIView
     /// 下发 Coordinator.applyLightCount，即时切换外观光照的灯数量
     var lightCount: Int = 3
+    /// 车模转速（v210；app.modelRotateSpeed 四档 off/slow/medium/
+    /// fast）：makeUIView 注入初值、updateUIView 下发
+    /// Coordinator.applyRotateSpeed，即时切换自转速度
+    var rotateSpeed: String = "medium"
     /// 组件车模姿态（v140；app.widgetPoseYaw / app.widgetPosePitch，
     /// 设置页「车模姿态」拖定）：只影响小组件车图的离屏渲染机位，
     /// 首页相机不走这里；updateUIView 透传渲染去重，角度变了才重渲
@@ -396,6 +405,7 @@ private struct SceneCarView: UIViewRepresentable {
         context.coordinator.attach(view: view)
         // v153：按实际所载模型给 Coordinator 定车型（rig 门控的依据）
         context.coordinator.modelKind = kind
+        context.coordinator.rotateSpeed = rotateSpeed
         context.coordinator.onDemoRequest = onTwoFingerDoubleTap
         context.coordinator.onModelTap = onModelTap
 
@@ -495,16 +505,15 @@ private struct SceneCarView: UIViewRepresentable {
 
         // 镜面反射地面（Lu v33 要求，展厅倒影效果）：SCNFloor 实时反射车身，反射随距离衰减；
         // 地面色跟随用户自选背景色，与页面无缝一体。从车底下方看时地板单面剔除，不挡底盘视角。
-        // v206：PRO 地板反射关回 v204 口径——v205 按 Lu 定给
-        // PRO 恢复了 0.45 实时反射，真机「切 PRO 打开就闪退、
-        // 防砖不触发」（审计判断：崩在 commit 后渲染期、标记
-        // 已清，与导入楔死是两种死法），二分修复先关反射：
-        // PRO = 0、其余车型维持 0.45；PRO 的接地感改回车底静
-        // 态阴影斑（见 preparePivot）。PRO 的静态渲染规格（AA
-        // 关 + 分辨率钳 2.0，v204）保留不动（applyBackground
-        // 里的同名赋值已同步分流）
+        // v206：PRO 地板反射曾临时关回 0（二分排障避险）；
+        // v210：三份 .ips 已定案闪退真凶是玻璃贴图 CGImage
+        // 直包（v208 已修）、与反射无关——PRO 反射无罪回开，
+        // 三车型统一 0.45、与艾瑞泽8 完全同口径；PRO 同时
+        // 不再挂静态阴影斑（见 preparePivot）。PRO 的静态
+        // 渲染规格（AA 关 + 分辨率钳 2.0，v204）保留不动
+        //（applyBackground 里的同名赋值已同步统一）
         let floorGeo = SCNFloor()
-        floorGeo.reflectivity = kind == .arrizo8pro ? 0 : 0.45
+        floorGeo.reflectivity = 0.45
         floorGeo.reflectionFalloffStart = 1.5
         floorGeo.reflectionFalloffEnd = 8
         floorGeo.firstMaterial?.diffuse.contents = bg
@@ -568,6 +577,8 @@ private struct SceneCarView: UIViewRepresentable {
         uiView.scene?.lightingEnvironment.intensity = Self.envIntensity(bg)
         // 灯光设置（v138）：灯数量变化即时落到场景（Coordinator 按值去重）
         context.coordinator.applyLightCount(lightCount)
+        // 车模转速（v210）：档位变化即时落到自转动作（Coordinator 按值去重）
+        context.coordinator.applyRotateSpeed(rotateSpeed)
         // 空调面板开合对账（v114）：场景单击的落法由 Coordinator
         // .handleTap 按此分流（开 = 收面板、关 = 切换控制层）
         context.coordinator.acPanelOpen = acPanelOpen
@@ -1438,6 +1449,13 @@ private struct SceneCarView: UIViewRepresentable {
         var topNode: SCNNode?
         var rimNode: SCNNode?
         var appliedLightCount = -1
+        /// 车模转速（v210）：当前档位 raw（off/slow/medium/fast，
+        /// makeUIView 注入、applyRotateSpeed 更新）与「自转应转」
+        /// 记账——startAutoRotate 置真、手势拖动置假（松手经
+        /// startAutoRotate 恢复）；档位切换时据此决定是否当场
+        /// 重启自转动作
+        var rotateSpeed: String = "medium"
+        private var spinWanted = false
         private var yaw: Float = 0
         private var lastPanEnd: Date = .distantPast
         /// 开场驶入（Lu v40）：启动动画结束后车从右侧驶入，停稳才开始自转；只播一次
@@ -1644,11 +1662,10 @@ private struct SceneCarView: UIViewRepresentable {
             setupModelState(pivot)
             // v172 接地阴影（与旧管线同制同位：rig/材质管线
             // 之后挂 pivot，不进任何收集口径）
-            // v206：PRO 恢复挂载阴影斑（撤销 v205 的跳过）——
-            // PRO 地板反射已关回 0（见 makeUIView），接地感改
-            // 由这块静态阴影斑承担，与 v204 口径一致；三车型
-            // 同制同位
-            do {
+            // v210：PRO 跳过阴影斑——其地板实时反射已回开
+            //（v208 修掉真凶后与艾瑞泽8 对齐），接地感由反射
+            // 承担、不再叠静态斑；艾瑞泽8/瑞虎8 维持原样
+            if modelKind != .arrizo8pro {
                 let shadowMat = SCNMaterial()
                 shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
                 shadowMat.lightingModel = .constant
@@ -2338,7 +2355,7 @@ private struct SceneCarView: UIViewRepresentable {
         private var appliedBgColor: UIColor?
 
         /// 背景应用：scene.background = 所选背景色，SCNFloor 纯色 diffuse
-        /// + reflectivity 按车型分流（PRO = 0、其余 0.45，v206 关回 PRO 反射）、不透明（即 v86 的 flat 口径）；lightingModel
+        /// + reflectivity 三车型统一 0.45（v210：PRO 反射回开，见 makeUIView 注）、不透明（即 v86 的 flat 口径）；lightingModel
         /// 恒 .constant（地板创建时即此值，v35 定版：地面不吃光照、恒定
         /// 色 = 背景色，不拉地平线色块）
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
@@ -2375,10 +2392,9 @@ private struct SceneCarView: UIViewRepresentable {
             floorMat?.lightingModel = .constant
             floorMat?.diffuse.contents = bg
             floorMat?.transparency = 1
-            // v206：与 makeUIView 的地板创建同口径——按车型
-            // 分流：PRO = 0（关实时反射，回 v204 口径），
-            // 其余车型维持 0.45
-            floor?.reflectivity = modelKind == .arrizo8pro ? 0 : 0.45
+            // v210：与 makeUIView 的地板创建同口径——三车型
+            // 统一 0.45（PRO 反射回开，.ips 已证与闪退无关）
+            floor?.reflectivity = 0.45
         }
 
         /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建
@@ -2401,10 +2417,42 @@ private struct SceneCarView: UIViewRepresentable {
             return SceneCarView.proPlateImage(text: text, base: base)
         }
 
-        /// 横向 360° 自动旋转（32 秒一圈，只转 yaw，永远看不到车底）
+        /// 转速档位 → 速度倍率（v210）：medium = 1× = 现行
+        /// 32 秒一圈；slow = 0.5×（64 秒）、fast = 2×（16 秒）、
+        /// off = 0（不转）
+        static func rotateFactor(_ raw: String) -> Double {
+            switch raw {
+            case "off": return 0
+            case "slow": return 0.5
+            case "fast": return 2
+            default: return 1
+            }
+        }
+
+        /// 横向 360° 自动旋转（只转 yaw，永远看不到车底）：
+        /// 一圈时长 = 32 秒 / 当前转速倍率；off 档只记账不挂动作
         func startAutoRotate(_ pivot: SCNNode) {
-            let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0, duration: 32)
+            spinWanted = true
+            let factor = Self.rotateFactor(rotateSpeed)
+            guard factor > 0 else {
+                pivot.removeAction(forKey: "spin")
+                return
+            }
+            let spin = SCNAction.rotateBy(x: 0, y: .pi * 2, z: 0,
+                                          duration: 32 / factor)
             pivot.runAction(SCNAction.repeatForever(spin), forKey: "spin")
+        }
+
+        /// 转速档位下发（v210，updateUIView 调用）：按值去重；
+        /// 自转应转且不在手势中时当场以新档重启动作（rotateBy
+        /// 是相对旋转，重启不跳角度）；手势中只记账，松手
+        /// startAutoRotate 自然按新档起转
+        func applyRotateSpeed(_ raw: String) {
+            guard raw != rotateSpeed else { return }
+            rotateSpeed = raw
+            guard let pivot = carPivot, spinWanted,
+                  !cameraGestureActive else { return }
+            startAutoRotate(pivot)
         }
 
         /// 开场驶入准备：启动动画还在播时等它结束的广播；已结束（如登录后才进首页）直接播
@@ -2727,6 +2775,7 @@ private struct SceneCarView: UIViewRepresentable {
             switch g.state {
             case .began:
                 cameraGestureActive = true
+                spinWanted = false
                 pivot.removeAction(forKey: "spin")
                 cancelIntro(pivot)
                 yaw = pivot.eulerAngles.y

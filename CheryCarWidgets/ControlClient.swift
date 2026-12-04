@@ -49,6 +49,10 @@ enum WidgetCarClient {
         /// v161：PIN 链车控密码校验的 platform 参数（镜像
         /// 缺失时默认 1，与主 App 老会话默认同口径）
         var platform: Int = 1
+        /// v210：验证方式镜像（主 App 设置页同步；缺失 = 旧镜像，
+        /// 按非密码验证方式处理、静默验证原样）。"manual" =
+        /// 密码验证——后台无法现场输 PIN，authorize 直接诚实失败
+        var verifyMode: String = ""
     }
 
     struct Failure: Error, LocalizedError {
@@ -117,7 +121,8 @@ enum WidgetCarClient {
         let platform = (obj[K.platform] as? NSNumber)?.intValue ?? 1
         return Creds(sdkToken: sdk, asdId: s(K.asdId), dtspId: dtsp,
                      vin: vin, pin: pin.isEmpty ? nil : pin, phone: phone,
-                     channel: s(K.channel), platform: platform)
+                     channel: s(K.channel), platform: platform,
+                     verifyMode: s("verifyMode"))
     }
 
     private static func requireCreds() throws -> Creds {
@@ -277,6 +282,11 @@ enum WidgetCarClient {
     /// ASC 线的 vc 请求要带 x-rc-pwd，故 run() 把它透传给命令体
     @discardableResult
     private static func authorize(_ c: Creds) async throws -> String {
+        // v210：密码验证方式下后台不许静默用镜像 PIN（该方式的
+        // 语义就是每次现场输）——如实失败、指明出路，不假装执行
+        if c.verifyMode == "manual" {
+            throw Failure(message: "当前验证方式为「密码验证」，后台无法输入密码，请打开瑞云智行 App 执行，或在设置里改用免密执行 / 面容 ID")
+        }
         guard let pin = c.pin, !pin.isEmpty else {
             throw Failure(message: "未预存车控密码，请先打开瑞云智行 App 在设置里预存")
         }

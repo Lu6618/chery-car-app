@@ -83,6 +83,18 @@ enum SharedCreds {
         write(d)
     }
 
+    /// 同步验证方式（v210 三模式）：扩展侧 authorize 据此分流——
+    /// "manual"（密码验证）时后台不许静默用镜像 PIN、改走诚实
+    /// 失败；其余方式（含字段缺失的旧镜像）维持静默验证原样。
+    /// 键名 "verifyMode" 与 ControlClient.loadCreds 对齐（非敏感
+    /// 字段，不走 K 混淆键）；同步点在设置页（迁移回填 + 每次
+    /// 切换），与 PIN 镜像同为读-改-写、保留其余字段
+    static func syncVerifyMode(_ mode: String) {
+        var d = read()
+        d["verifyMode"] = mode
+        write(d)
+    }
+
     /// 清空整个镜像（退出登录时调用，绝不留残凭据给扩展；
     /// v160：组与钥匙串兜底两边都清）
     static func clearAll() {
