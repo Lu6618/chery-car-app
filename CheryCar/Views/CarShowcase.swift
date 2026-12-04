@@ -564,9 +564,15 @@ private struct SceneCarView: UIViewRepresentable {
             || context.coordinator.appliedPaint?.isEqual(paint) != true {
             context.coordinator.reapplyAppearance(paint: paint, appearance: appearance)
         }
-        // 车牌号被改动时，前后牌照图集同步重绘
+        // 车牌号被改动时，前后牌照同步重绘（v203：PRO 走自家
+        // 车牌贴图通道、底图是导入时缓存的原贴图；其余车型
+        // 走图集通道）
         if context.coordinator.currentPlate != plate {
-            if let img = Self.plateAtlasImage(plate) {
+            if context.coordinator.modelKind == .arrizo8pro {
+                if let img = context.coordinator.proPlateImage(text: plate) {
+                    for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
+                }
+            } else if let img = Self.plateAtlasImage(plate) {
                 for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
             }
             context.coordinator.currentPlate = plate
@@ -839,6 +845,172 @@ private struct SceneCarView: UIViewRepresentable {
         return mats
     }
 
+    // MARK: PRO 精修（v203：玻璃透度 / 自绘车牌）
+
+    /// 材质贴图内容取图（USD 导入后 diffuse.contents 一般是
+    /// UIImage；CGImage 兜底包一层）
+    static func image(fromContents contents: Any?) -> UIImage? {
+        if let img = contents as? UIImage { return img }
+        if let cg = contents as? CGImage { return UIImage(cgImage: cg) }
+        return nil
+    }
+
+    /// PRO 玻璃透度对齐（v203）：Lu 反馈 PRO 玻璃太透。实测
+    /// 数据：PRO 玻璃贴图（T_Ext_Glass.png 256²）alpha 均值
+    /// 0.645、分布 0.22–0.95（离线实测）；艾瑞泽8 玻璃是
+    /// 0.92 不透明的近黑膜（applyAppearance 玻璃分支定版：
+    /// diffuse 近黑 + transparency 0.92 + .aOne）。本函数只
+    /// 动透度：把 PRO 贴图的 alpha 重映射到均值 0.92（图内
+    /// 分布即 alpha 用法原样保留），diffuse 与 transparent
+    /// 两处同换（导入器把 alpha 落在哪条通道上不确定，两边
+    /// 同图才确定生效）；transparency 标量归 1、模式对齐
+    /// .aOne。贴图 RGB、金属度 0.8 / 粗糙度 0 等作者参数
+    /// 一律不动
+    static func applyProGlassOpacity(to mat: SCNMaterial) {
+        if let img = image(fromContents: mat.diffuse.contents),
+           let remapped = proGlassRemappedImage(img) {
+            mat.diffuse.contents = remapped
+            mat.transparent.contents = remapped
+        }
+        mat.transparency = 1.0
+        mat.transparencyMode = .aOne
+    }
+
+    private static var proGlassCache: (source: UIImage, result: UIImage)?
+
+    /// 玻璃 alpha 仿射重映射 a' = k·a + (1−k)：k 按源图实测
+    /// 均值现解、使映射后均值 = 0.92（源均值 0.645 时
+    /// k ≈ 0.225，映射后 alpha 带 0.82–0.99，分布形状不
+    /// 变）；均值已 ≥ 0.92 时原样返回。RGB 按 a'/a 同步缩
+    /// 放——预乘空间里保持未预乘颜色不变。结果按源图实例
+    /// 缓存（同一模型只算一次）
+    static func proGlassRemappedImage(_ src: UIImage) -> UIImage? {
+        if let cache = proGlassCache, cache.source === src { return cache.result }
+        guard let cg = src.cgImage else { return nil }
+        let w = cg.width, h = cg.height
+        guard w > 0, h > 0 else { return nil }
+        let bytesPerRow = w * 4
+        var pixels = [UInt8](repeating: 0, count: bytesPerRow * h)
+        guard let ctx = CGContext(data: &pixels, width: w, height: h,
+                                  bitsPerComponent: 8, bytesPerRow: bytesPerRow,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var sum = 0.0
+        for i in stride(from: 3, to: pixels.count, by: 4) { sum += Double(pixels[i]) }
+        let mean = sum / Double(w * h) / 255.0
+        guard mean > 0.01, mean < 0.92 else { return src }
+        let k = min(max((1 - 0.92) / (1 - mean), 0.05), 1)
+        let lift = (1 - k) * 255
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let a = Double(pixels[i + 3])
+            let na = k * a + lift
+            if a > 0.5 {
+                let s = na / a
+                pixels[i] = UInt8(min(255, Double(pixels[i]) * s))
+                pixels[i + 1] = UInt8(min(255, Double(pixels[i + 1]) * s))
+                pixels[i + 2] = UInt8(min(255, Double(pixels[i + 2]) * s))
+            }
+            pixels[i + 3] = UInt8(na.rounded())
+        }
+        guard let outCG = ctx.makeImage() else { return nil }
+        let result = UIImage(cgImage: outCG)
+        proGlassCache = (src, result)
+        return result
+    }
+
+    /// PRO 原车牌贴图（底图）缓存：同一模型文件只取一次，
+    /// 后续重绘（车牌号变更）都以它为底，不在已画图上叠画
+    private static var proPlateBaseCache: UIImage?
+
+    /// 从模型树里取 PRO 车牌原贴图（M_Ext_Plate 材质的
+    /// diffuse）；缓存命中直接返回
+    static func proPlateBaseImage(from root: SCNNode) -> UIImage? {
+        if let cached = proPlateBaseCache { return cached }
+        var found: UIImage?
+        root.enumerateChildNodes { node, _ in
+            guard found == nil, let geo = node.geometry else { return }
+            for mat in geo.materials
+            where (mat.name ?? "").lowercased().contains("m_ext_plate") {
+                if let img = image(fromContents: mat.diffuse.contents) {
+                    found = img
+                }
+            }
+        }
+        if let found { proPlateBaseCache = found }
+        return found
+    }
+
+    /// 在 PRO 原车牌贴图上画号牌字（512×512 图像空间）：
+    /// 黄牌区 x 4–506 / y 182–327，左侧奇瑞标区（x≈55–165）
+    /// 保留，字画在标右侧空区——黑字加粗、自适应字号，与原
+    /// 图集自绘牌同一号牌来源（SceneCarView 的 plate 入参）。
+    /// 方向：原贴图在图像空间里上下颠倒（v202 文件侧把 UV
+    /// 按 USD 约定翻正、采样后车上正读；原「懂车帝」字在图
+    /// 像空间即垂直镜像，离线实证），故字先绕字区中心做垂
+    /// 直镜像再落图（与艾瑞泽8 后牌同款），车上才是正的
+    static func proPlateImage(text: String, base: UIImage) -> UIImage {
+        let size = CGSize(width: 512, height: 512)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { ctx in
+            base.draw(in: CGRect(origin: .zero, size: size))
+            let display = text.isEmpty ? "苏U·5WX81" : text
+            let rect = CGRect(x: 178, y: 190, width: 320, height: 129)
+            let cg = ctx.cgContext
+            cg.saveGState()
+            cg.translateBy(x: rect.midX, y: rect.midY)
+            cg.scaleBy(x: 1, y: -1)
+            cg.translateBy(x: -rect.midX, y: -rect.midY)
+            var fontSize: CGFloat = 92
+            var attrs: [NSAttributedString.Key: Any] = [:]
+            var textSize = CGSize.zero
+            while fontSize > 24 {
+                attrs = [.font: UIFont.systemFont(ofSize: fontSize, weight: .bold),
+                         .foregroundColor: UIColor.black]
+                textSize = NSAttributedString(string: display, attributes: attrs).size()
+                if textSize.width <= rect.width - 16,
+                   textSize.height <= rect.height - 10 { break }
+                fontSize -= 6
+            }
+            NSAttributedString(string: display, attributes: attrs)
+                .draw(at: CGPoint(x: rect.midX - textSize.width / 2,
+                                  y: rect.midY - textSize.height / 2))
+            cg.restoreGState()
+        }
+    }
+
+    /// PRO 自绘车牌落地：找到两个车牌几何（材质名
+    /// M_Ext_Plate；前 = Body_Plate 下、后 = Trunk_Body 动
+    /// 画组内），把它们的车牌材质换成「原贴图 + 号牌字」的
+    /// 新材质——只换材质，节点与变换一律不动（后牌随后备
+    /// 箱动画组照常开合）。返回换好的材质，供车牌号变更时
+    /// 重绘（updateUIView 经 Coordinator.proPlateImage 以
+    /// 缓存底图重画、只换 diffuse.contents）
+    static func applyProPlateTexture(to pivot: SCNNode, text: String) -> [SCNMaterial] {
+        guard let base = proPlateBaseImage(from: pivot) else { return [] }
+        let drawn = proPlateImage(text: text, base: base)
+        var mats: [SCNMaterial] = []
+        pivot.enumerateChildNodes { node, _ in
+            guard let geo = node.geometry,
+                  geo.materials.contains(where: {
+                      ($0.name ?? "").lowercased().contains("m_ext_plate")
+                  }) else { return }
+            let cloned = geo.materials.map { src -> SCNMaterial in
+                let m = src.copy() as! SCNMaterial
+                if (m.name ?? "").lowercased().contains("m_ext_plate") {
+                    m.diffuse.contents = drawn
+                    m.multiply.contents = UIColor.white // 牌照不随车漆染色
+                }
+                return m
+            }
+            geo.materials = cloned
+            mats.append(contentsOf: cloned)
+        }
+        return mats
+    }
+
     // MARK: 程序生成贴图（环境 / 地面 / 接触阴影）
 
     private static func gradientImage(size: CGSize, stops: [(CGFloat, UIColor)]) -> UIImage {
@@ -973,6 +1145,35 @@ private struct SceneCarView: UIViewRepresentable {
         /// （手势自己按 rest 基准写，lift 是 pos/target 等量平移、
         /// 相对偏移不变，手势写出的相机自动跟随漂移，不打架）
         private var cameraGestureActive = false
+        /// PRO 交互降载（v203）：手势进行中计数（拖动与捏合可
+        /// 同时在场，计数归零才恢复渲染规格）
+        private var interactionCount = 0
+        /// 降载前存下的视图分辨率系数（恢复用）
+        private var savedContentScale: CGFloat = 0
+
+        /// 手势开始（v203，仅 PRO）：手势期掉帧的主账是渲染
+        /// 填充——430k 面 × 全屏原生 3x 分辨率 × MSAA 4X（每
+        /// 帧多采样渲染 + resolve）。手势期关抗锯齿、分辨率
+        /// 钳到 2x（像素量降到约 44%），运动中肉眼几乎无感；
+        /// 松手即恢复，静止画质一字不动。其余车型不进此路、
+        /// 手感原样
+        private func beginInteractionRenderMode() {
+            guard modelKind == .arrizo8pro else { return }
+            interactionCount += 1
+            guard interactionCount == 1, let view = scnView else { return }
+            savedContentScale = view.contentScaleFactor
+            view.antialiasingMode = .none
+            view.contentScaleFactor = min(savedContentScale, 2.0)
+        }
+
+        /// 手势结束（v203，仅 PRO）：恢复 MSAA 4X 与原分辨率
+        private func endInteractionRenderMode() {
+            guard modelKind == .arrizo8pro else { return }
+            interactionCount = max(0, interactionCount - 1)
+            guard interactionCount == 0, let view = scnView else { return }
+            view.antialiasingMode = .multisampling4X
+            if savedContentScale > 0 { view.contentScaleFactor = savedContentScale }
+        }
         /// 手势松手恢复事务（SCNTransaction 0.55 / 0.35s）的截止
         /// 时刻：此前平滑器不写相机，免得逐帧落位与事务动画抢相机
         private var cameraRestoreUntil: TimeInterval = 0
@@ -1256,8 +1457,12 @@ private struct SceneCarView: UIViewRepresentable {
             capturePristine(pivot)
             let paintMats = rebuildAppearance(pivot, paint: paint,
                                               appearance: appearance)
-            let plateMats = SceneCarView.applyPlateTexture(to: pivot,
-                                                           text: plate)
+            // v203：PRO 的车牌是独立 prim + 自带贴图（无
+            // chepai 节点、图集通道零命中），走 PRO 专用通
+            // 道；其余车型沿用图集通道
+            let plateMats = modelKind == .arrizo8pro
+                ? SceneCarView.applyProPlateTexture(to: pivot, text: plate)
+                : SceneCarView.applyPlateTexture(to: pivot, text: plate)
             setupModelState(pivot)
             // v172 接地阴影（与旧管线同制同位：rig/材质管线
             // 之后挂 pivot，不进任何收集口径）
@@ -1438,6 +1643,7 @@ private struct SceneCarView: UIViewRepresentable {
             switch g.state {
             case .began:
                 cameraGestureActive = true
+                beginInteractionRenderMode()
             case .changed:
                 // v196 移回 v193 的解法：放大上限改按车体真实包围盒解
                 // （safePinchFactor）。v27 的朝向公式（半长 2.2 / 半宽
@@ -1458,6 +1664,7 @@ private struct SceneCarView: UIViewRepresentable {
                 Self.setCamera(cam, position: p, target: restTarget, up: restUp)
             case .ended, .cancelled, .failed:
                 cameraGestureActive = false
+                endInteractionRenderMode()
                 cameraRestoreUntil = CACurrentMediaTime() + 0.35
                 SCNTransaction.begin()
                 SCNTransaction.animationDuration = 0.35
@@ -1647,9 +1854,13 @@ private struct SceneCarView: UIViewRepresentable {
             // 套到官方材质名上会误染（Car_Int / Car_Leather 含
             // "car" 会被车漆分支抢走、M_Ext_Wheel 会被轮毂分支
             // 抹掉贴图、M_Ext_CarShadow 的地面阴影会被写成不
-            // 透明车漆）。PRO 的车漆 / 玻璃 / 内饰一律用官方
-            // GLB 转换的原始材质，paintMaterials 恒空
-            guard modelKind != .arrizo8pro else { return [] }
+            // 透明车漆）。
+            // v203：PRO 改走精修分支（rebuildProAppearance）：
+            // 只开车漆染色与玻璃透度两处，其余官方材质仍整组
+            // 保真；内饰等其余部分一律用官方 GLB 转换的原始材质
+            if modelKind == .arrizo8pro {
+                return rebuildProAppearance(root, paint: paint)
+            }
             var paintMats: [SCNMaterial] = []
             for node in geometryNodes(root) {
                 guard let geo = node.geometry,
@@ -1681,6 +1892,47 @@ private struct SceneCarView: UIViewRepresentable {
             }
             // 氛围灯光带跟随最新外观/覆盖状态收尾（光带未建时内部 no-op）
             updateAmbientStrips()
+            return paintMats
+        }
+
+        /// PRO 外观精修（v203）：在 v199「官方材质整组保真」
+        /// 的底线上只开两处——
+        /// ① 车漆 M_Ext_Paint：以 pristine 副本为底，只把
+        /// diffuse 换成用户所选漆色（与艾瑞泽8 同一来源：
+        /// app.paintChoice， 经 SceneCarView 的 paint 入参到
+        /// 此）；AO（occlusion 通道）、金属度 0.438 / 粗糙度
+        /// 0.359 / 清漆 0.55 全部留在副本上原样不动；
+        /// ② 玻璃 M_Ext_Glass：以 pristine 副本为底，只重映射
+        /// 其自带贴图的 alpha 把整体透度抬到艾瑞泽8 的观感
+        /// 带（见 SceneCarView.applyProGlassOpacity）；贴图本
+        /// 体、alpha 的图内分布、金属度 0.8 / 粗糙度 0 等作
+        /// 者参数不动。
+        /// 其余材质一律 pristine 原样复制换新（重建式、无累
+        /// 积状态，与非 PRO 同纪律）；车牌几何整跳过（材质
+        /// 归 applyProPlateTexture，同艾瑞泽8 的 chepai 口
+        /// 径）。返回车漆材质（paintMaterials 同口径记账）
+        @discardableResult
+        func rebuildProAppearance(_ root: SCNNode, paint: UIColor) -> [SCNMaterial] {
+            var paintMats: [SCNMaterial] = []
+            for node in geometryNodes(root) {
+                guard let geo = node.geometry,
+                      let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
+                if pristine.contains(where: {
+                    ($0.name ?? "").lowercased().contains("m_ext_plate")
+                }) { continue }
+                let fresh = pristine.map { src -> SCNMaterial in
+                    let m = src.copy() as! SCNMaterial
+                    let name = (m.name ?? "").lowercased()
+                    if name.contains("m_ext_paint") {
+                        m.diffuse.contents = paint
+                        paintMats.append(m)
+                    } else if name.contains("m_ext_glass") {
+                        SceneCarView.applyProGlassOpacity(to: m)
+                    }
+                    return m
+                }
+                geo.materials = fresh
+            }
             return paintMats
         }
 
@@ -1908,6 +2160,16 @@ private struct SceneCarView: UIViewRepresentable {
             paintMaterials = rebuildAppearance(pivot, paint: paint, appearance: appearance)
             appliedPaint = paint
             appliedAppearance = appearance
+        }
+
+        /// PRO 车牌号变更重绘（v203，updateUIView 调用）：底图
+        /// 取导入时缓存的原贴图（applyProPlateTexture 已填
+        /// 缓存），重画后由调用方写回 plateMaterials 的
+        /// diffuse.contents
+        func proPlateImage(text: String) -> UIImage? {
+            guard let pivot = carPivot,
+                  let base = SceneCarView.proPlateBaseImage(from: pivot) else { return nil }
+            return SceneCarView.proPlateImage(text: text, base: base)
         }
 
         /// 横向 360° 自动旋转（32 秒一圈，只转 yaw，永远看不到车底）
@@ -2236,11 +2498,13 @@ private struct SceneCarView: UIViewRepresentable {
             switch g.state {
             case .began:
                 cameraGestureActive = true
+                beginInteractionRenderMode()
                 pivot.removeAction(forKey: "spin")
                 cancelIntro(pivot)
                 yaw = pivot.eulerAngles.y
             case .ended, .cancelled, .failed:
                 cameraGestureActive = false
+                endInteractionRenderMode()
                 cameraRestoreUntil = CACurrentMediaTime() + 0.55
                 lastPanEnd = Date()
                 startAutoRotate(pivot)
@@ -3375,6 +3639,11 @@ enum WidgetCarRender {
             pivot.scale = SCNVector3(base, base * 0.93, base * 1.04)
         }
         _ = SceneCarView.applyPlateTexture(to: pivot, text: plate)
+        // v203：PRO 无 chepai 节点、上面的图集通道零命中，
+        // 组件车图走 PRO 专用车牌通道补一刀（与首页同图）
+        if kind == .arrizo8pro {
+            _ = SceneCarView.applyProPlateTexture(to: pivot, text: plate)
+        }
         scene.rootNode.addChildNode(pivot)
         let cam = SCNNode()
         cam.camera = SCNCamera()

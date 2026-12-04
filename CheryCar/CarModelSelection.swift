@@ -27,20 +27,21 @@ enum CarModelKind: String, CaseIterable {
 
     /// CDN 期望字节数（下载落盘与缓存命中的双重校验值，与图床仓
     /// 里实际文件逐字节对齐：arrizo8 10,991,055；tiggo8
-    /// 8,331,755；arrizo8pro 14,418,379——v199 换装官方 GLB 全量
+    /// 8,331,755；arrizo8pro 14,405,131——v199 换装官方 GLB 全量
     /// 直转版（未减面），v201 覆写 subdivisionScheme 修复版
     /// （全部 mesh 补写 =none，治导入楔死），v202 再覆写 v2：
     /// 全部 UV 做 V 翻转（glTF 与 USD 的 V 原点约定相反、直转
     /// 时漏翻，全车贴图曾上下颠倒采样——车漆鬼影/车牌倒置/
     /// 明暗错位同根）+ 删除把包围盒撑到 8.18m 的地面阴影面
     /// prim（车体真实包围盒 2.110×1.498×4.779m，归一化显示随
-    /// 之放大）；面数 430,498、17 个动画组与本地变换、剩余
-    /// 17 张贴图与源 GLB 逐项校验一致）
+    /// 之放大）；v203 再覆写 v3：仅车牌贴图抹掉「懂车帝」
+    /// 三字（其余条目与 v2 逐字节一致）；面数 430,498、17 个
+    /// 动画组与本地变换、剩余贴图与源 GLB 逐项校验一致）
     var expectedBytes: Int {
         switch self {
         case .arrizo8: return 10_991_055
         case .tiggo8: return 8_331_755
-        case .arrizo8pro: return 14_418_379
+        case .arrizo8pro: return 14_405_131
         }
     }
 
@@ -56,55 +57,6 @@ enum CarModelKind: String, CaseIterable {
         [remoteURL,
          URL(string: "https://raw.githubusercontent.com/Lu6618/tubiao/main/file/\(cacheFileName)")!,
          URL(string: "https://cdn.jsdelivr.net/gh/Lu6618/tubiao@main/file/\(cacheFileName)")!]
-    }
-
-    // MARK: 素材授权（署名要素：作品名 / 原页 / 改动说明）
-
-    /// 原始作品名（艾瑞泽8 / 瑞虎8 = Sketchfab 作品名；
-    /// 8 PRO = 奇瑞官方车模）
-    var workName: String {
-        switch self {
-        case .arrizo8: return "2023 Chery Arrizo 8 290T"
-        case .tiggo8: return "Chery Tiggo 8 2025"
-        case .arrizo8pro: return "艾瑞泽8 PRO 官方 3D 车模"
-        }
-    }
-
-    /// 出处链接（两款社区模型 = Sketchfab 原作品页；8 PRO 官方
-    /// 模型无公开原页，指发布页占位）
-    var sourcePageURL: URL {
-        switch self {
-        case .arrizo8:
-            return URL(string: "https://sketchfab.com/3d-models/2023-chery-arrizo-8-290t-56d37b95ec1e4cae982d8d01e97a01b2")!
-        case .tiggo8:
-            return URL(string: "https://sketchfab.com/3d-models/chery-tiggo-8-2025-0e2e99ef1fe04bf1b57cff764c6b24b9")!
-        case .arrizo8pro:
-            return URL(string: "https://app.698668.xyz/")!
-        }
-    }
-
-    /// 署名小字（车型行下方展示）
-    var attributionLine: String {
-        switch self {
-        case .arrizo8:
-            return "模型：\(workName) · 作者 GARAGISTA · 来源 Sketchfab · CC BY 4.0"
-        case .tiggo8:
-            return "模型：\(workName) · 作者 GARAGISTA · 来源 Sketchfab · CC BY 4.0"
-        case .arrizo8pro:
-            return "模型：艾瑞泽8 PRO 官方车模 · 经格式转换后提供下载"
-        }
-    }
-
-    /// 改动说明（按实际处理如实写）
-    var modificationNote: String {
-        switch self {
-        case .arrizo8:
-            return "已做改动：车轮拆分为独立部件；车漆、内饰、轮毂与玻璃材质按 App 外观参数重新染色。车身造型未改。"
-        case .tiggo8:
-            return "已做改动：几何减面后转制为 USDZ，材质按 glTF 参数重建。车身造型未改。"
-        case .arrizo8pro:
-            return "已做改动：官方 GLB 直转 USDZ（几何全量保留、未减面）；修复源文件个别坏索引与坏顶点；车门、车窗、天窗、后备箱等动画改由官方动画参数在 App 内驱动。车身造型未改。"
-        }
     }
 
     /// 本车型的模型文件（v154 起只认 ModelStore 的本地缓存：

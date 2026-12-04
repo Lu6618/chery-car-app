@@ -22,7 +22,12 @@ extension Color {
 
     static var bg0: Color { BgPalette.currentColor } // 当前所选背景色原样（页头图渐隐对齐页面用）
     static var bg1: Color { darkBg ? Color(hex: 0x1C1C1F) : Color(hex: 0xF2F2F4) }      // sheet / 输入区底
-    static var tile: Color { darkBg ? Color(hex: 0x2A2A2E) : Color(hex: 0xE9E9EC) }     // 底衬元素（PIN 输入框等）
+    // 模块表面（v203 全局微透，Lu 定）：全 App 的模块卡片 / 控制
+    // 按钮 / 设置行 / 行程卡都以本令牌作底，统一带 0.84 不透明
+    // 度——浮在 3D 场景上的模块透出一点场景、平面页上与底色轻
+    // 微融合出磨砂感；只动这一个令牌，各视图不另写数值，保证
+    // 程度一致、文字对比不受影响（底色本身仍是原来的 tile 色）
+    static var tile: Color { darkBg ? Color(hex: 0x2A2A2E, alpha: 0.84) : Color(hex: 0xE9E9EC, alpha: 0.84) } // 底衬元素（PIN 输入框等）
     static var softWhite: Color { darkBg ? Color(hex: 0xF2F2F4) : Color(hex: 0x17181A) } // 主文字 / 主按钮
     static var titanium: Color { darkBg ? Color(hex: 0xC9C9CE) : Color(hex: 0x3F4045) }  // 次级文字 / 图标
     static var dimText: Color { darkBg ? Color(hex: 0x9A9AA0) : Color(hex: 0x55565A) }   // 辅助文字

@@ -12,8 +12,9 @@ import UserNotifications
 /// （v149 前叫「账号」）本来就是跳转页，保持整行按钮跳转。与「我的」
 /// 页共用同一套 AppStorage，实时同步。
 /// v157：车型选择（v153 手动强制/自动识别）整项删除——只留艾瑞泽8
-/// 一个模型；原车型 sheet 里的模型缓存管理与素材授权入口改由列表
+/// 一个模型；原车型 sheet 里的模型缓存管理改由列表
 /// 里独立的「模型缓存」行进入。蓝牙钥匙入口与探针页一并移除。
+/// v203：素材授权页与全部署名展示按 Lu 要求整删。
 /// v138：「卡钳颜色」入口删除（app.caliperColor 已存值与上色代码保留、
 /// 继续生效，只删入口），原位换「灯光设置」——不是 sheet，点按直接循环
 /// 首页外观光照的灯数量（1–5 盏，存 app.lightCount，默认 3）。
@@ -87,7 +88,7 @@ struct SettingsView: View {
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, ambient, rim
         case plate, pin, verifyMethod, background, amap, notify, carName, shortcuts, widgetButtons
-        case widgetData, carPose, modelCache, license
+        case widgetData, carPose, modelCache
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -108,7 +109,6 @@ struct SettingsView: View {
             case .widgetData: return "组件数据"
             case .carPose: return "车模姿态"
             case .modelCache: return "模型缓存"
-            case .license: return "素材授权"
             }
         }
     }
@@ -262,9 +262,8 @@ struct SettingsView: View {
         }
     }
 
-    /// 模型缓存管理（三车型各一行：状态 / 下载 / 清除）+ 素材授权
-    /// 入口。模型文件不占安装包，首次展示时联网下载到本机缓存，
-    /// 之后离线可用
+    /// 模型缓存管理（三车型各一行：状态 / 下载 / 清除）。模型
+    /// 文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用
     private var modelCacheCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             displayModelRow
@@ -275,28 +274,6 @@ struct SettingsView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
                 .padding(.top, 4)
-            // 素材授权入口（CC BY 4.0 署名页）
-            Button {
-                activeSheet = .license
-            } label: {
-                HStack(spacing: 10) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("素材授权")
-                            .font(.system(size: 15, weight: .medium))
-                            .foregroundStyle(Color.softWhite)
-                        Text("车模来源与 CC BY 4.0 授权说明")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.dimText)
-                    }
-                    Spacer()
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(Color.dimText)
-                }
-                .padding(.vertical, 8)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(PressableButtonStyle())
         }
     }
 
@@ -360,68 +337,6 @@ struct SettingsView: View {
                 .background(Capsule().fill(Color.softWhite.opacity(0.12)))
         }
         .buttonStyle(PressableButtonStyle())
-    }
-
-    // MARK: 素材授权（v154：CC BY 4.0 署名页）
-
-    /// 署名页（v199：三车型全列）——两款社区模型是 Sketchfab
-    /// 作者 GARAGISTA 的作品（CC BY 4.0），艾瑞泽8 PRO 是奇瑞
-    /// 官方车模；出处和改动说明都列在这里
-    private var licenseCard: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            Text("App 里的 3D 车模：艾瑞泽8 与瑞虎8 来自 Sketchfab 作者 GARAGISTA 的作品，按 CC BY 4.0 授权使用；艾瑞泽8 PRO 为奇瑞官方车模。出处和改动说明都列在这里。")
-                .font(.system(size: 12))
-                .foregroundStyle(Color.dimText)
-            modelLicenseSection(.arrizo8)
-            modelLicenseSection(.tiggo8)
-            modelLicenseSection(.arrizo8pro)
-        }
-    }
-
-    private func modelLicenseSection(_ kind: CarModelKind) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(kind.workName)
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Color.softWhite)
-            if kind == .arrizo8pro {
-                // 官方车模：无社区作者 / 许可证链接，只列来源与改动
-                licenseLine(label: "来源", value: "奇瑞官方 3D 车模")
-            } else {
-                licenseLine(label: "作者", value: "GARAGISTA")
-                HStack(spacing: 6) {
-                    Text("来源")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.dimText)
-                        .frame(width: 52, alignment: .leading)
-                    Link("Sketchfab 原作品页", destination: kind.sourcePageURL)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.mint)
-                }
-                HStack(spacing: 6) {
-                    Text("许可证")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.dimText)
-                        .frame(width: 52, alignment: .leading)
-                    Link("Creative Commons Attribution 4.0",
-                         destination: URL(string: "https://creativecommons.org/licenses/by/4.0/")!)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(Color.mint)
-                }
-            }
-            licenseLine(label: "改动", value: kind.modificationNote)
-        }
-    }
-
-    private func licenseLine(label: String, value: String) -> some View {
-        HStack(alignment: .top, spacing: 6) {
-            Text(label)
-                .font(.system(size: 12))
-                .foregroundStyle(Color.dimText)
-                .frame(width: 52, alignment: .leading)
-            Text(value)
-                .font(.system(size: 12))
-                .foregroundStyle(Color.softWhite)
-        }
     }
 
     /// 网格小按钮：项名 + 当前值摘要，点按弹出该项设置
@@ -549,7 +464,6 @@ struct SettingsView: View {
             case .widgetData: widgetDataCard
             case .carPose: carPoseCard
             case .modelCache: modelCacheCard
-            case .license: licenseCard
             }
             Spacer(minLength: 0)
         }

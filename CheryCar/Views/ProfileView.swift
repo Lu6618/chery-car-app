@@ -55,8 +55,6 @@ struct ProfileView: View {
                     updateCheckRow
                     rowDivider
                     StatusRow(label: "服务", value: "雄狮智云 Lion Cloud")
-                    rowDivider
-                    StatusRow(label: "艾瑞泽8 车模", value: "GARAGISTA · CC BY")
                 }
                 .entrance(3)
 
