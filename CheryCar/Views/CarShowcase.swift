@@ -132,6 +132,9 @@ struct CarShowcase: View {
                     lights: demoLights ?? (demoState ?? modelState).lightsOn,
                     paintIndex: webPaintIndex,
                     autoRotate: rotateSpeed != "off",
+                    // v235：控制层唤起态（与驱动控制坞的
+                    // liftProgress 同源）下发页面双机位
+                    panelExpanded: liftProgress > 0.5,
                     onModelTap: onModelTap,
                     onEnterDemo: onEnterDemo,
                     acPanelOpen: acPanelOpen,

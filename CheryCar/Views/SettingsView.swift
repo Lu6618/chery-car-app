@@ -26,9 +26,8 @@ import UserNotifications
 /// 组件数据 / 组件车姿，后两项自小组件按钮 / 车模姿态改名）；
 /// 其余通用行（通知 / 高德密钥 / 快捷指令 / 模型缓存 / 内饰
 /// 颜色 / App 背景色 / 控制确认）续排在后、一项不丢。
-/// v230：通用行末加整行入口「3D 看车 · 瑞虎9X」（官网同款
-/// 渲染 · 离线）——离线 WKWebView 看车包（Web/ 文件夹引用 +
-/// CarViewerViewController），点行全屏打开 CarViewerScreen。
+/// v235：通用行末的官网渲染全屏入口整删（Lu 定）——瑞虎9X
+/// 官网渲染只留首页展示位（WebCarShowcase），设置页不再设入口。
 /// v224：通用行里的「模型缓存」改名「模型选择」并移入车模
 /// 设置组第一行（先选模型再调其余项）；本卡内容不变（展示
 /// 车型选择器本就在卡首行，无第二入口）。原「车控
@@ -89,8 +88,6 @@ struct SettingsView: View {
     /// 存好后待切换到的模式（free 直接切换 / face 再过面容）
     @State private var pendingModeAfterPin: String?
     @State private var activeSheet: SheetKind?
-    /// v230：3D 看车（瑞虎9X 离线 WebView）全屏呈现开关
-    @State private var showCarViewer = false
     /// v205 弹窗输入（车牌号码 / 车控密码 / 高德密钥）：点行打开、
     /// 草稿先进 dialogText，保存才落盘、取消不改（替换原 sheet
     /// 卡里的行内输入框）
@@ -212,9 +209,6 @@ struct SettingsView: View {
         }
         .sheet(item: $activeSheet) { kind in
             sheetContent(kind)
-        }
-        .fullScreenCover(isPresented: $showCarViewer) {
-            CarViewerScreen()
         }
         .onChange(of: verifyMethod) { _, _ in
             // v210：验证方式一切换就同步镜像，扩展侧下一次
@@ -338,11 +332,6 @@ struct SettingsView: View {
                 moduleTile("checkmark.shield.fill", "控制确认", active: controlConfirm) {
                     controlConfirm.toggle()
                 }
-            }
-            // v230：3D 看车整行入口（与个人中心同式 menuRow，
-            // 右侧小字即副题），全屏打开离线看车屏
-            menuRow("car.side.fill", "3D 看车 · 瑞虎9X", value: "官网同款渲染 · 离线") {
-                showCarViewer = true
             }
         }
     }

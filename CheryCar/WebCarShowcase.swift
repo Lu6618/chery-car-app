@@ -3,8 +3,8 @@ import UIKit
 
 /// 首页 WebView 展示位（v233）：展示车型选到「瑞虎9X · 官网
 /// 渲染」（CarModelKind.tiggo9xWeb）时，首页展示区改用
-/// WKWebView 官网同款渲染（与设置页「3D 看车」同一个
-/// CarViewerViewController + Web/ 整包），车辆实时状态经 JS
+/// WKWebView 官网同款渲染（CarViewerViewController + Web/
+/// 整包），车辆实时状态经 JS
 /// 桥驱动车门 / 后备箱 / 车窗 / 车灯 / 车漆 / 自转；其余车型
 /// 仍走 SceneKit 原路（CarShowcase 分流，本文件不涉及）。
 ///
@@ -32,6 +32,10 @@ struct WebCarShowcase: View {
     let paintIndex: Int
     /// 自动旋转（跟随 app.modelRotateSpeed：off = false，其余 = true）
     let autoRotate: Bool
+    /// 首页控制层唤起态（v235）：变化即下发页面 setHomePanel
+    /// 双机位（收起居中偏上 / 唤起上移让位）；不进 pushState
+    /// 整包重推，免得状态轮询反复触发机位补间打断手动旋转
+    var panelExpanded: Bool = false
     var onModelTap: (() -> Void)? = nil
     var onEnterDemo: (() -> Void)? = nil
     var acPanelOpen: Bool = false
@@ -82,7 +86,16 @@ struct WebCarShowcase: View {
             }
         }
         .onChange(of: bridge.ready) { _, ready in
-            if ready { pushState() }
+            if ready {
+                pushState()
+                // 页面默认收起机位；若就绪时控制层已唤起，
+                // 补推一次当前机位（常态收起时为无害同值补间）
+                bridge.vc?.setHomePanel(panelExpanded)
+            }
+        }
+        .onChange(of: panelExpanded) { _, expanded in
+            // VC 未就绪时自动排队、ready 后 flush
+            bridge.vc?.setHomePanel(expanded)
         }
         .onChange(of: state) { _, _ in pushState() }
         .onChange(of: lights) { _, _ in pushState() }
@@ -106,8 +119,8 @@ struct WebCarShowcase: View {
     }
 }
 
-/// 首页版 CarViewerViewController 包装：在 CarViewerScreen 的
-/// 包装之外给 webView 叠两个不打断页面手势的点按识别器——
+/// 首页版 CarViewerViewController 包装：给 webView 叠两个
+/// 不打断页面手势的点按识别器——
 /// 单击 = 与 SceneKit 展示位同语义（切换首页控制层；空调面
 /// 板打开时先收面板）、双指双击 = 进演示模式。
 /// cancelsTouchesInView = false + 同时识别放行：页面的拖动
@@ -126,9 +139,8 @@ private struct WebCarViewerContainer: UIViewControllerRepresentable {
         // v234：VC 在 viewDidLoad 里给自己刷了深底（0.05/0.06/
         // 0.09），会挡在透明 WebView 后面把舞台渐变盖死——首页
         // 路径清掉它，让页面没画到的区域直接透出 SwiftUI 的舞
-        // 台渐变。设置页全屏入口（CarViewerScreen）不走本容器、
-        // 仍用它自己的深色壳，不受影响。访问 .view 先触发
-        // viewDidLoad，再覆写为透明，顺序即如此
+        // 台渐变。访问 .view 先触发 viewDidLoad，再覆写为透明，
+        // 顺序即如此
         vc.view.backgroundColor = .clear
         bridge.attach(vc)
         let coord = context.coordinator
@@ -183,6 +195,28 @@ private struct WebCarViewerContainer: UIViewControllerRepresentable {
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                                shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
             true
+        }
+    }
+}
+
+/// VC 桥（v230 建、v235 随设置页全屏看车屏删除迁入本文件）：
+/// 持有 CarViewerViewController 实例并把 onReady / onError
+/// 回调转成 SwiftUI 可观察状态（回调在主线程触发）
+final class CarViewerBridge: ObservableObject {
+    @Published var ready = false
+    @Published var error: String?
+    @Published var paints: [String] = []
+    weak var vc: CarViewerViewController?
+
+    func attach(_ vc: CarViewerViewController) {
+        self.vc = vc
+        vc.onReady = { [weak self] paints, _, _ in
+            self?.paints = paints
+            self?.error = nil
+            self?.ready = true
+        }
+        vc.onError = { [weak self] message in
+            self?.error = message
         }
     }
 }

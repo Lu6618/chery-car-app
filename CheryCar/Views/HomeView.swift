@@ -56,8 +56,8 @@ struct HomeView: View {
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
     // 手动值不持久化：冷启动恒 false；进模式时按当前真实状态初始化，模型不跳变
-    //（v80 引擎盖无真实状态，恒从关初始化）。v99 例外：动态跟随开关持久化
-    //（app.demoFollowReal），退出演示/杀 App 都不丢，进演示保持上次状态。
+    //（v80 引擎盖无真实状态，恒从关初始化）。v235：动态跟随恒开、开关已删
+    //（Lu 定）——演示恒为真实状态实时跟随，手动部件键保持跟随态的置灰不可点。
     @State private var demoMode = false
     @State private var demoWindowsOpen = false
     @State private var demoDoorsOpen = false
@@ -68,7 +68,10 @@ struct HomeView: View {
     /// 演示一键启动（v224；仅虎款 tiggo8 有此演示项，效果走
     /// CarShowcase.demoEngine 直连通道，不进 demoOverride 快照）
     @State private var demoEngineOn = false
-    @AppStorage("app.demoFollowReal") private var demoFollowReal = false
+    /// 动态跟随（v235 恒开，Lu 定）：原 app.demoFollowReal 开关
+    /// 删除，行为与旧「开」态逐项一致——demoOverride 恒 nil
+    ///（真实跟随）、车灯/一键启动直连通道恒 nil、演示部件键恒置灰
+    private let demoFollowReal = true
 
     /// 演示面板的一键启动行只对虎款显示（其余车型无此效果，
     /// 不留死按钮）；口径与 enterDemo 的守卫同源（覆盖优先）
@@ -96,8 +99,8 @@ struct HomeView: View {
 
     /// 进入演示模式：五项按当前真实状态初始化（与 CarShowcase.modelState 同口径），
     /// 车灯一律从关开始（v99，Lu 定：不再由 车锁状态字段 推导，解锁进演示也不亮灯）。
-    /// 动态跟随保持上次状态（v99 持久化）：开 = 覆盖为 nil 实时跟随；
-    /// 关 = 用下面初始化的手动值玩，进出都不让模型跳变
+    /// 动态跟随恒开（v235）：覆盖恒为 nil 实时跟随，下面手动值
+    /// 初始化仅作面板状态词底值，不下发
     private func enterDemo() {
         guard !demoMode else { return }
         // v154：展示模型未下载完时不进演示——双指双击手势本就
@@ -128,8 +131,8 @@ struct HomeView: View {
         demoLightsOn = false
         // 一键启动（v224）同车灯口径：进演示恒从未启动初始化
         demoEngineOn = false
-        // 动态跟随（v99）：不再强制置关——demoFollowReal 已持久化，进演示
-        // 保持上次开关（开则 demoOverride 为 nil，手动值初始化了也不下发）
+        // 动态跟随恒开（v235）：demoOverride 恒为 nil，手动值
+        // 初始化了也不下发
         // v118：进演示先收起控制层、关空调面板（演示面板要占底部整块）
         withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { layerProgress = 0 }
         acPanel = false
@@ -805,10 +808,9 @@ struct HomeView: View {
     }
 
     // MARK: 演示按钮组（v71：Lu 定版式；收进与浮岛坞同风格的容器）
-    // v86 行排版（Lu 定）：六个状态键两行（3+3）→ 动态跟随｜退出
-    // 演示模式（退出从整行胶囊改半宽格，与动态跟随同尺寸）。
+    // v86 行排版（Lu 定）：六个状态键两行（3+3）→ 退出演示模式。
     // v205：第三行「氛围灯｜引擎盖」整行移除（Lu 定，两项演示
-    // 功能下线），面板收为两行部件键 + 一行跟随/退出。
+    // 功能下线）；v235：动态跟随恒开、开关格删除，退出恢复整行。
     // v81 定高纪律保留：面板加纵向 fixedSize，高度只随内容、行以固定
     // 行距连续堆叠（v80 用 Color.clear 占位曾把面板撑成近全屏）。
 
@@ -838,12 +840,9 @@ struct HomeView: View {
                                active: demoEngineOn, dimmed: demoFollowReal) { demoEngineOn.toggle() }
                 }
             }
-            // 第三行（v86）：动态跟随｜退出演示模式并排等宽。退出从 v72 的
-            // 整行居中胶囊改成与动态跟随同尺寸的半宽格（同款圆角框 + 浅底
-            // + 发丝描边、同内边距），文案仍「退出演示模式」
+            // 末行：退出演示模式整行（v235 动态跟随恒开、开关格
+            // 删除后恢复整行；样式沿用 v86 半宽格同款）
             HStack(spacing: 10) {
-                demoButton(name: "动态跟随", word: demoFollowReal ? "开" : "关",
-                           active: demoFollowReal) { demoFollowReal.toggle() }
                 Button {
                     withAnimation(.easeInOut(duration: 0.35)) { demoMode = false }
                 } label: {

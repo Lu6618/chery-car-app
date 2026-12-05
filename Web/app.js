@@ -22,7 +22,8 @@ const renderer = new THREE.WebGLRenderer({
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
-renderer.toneMappingExposure = 1.0;
+// v235：曝光 1.0 → 1.35（Lu 报整体偏暗，对齐官网明亮影棚）
+renderer.toneMappingExposure = 1.35;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 host.appendChild(renderer.domElement);
 
@@ -68,6 +69,11 @@ const nodeIndex = new Map();         // 名称 -> Object3D（含后缀匹配）
 const materialIndex = new Map();     // 名称 -> Material
 const originalMaterials = new Map(); // Object3D -> 原始材质（用于复位）
 let root = null, mixer = null, meta = null;
+// 首页双机位（v235）：默认距离 D0（resetCamera 落定）、
+// 控制层唤起态、相机补间（机位切换/松手回弹共用）
+let defaultDistance = 0;
+let homePanelExpanded = false;
+let camTween = null;
 const bbox = new THREE.Box3();
 const EXCLUDE = new Set(['Rectangle10', 'plane_map_c', 'car_body_di']);   // 环境球/地面
 const ENV_MATERIALS = new Set(['changjing', 'diban', 'di']);
@@ -171,8 +177,18 @@ loader.load(MODEL_URL, (gltf) => {
   }
 
   if (mixer) mixer.update(0);
+  // 关态已落定：开侧 action 整个停掉，只留 off 侧姿态
+  // applied（v235）——否则播放时与对侧残姿 50/50 混合，
+  // 车门只开到片段角度的一半（实测 35° 而非 70°）
+  actions.forEach((a, name) => {
+    if (name.startsWith('open_') || name === 'trunk_open') a.stop();
+  });
   fetch(META_URL).then((r) => r.json()).then((m) => {
     meta = m;
+    // 官网默认配置线（v235）：黑/棕内饰 + 5 座——页面此前
+    // 从不落内饰开关，露的是 GLB 烘焙的黑内饰，与官网不符
+    applySwitch('neishi_brown');
+    applySwitch('seat_5zuo');
     // 默认漆先落一遍全套官网参数：GLB 烘焙的 cheqi 是拼凑混合
     // 体（色值/金属/清漆/envMapIntensity 互不对版），不落这遍
     // 首帧漆面就不对。官网默认色 = key 'gray'（磨砂灰）；原生
@@ -215,9 +231,22 @@ function setPaint(index) {
 }
 
 // ---------- 动画 ----------
+// 开/关成对片段的对侧名（v235）：播放其一必须停掉对侧
+// action——两侧同时 applied（哪怕对侧 paused 在末帧）时
+// three.js 把两姿态 50/50 混合，车门/后备箱/车窗只走到
+// 一半角度。停掉对侧后恰一个 action 写每个目标
+function counterpartClip(name) {
+  if (name.startsWith('open_')) return 'off_' + name.slice(5);
+  if (name.startsWith('off_')) return 'open_' + name.slice(4);
+  if (name === 'trunk_open') return 'trunk_off';
+  if (name === 'trunk_off') return 'trunk_open';
+  return null;
+}
 function playClip(name, opts = {}) {
   const a = actions.get(name);
   if (!a) return false;
+  const opp = counterpartClip(name);
+  if (opp) { const oa = actions.get(opp); if (oa) oa.stop(); }
   const { reverse = false, loop = false } = opts;
   const dur = a.getClip().duration;
   a.stop();
@@ -339,12 +368,88 @@ function applyCameraPose(target, azimuth, polar, distance) {
   );
   controls.update();
 }
+// 首页双机位（v235，Lu 定）：控制层未唤起 = 车中心 ≈ 屏
+// 高 45%、极角 50°（车顶全见）、默认距离 D0；唤起 =
+// 车中心 ≈ 30%（上移让位）、极角 63°、距离 1.12×D0。
+// 方位取车头左前 3/4（车牌端为头）——旧 resetCamera 的
+// +0.25π 是车尾右后，翻转 π 即左前
+const HOME_POSES = {
+  collapsed: { azimuth: Math.PI * 1.25, polar: THREE.MathUtils.degToRad(50), distFactor: 1, centerFrac: 0.45 },
+  expanded: { azimuth: Math.PI * 1.25, polar: THREE.MathUtils.degToRad(63), distFactor: 1.12, centerFrac: 0.30 },
+};
+function poseTransform(azimuth, polar, distance, centerFrac) {
+  const size = carBox().getSize(new THREE.Vector3());
+  // 垂直构图：目标点下移 shift，车中心在画面里相应上移
+  // （按该距离处画面半高换算；centerFrac = 车中心在屏高
+  // 中的位置，0.5 = 正中）
+  const halfH = distance * Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
+  const shift = (0.5 - centerFrac) * 2 * halfH;
+  const target = new THREE.Vector3(0, size.y * 0.45 - shift, 0);
+  const pos = new THREE.Vector3(
+    target.x + distance * Math.sin(polar) * Math.sin(azimuth),
+    target.y + distance * Math.cos(polar),
+    target.z + distance * Math.sin(polar) * Math.cos(azimuth));
+  return { target, pos };
+}
+function tweenCamera(toPos, toTarget, dur = 0.6) {
+  camTween = {
+    t: 0, dur,
+    fromPos: camera.position.clone(), toPos: toPos.clone(),
+    fromTg: controls.target.clone(), toTg: toTarget.clone(),
+  };
+}
+function stepCameraTween(dt) {
+  if (!camTween) return;
+  camTween.t += dt;
+  const k = Math.min(camTween.t / camTween.dur, 1);
+  const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
+  camera.position.lerpVectors(camTween.fromPos, camTween.toPos, e);
+  controls.target.lerpVectors(camTween.fromTg, camTween.toTg, e);
+  if (k >= 1) camTween = null;
+}
+// 首页控制层唤起/收起（v235）：双机位补间切换；用户已
+// 手动转过的方位保留，只换极角/距离/垂直构图
+function setHomePanel(expanded) {
+  homePanelExpanded = !!expanded;
+  if (!root || !defaultDistance) return true;
+  const pose = homePanelExpanded ? HOME_POSES.expanded : HOME_POSES.collapsed;
+  const off = camera.position.clone().sub(controls.target);
+  const azimuth = Math.atan2(off.x, off.z);
+  const { target, pos } = poseTransform(azimuth, pose.polar,
+    pose.distFactor * defaultDistance, pose.centerFrac);
+  tweenCamera(pos, target, 0.6);
+  return true;
+}
+// 手势接管即取消补间；松手回弹默认大小（v235，Lu 定）：
+// 距离回到当前机位的默认距离，方向保持不变。捏合限位
+// 在 resetCamera 落定（0.6×D0–1.7×D0）
+controls.addEventListener('start', () => { camTween = null; });
+controls.addEventListener('end', () => {
+  if (!defaultDistance) return;
+  const pose = homePanelExpanded ? HOME_POSES.expanded : HOME_POSES.collapsed;
+  const defDist = pose.distFactor * defaultDistance;
+  const off = camera.position.clone().sub(controls.target);
+  const cur = off.length();
+  if (Math.abs(cur - defDist) < defaultDistance * 0.005) return;
+  tweenCamera(controls.target.clone().add(off.multiplyScalar(defDist / cur)),
+    controls.target.clone(), 0.5);
+});
 function resetCamera() {
   if (!root) return;
   const box = carBox();
   const size = box.getSize(new THREE.Vector3());
   const r = Math.max(size.x, size.z);
-  applyCameraPose([0, size.y * 0.45, 0], Math.PI * 0.25, Math.PI * 0.42, r * 1.9);
+  defaultDistance = r * 1.9;
+  controls.minDistance = defaultDistance * 0.6;
+  controls.maxDistance = defaultDistance * 1.7;
+  camTween = null;
+  homePanelExpanded = false;
+  const pose = HOME_POSES.collapsed;
+  const { target, pos } = poseTransform(pose.azimuth, pose.polar,
+    defaultDistance, pose.centerFrac);
+  controls.target.copy(target);
+  camera.position.copy(pos);
+  controls.update();
   state.cameraPreset = 'default';
 }
 const CAMS = {
@@ -415,7 +520,7 @@ window.api = {
   setHotspots,
 
   // 相机与展示
-  setCameraPreset, resetCamera,
+  setCameraPreset, resetCamera, setHomePanel,
   setAutoRotate, setWireframe,
 };
 
@@ -439,5 +544,6 @@ renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   if (mixer) mixer.update(dt);
   controls.update();
+  stepCameraTween(dt);   // 机位补间后写，压过 damping 残量
   renderer.render(scene, camera);
 });

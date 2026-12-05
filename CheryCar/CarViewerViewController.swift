@@ -169,6 +169,9 @@ final class CarViewerViewController: UIViewController {
     /// front / front45 / side / rear / top / interior
     func setCameraPreset(_ name: String) { call("setCameraPreset", value: name) }
     func resetCamera()                   { call("resetCamera") }
+    /// 首页控制层唤起/收起（v235）：页面双机位补间切换
+    ///（收起 = 车居中偏上高俯角；唤起 = 车上移让位）
+    func setHomePanel(_ expanded: Bool) { call("setHomePanel", value: expanded) }
     func setAutoRotate(_ on: Bool)       { call("setAutoRotate", value: on) }
     func setWireframe(_ on: Bool)        { call("setWireframe", value: on) }
 
