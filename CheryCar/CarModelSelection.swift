@@ -16,6 +16,11 @@ enum CarModelKind: String, CaseIterable {
     case tiggo8
     case arrizo8pro
     case tiggo8pro
+    /// v233：瑞虎9X 官网渲染（WKWebView + 离线 three.js 整包，
+    /// v230–v232 以设置页看车屏形式接入，本版升为首页展示
+    /// 车型选项）——无 USDZ 文件、不走 ModelStore 下载管线，
+    /// 首页展示位按本 kind 分流到 WebCarShowcase
+    case tiggo9xWeb
 
     var displayName: String {
         switch self {
@@ -23,8 +28,13 @@ enum CarModelKind: String, CaseIterable {
         case .tiggo8: return "瑞虎8"
         case .arrizo8pro: return "艾瑞泽8 PRO"
         case .tiggo8pro: return "瑞虎8 PRO"
+        case .tiggo9xWeb: return "瑞虎9X · 官网渲染"
         }
     }
+
+    /// WebView 渲染车型（v233）：模型在安装包内（Web/ 文件夹），
+    /// 不经缓存下载；ModelStore 与姿态/组件管线据此跳过
+    var isWebViewer: Bool { self == .tiggo9xWeb }
 
     /// 重型官方模型（pxr 直转、数十万面）：导入必须走主线程
     /// 防砖回合、渲染规格降载、官方枢轴 + 参数表驱动——与
@@ -77,6 +87,7 @@ enum CarModelKind: String, CaseIterable {
         case .tiggo8: return 29_702_929
         case .arrizo8pro: return 14_405_131
         case .tiggo8pro: return 13_171_139
+        case .tiggo9xWeb: return 0   // 内置网页模型，无下载文件
         }
     }
 
@@ -141,6 +152,13 @@ enum CarModelKind: String, CaseIterable {
            let kind = CarModelKind(rawValue: override) {
             return kind
         }
+        return autoKind(carName: carName, modelLine: modelLine)
+    }
+
+    /// 自动识别部分（不看手动覆盖）：v233 抽出——WebView 展示
+    /// 位加载失败回退 SceneKit 时按此解析（回退到账号车辆本
+    /// 来的展示车型，而不是某个写死的模型）
+    static func autoKind(carName: String, modelLine: String) -> CarModelKind {
         let squashed = (carName + " " + modelLine)
             .filter { !$0.isWhitespace }
             .uppercased()
@@ -317,6 +335,16 @@ enum CarPaintPalette {
                                hex: 0xFFFDFA,
                                metallic: 0.70, roughness: 1.00,
                                clearcoat: 1, clearcoatRoughness: 0.00),
+            ]
+        case .tiggo9xWeb:
+            // v233：瑞虎9X 官网四色（Web/meta.json paints 同序）；
+            // WebView 侧按本表下标 setPaint(index)，页面内部自带
+            // 全套漆面参数，App 侧只给名与色值（色圈展示用）
+            return [
+                CarPaintOption(id: "web9xGray", name: "钛金灰", hex: 0x30383B),
+                CarPaintOption(id: "web9xWhite", name: "珍珠白", hex: 0xFFFFFF),
+                CarPaintOption(id: "web9xBlack", name: "墨玉黑", hex: 0x050505),
+                CarPaintOption(id: "web9xSilver", name: "冰川银", hex: 0x5C5C5C),
             ]
         }
     }

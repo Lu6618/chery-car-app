@@ -98,6 +98,7 @@ final class ModelStore: ObservableObject {
     /// 确保可用：已缓存 / 正在下载都直接返回，否则开始下载。
     /// 展示入口（首页、空调页、姿态页）的统一触发口
     func ensure(_ kind: CarModelKind) {
+        guard !kind.isWebViewer else { return }   // v233：内置网页模型，无下载
         guard Self.cachedFileURL(for: kind) == nil else { return }
         guard tasks[kind] == nil else { return }
         startDownload(kind)
@@ -106,6 +107,7 @@ final class ModelStore: ObservableObject {
     /// 开始 / 重试下载（失败态调用即重试；已在下载则忽略）。
     /// 每次手动开始都重置自动重试状态，从第一个源下起
     func startDownload(_ kind: CarModelKind) {
+        guard !kind.isWebViewer else { return }   // v233：内置网页模型，无下载
         guard tasks[kind] == nil else { return }
         sourceIndex[kind] = 0
         resumeData[kind] = nil

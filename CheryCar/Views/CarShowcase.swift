@@ -95,6 +95,11 @@ struct CarShowcase: View {
     /// v154：车模下载/缓存状态（订阅它，下载完成首页自动切到模型）
     @ObservedObject private var modelStore = ModelStore.shared
 
+    /// v233：WebView 展示位加载失败标记——置位后本次展示回退
+    /// SceneKit（按自动识别车型，见 sceneKind）；切换展示车型
+    /// 时复位，下次选回官网渲染重新尝试
+    @State private var webViewerFailed = false
+
     /// 模型车牌：用户在「我的」自设优先，留空用账号车牌
     private var effectivePlate: String {
         plateSetting.isEmpty ? (store.session?.plate ?? "苏U·5WX81") : plateSetting
@@ -116,16 +121,63 @@ struct CarShowcase: View {
     }
 
     var body: some View {
-        // v154：按生效车型的缓存阶段分流——就绪才建 3D 场景；
-        // 未就绪一律走下载卡（自动开下、进度、失败重试），
-        // 不再有占位图分支
-        let phase = modelStore.phase(for: modelKind)
         _ = paintRefresh   // 车漆（分车型键）变更经通知重读
+        return Group {
+            if modelKind.isWebViewer && !webViewerFailed {
+                // v233：官网渲染展示位——WebView 整包渲染 + 实时
+                // 状态驱动（WebCarShowcase）；报错经 onError 回
+                // 落到下面的 SceneKit 路（sceneKind 自动识别）
+                WebCarShowcase(
+                    state: demoState ?? modelState,
+                    lights: demoLights ?? (demoState ?? modelState).lightsOn,
+                    paintIndex: webPaintIndex,
+                    autoRotate: rotateSpeed != "off",
+                    onModelTap: onModelTap,
+                    onEnterDemo: onEnterDemo,
+                    acPanelOpen: acPanelOpen,
+                    onBlankTap: onBlankTap,
+                    onError: { webViewerFailed = true })
+                    .id(modelKind.rawValue)
+            } else {
+                sceneKitBody
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UserDefaults.didChangeNotification)) { _ in
+            paintRefresh &+= 1
+        }
+        .onChange(of: modelKind) { _, _ in webViewerFailed = false }
+    }
+
+    /// WebView 车漆下标：当前所选色在本车型色表中的位置
+    ///（页面 setPaint 按下标取 meta.json 同序漆面参数）
+    private var webPaintIndex: Int {
+        let opts = CarPaintPalette.options(for: .tiggo9xWeb)
+        let sel = CarPaintPalette.selectedOption(for: .tiggo9xWeb)
+        return opts.firstIndex(where: { $0.id == sel.id }) ?? 0
+    }
+
+    /// SceneKit 路的生效车型：常态 = modelKind 本人；仅 WebView
+    /// 回退态换成自动识别车型（覆盖被官网渲染占用时不拿它的
+    /// rawValue 去查 USDZ 缓存）
+    private var sceneKind: CarModelKind {
+        if modelKind.isWebViewer && webViewerFailed {
+            return CarModelKind.autoKind(carName: store.session?.carName ?? "",
+                                         modelLine: store.session?.modelLine ?? "")
+        }
+        return modelKind
+    }
+
+    /// SceneKit 展示路（v154 起的原首页管线，逐字保留）：按生效
+    /// 车型的缓存阶段分流——就绪才建 3D 场景；未就绪一律走
+    /// 下载卡（自动开下、进度、失败重试），不再有占位图分支
+    private var sceneKitBody: some View {
+        let phase = modelStore.phase(for: sceneKind)
         return ZStack {
             switch phase {
             case .ready(let url):
                 SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
-                             paint: CarPaintPalette.uiColor(for: modelKind),
+                             paint: CarPaintPalette.uiColor(for: sceneKind),
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
                              appearance: appearance,
                              lightCount: lightCount,
@@ -143,15 +195,11 @@ struct CarShowcase: View {
                              modelState: modelState)
                     // 场景视图按车型标识整体重建（makeUIView 重新
                     // 加载模型并设 rig 门控），不走 updateUIView
-                    .id(modelKind.rawValue)
+                    .id(sceneKind.rawValue)
             case .missing, .downloading, .failed:
-                ModelDownloadOverlay(kind: modelKind, phase: phase,
+                ModelDownloadOverlay(kind: sceneKind, phase: phase,
                                      bg: BgPalette.color(choice: bgChoice, customHex: bgCustomHex))
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UserDefaults.didChangeNotification)) { _ in
-            paintRefresh &+= 1
         }
     }
 

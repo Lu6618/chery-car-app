@@ -432,6 +432,19 @@ struct SettingsView: View {
             modelCacheRow(.tiggo8)
             modelCacheRow(.arrizo8pro)
             modelCacheRow(.tiggo8pro)
+            // v233：官网渲染车型无缓存行（模型在包内），只给一行说明
+            HStack(spacing: 10) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(CarModelKind.tiggo9xWeb.displayName)
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Color.softWhite)
+                    Text("内置于安装包 · 无需下载")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Color.dimText)
+                }
+                Spacer()
+            }
+            .padding(.vertical, 6)
             Text("模型文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
@@ -1121,6 +1134,13 @@ struct SettingsView: View {
     /// 显示进度 / 失败重试，就绪后卡片自动切回姿态预览
     private var poseDownloadPrompt: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if poseKind.isWebViewer {
+                // v233：官网渲染是内置网页模型，不参与组件车图
+                // 渲染，姿态设置对它不生效（组件车图仍用原车型）
+                Text("当前展示车型是官网渲染（内置网页模型），不参与桌面小组件车图，姿态设置对它不生效。")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.dimText)
+            } else {
             Text("\(poseKind.displayName) 的模型还没下载好，下载完就能调姿态。")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.dimText)
@@ -1140,6 +1160,7 @@ struct SettingsView: View {
             default:
                 ProgressView()
                     .tint(Color.dimText)
+            }
             }
         }
         .onAppear { ModelStore.shared.ensure(poseKind) }

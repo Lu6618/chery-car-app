@@ -107,9 +107,12 @@ struct HomeView: View {
         let displayKind = CarModelKind.displayKind(
             carName: store.session?.carName ?? "",
             modelLine: store.session?.modelLine ?? "")
-        guard ModelStore.cachedFileURL(for: displayKind) != nil else {
-            ModelStore.shared.ensure(displayKind)
-            return
+        // v233：官网渲染车型模型在包内、无缓存文件，跳过下载守卫
+        if !displayKind.isWebViewer {
+            guard ModelStore.cachedFileURL(for: displayKind) != nil else {
+                ModelStore.shared.ensure(displayKind)
+                return
+            }
         }
         demoDoorsOpen = [K.frontLeftDoor, K.frontRightDoor, K.backLeftDoor, K.backRightDoor]
             .contains { store.condStr($0) == "1" }

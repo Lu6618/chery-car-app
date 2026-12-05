@@ -32,7 +32,7 @@ const camera = new THREE.PerspectiveCamera(25, innerWidth / innerHeight, 50, 500
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.minDistance = 550;      // 官方 orbit.minDistance
+controls.minDistance = 5;
 controls.maxPolarAngle = 1.6;    // 官方 orbit.maxPolarAngle
 controls.minPolarAngle = 0;
 controls.autoRotateSpeed = 1.2;
@@ -132,7 +132,8 @@ loader.load(MODEL_URL, (gltf) => {
   root.position.x -= center.x;          // 只居中 X/Z，Y 保持官方原始高度
   root.position.z -= center.z;
   root.updateMatrixWorld(true);
-  camera.far = Math.max(size.x, size.z) * 14;
+  const diag = size.length();
+  camera.near = Math.max(0.5, diag / 100); camera.far = diag * 30;
   camera.updateProjectionMatrix();
   resetCamera();
 
@@ -149,11 +150,14 @@ loader.load(MODEL_URL, (gltf) => {
       const a = mixer.clipAction(clip);
       a.setLoop(THREE.LoopOnce, 1);
       a.clampWhenFinished = true;
-      a.play(); a.paused = true; a.time = 0;
+      a.play(); a.paused = true;
+      // 默认关态：off_* 拨到末帧（关），其余停在首帧
+      a.time = clip.name.startsWith('off_') || clip.name === 'trunk_off' ? clip.duration : 0;
       actions.set(clip.name, a);
     });
   }
 
+  if (mixer) mixer.update(0);
   fetch(META_URL).then((r) => r.json()).then((m) => {
     meta = m;
     state.ready = true;
@@ -320,14 +324,14 @@ function resetCamera() {
   const box = carBox();
   const size = box.getSize(new THREE.Vector3());
   const r = Math.max(size.x, size.z);
-  applyCameraPose([0, size.y * 0.45, 0], Math.PI * 0.25, Math.PI * 0.42, r * 1.5);
+  applyCameraPose([0, size.y * 0.45, 0], Math.PI * 0.25, Math.PI * 0.42, r * 1.9);
   state.cameraPreset = 'default';
 }
 const CAMS = {
-  front: () => applyCameraPose([0, 120, 0], 0, Math.PI * 0.45, viewDist()),
-  front45: () => applyCameraPose([0, 120, 0], -Math.PI * 0.25, Math.PI * 0.45, viewDist()),
-  side: () => applyCameraPose([0, 120, 0], Math.PI * 0.5, Math.PI * 0.46, viewDist()),
-  rear: () => applyCameraPose([0, 120, 0], Math.PI, Math.PI * 0.45, viewDist()),
+  front: () => applyCameraPose([0, carBox().getSize(new THREE.Vector3()).y * 0.45, 0], 0, Math.PI * 0.45, viewDist()),
+  front45: () => applyCameraPose([0, carBox().getSize(new THREE.Vector3()).y * 0.45, 0], -Math.PI * 0.25, Math.PI * 0.45, viewDist()),
+  side: () => applyCameraPose([0, carBox().getSize(new THREE.Vector3()).y * 0.45, 0], Math.PI * 0.5, Math.PI * 0.46, viewDist()),
+  rear: () => applyCameraPose([0, carBox().getSize(new THREE.Vector3()).y * 0.45, 0], Math.PI, Math.PI * 0.45, viewDist()),
   top: () => applyCameraPose([0, 0, 0], Math.PI * 0.25, 0.12, viewDist()),
   interior: () => {
     const box = carBox();
