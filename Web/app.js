@@ -204,47 +204,88 @@ function createMirrorFloor() {
     }
   });
 
-  const radiusX = size.x * 0.8;
-  const radiusZ = size.z * 0.8;
+  // v238（Lu：单独一块镜面格格不入）：反射盘放大到车身
+  // 占地 ×4（半径 ×2），并给 Reflector 换自定义 shader——
+  // 反射强度按椭圆归一化距离径向衰减到 0（alpha 渐隐，
+  // 不是叠一层猜色的渐隐盘），衰减区外透出的是环境球
+  // 本身的舞台地面，任何机位都拼不出补丁边界；倒影只在
+  // 车底/车周以柔光 sheen 出现
+  const radiusX = size.x * 2.0;
+  const radiusZ = size.z * 2.0;
   const mirrorGeometry = new THREE.CircleGeometry(1, 96);
   mirrorGeometry.scale(radiusX, radiusZ, 1);
+  const mirrorShader = {
+    name: 'MirrorFloorShader',
+    uniforms: {
+      color: { value: null },
+      tDiffuse: { value: null },
+      textureMatrix: { value: null },
+      uCenter: { value: new THREE.Vector2(center.x, center.z) },
+      uRadii: { value: new THREE.Vector2(radiusX, radiusZ) },
+      uFadeStart: { value: 0.30 },
+      uFadeEnd: { value: 0.72 },
+      uStrength: { value: 0.45 },
+    },
+    vertexShader: /* glsl */`
+      uniform mat4 textureMatrix;
+      varying vec4 vUv;
+      varying vec3 vWorldPosition;
+      #include <common>
+      #include <logdepthbuf_pars_vertex>
+      void main() {
+        vUv = textureMatrix * vec4( position, 1.0 );
+        vec4 wp = modelMatrix * vec4( position, 1.0 );
+        vWorldPosition = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+        #include <logdepthbuf_vertex>
+      }`,
+    fragmentShader: /* glsl */`
+      uniform vec3 color;
+      uniform sampler2D tDiffuse;
+      uniform vec2 uCenter;
+      uniform vec2 uRadii;
+      uniform float uFadeStart;
+      uniform float uFadeEnd;
+      uniform float uStrength;
+      varying vec4 vUv;
+      varying vec3 vWorldPosition;
+      #include <logdepthbuf_pars_fragment>
+      float blendOverlay( float base, float blend ) {
+        return( base < 0.5 ? ( 2.0 * base * blend ) : ( 1.0 - 2.0 * ( 1.0 - base ) * ( 1.0 - blend ) ) );
+      }
+      vec3 blendOverlay( vec3 base, vec3 blend ) {
+        return vec3( blendOverlay( base.r, blend.r ), blendOverlay( base.g, blend.g ), blendOverlay( base.b, blend.b ) );
+      }
+      void main() {
+        #include <logdepthbuf_fragment>
+        vec4 base = texture2DProj( tDiffuse, vUv );
+        float d = length( ( vWorldPosition.xz - uCenter ) / uRadii );
+        float alpha = uStrength * ( 1.0 - smoothstep( uFadeStart, uFadeEnd, d ) );
+        if ( alpha < 0.003 ) discard;
+        gl_FragColor = vec4( blendOverlay( base.rgb, color ), alpha );
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }`,
+  };
   const mirror = new Reflector(mirrorGeometry, {
     clipBias: 0.003,
     textureWidth: 1024,
     textureHeight: 1024,
     multisample: 0,
     color: 0x8a9094,
+    shader: mirrorShader,
   });
   mirror.name = 'mirrorFloor';
+  mirror.material.transparent = true;
+  mirror.material.depthWrite = false;
   mirror.rotation.x = -Math.PI / 2;
   mirror.position.set(center.x, floorY, center.z);
+  mirror.renderOrder = 1;
   scene.add(mirror);
 
-  // 渐隐层与接触阴影只给主相机看（layer 1）：Reflector 的
-  // 虚拟相机只渲 layer 0，不会把这两层再倒映一遍。
+  // 接触阴影只给主相机看（layer 1）：Reflector 的虚拟相机
+  // 只渲 layer 0，不会把阴影再倒映一遍
   camera.layers.enable(1);
-
-  const fadeGeometry = new THREE.CircleGeometry(1, 96);
-  fadeGeometry.scale(radiusX * 1.015, radiusZ * 1.015, 1);
-  const fade = new THREE.Mesh(fadeGeometry, new THREE.MeshBasicMaterial({
-    map: radialGradientTexture([
-      [0, 'rgba(184,190,195,0.16)'],
-      [0.48, 'rgba(184,190,195,0.20)'],
-      [0.72, 'rgba(184,190,195,0.48)'],
-      [0.9, 'rgba(184,190,195,0.82)'],
-      [1, 'rgba(184,190,195,0.97)'],
-    ]),
-    transparent: true,
-    depthWrite: false,
-    side: THREE.DoubleSide,
-  }));
-  fade.name = 'mirrorFloorFade';
-  fade.material.toneMapped = false;
-  fade.rotation.x = -Math.PI / 2;
-  fade.position.set(center.x, floorY + 0.004, center.z);
-  fade.renderOrder = 2;
-  fade.layers.set(1);
-  scene.add(fade);
 
   const contactGeometry = new THREE.CircleGeometry(1, 96);
   contactGeometry.scale(size.x * 0.56, size.z * 0.62, 1);
@@ -450,20 +491,52 @@ const GROUP_CLIPS = {
 };
 const DOOR_SUFFIX = ['lf', 'lr', 'rf', 'rr'];
 
+// v238（Lu：操控车门后备箱跟着开关一次，反之亦然）：
+// 原生侧任一信号变化都整包重推全部通道，旧 setGroupMotion
+// 不看值有没有变、无条件重播片段——开车门时后备箱的
+// setTrunk(原值) 把后备箱片段又播了一遍。现在按通道记
+// 上次落定值：同值直接返回；每通道首次落定只摆姿态
+// 不播动画（加载时车门本就开着也应静默呈现开态）
+const appliedMotion = new Map();   // group -> bool（已落定值）
+function snapClip(name, on) {
+  const a = actions.get(name);
+  if (!a) return;
+  const opp = counterpartClip(name);
+  if (opp) { const oa = actions.get(opp); if (oa) oa.stop(); }
+  a.stop();
+  a.enabled = true;
+  a.setLoop(THREE.LoopOnce, 1);
+  a.clampWhenFinished = true;
+  a.timeScale = 1;
+  a.play();
+  a.paused = true;
+  a.time = a.getClip().duration;   // open/off 片段末帧即各自落定姿态
+}
+function groupClipNames(group, on) {
+  if (group === 'door') return DOOR_SUFFIX.map((x) => on ? `open_${x}_door` : `off_${x}_door`);
+  const g = GROUP_CLIPS[group];
+  return g ? [on ? g.open : g.close] : [];
+}
 function setGroupMotion(group, on) {
+  on = !!on;
   if (group === 'wheel') {
+    if (appliedMotion.get('wheel') === on) return true;
+    appliedMotion.set('wheel', on);
+    state.wheel = on;
     if (on) playClip('lungu_zhuan', { loop: true });
     else { const a = actions.get('lungu_zhuan'); if (a) a.paused = true; }
-    state.wheel = on;
     return true;
   }
-  const g = GROUP_CLIPS[group];
-  if (!g) return false;
+  if (!GROUP_CLIPS[group]) return false;
+  if (appliedMotion.get(group) === on) return true;   // 同值重推：不重播
+  const first = !appliedMotion.has(group);
+  appliedMotion.set(group, on);
   state[group] = on;
-  if (group === 'door') {
-    DOOR_SUFFIX.forEach((s) => playClip(on ? `open_${s}_door` : `off_${s}_door`));
+  if (first) {
+    groupClipNames(group, on).forEach((n) => snapClip(n, on));
+    if (mixer) mixer.update(0);
   } else {
-    playClip(on ? g.open : g.close);
+    groupClipNames(group, on).forEach((n) => playClip(n));
   }
   return true;
 }
@@ -519,7 +592,11 @@ function applyAlias(kind, key) {
 }
 
 // 开灯：走 kaideng 组；关灯：走 guandeng 组
+let appliedLight = null;
 function setLight(on) {
+  on = !!on;
+  if (appliedLight === on) return true;   // v238：同值重推不重复落开关
+  appliedLight = on;
   applySwitch(on ? 'kaideng' : 'guandeng', true);
   // 反向清理另一组，避免双份叠加
   applySwitch(on ? 'guandeng' : 'kaideng', false);
@@ -574,11 +651,55 @@ function poseTransform(azimuth, polar, distance, centerFrac) {
     target.z + distance * Math.sin(polar) * Math.cos(azimuth));
   return { target, pos };
 }
+// v238（Lu：旋转车模会上下跳动）：补间改球坐标插值
+// （半径/极角/方位角 + target 一起插），且补间期间挂起
+// controls.update()——旧实现每帧先 controls.update()（阻尼
+// 残量 + autoRotate 继续写相机）再用位置 lerp 覆盖，且
+// lerp 后不 lookAt，相机朝向恒滞后一帧，松手回弹时车在
+// 画面里上下窜、补间结束帧再跳一下。本地 harness 实测
+// lookErr（朝向与 target 方向夹角）峰值 7.9°。现在补间
+// 独占相机：开始时清掉阻尼/平移残量（否则补间后残量
+// 一次性释放又是一跳），每帧球坐标落位后立即 lookAt；
+// autoRotate/阻尼在补间结束后恢复
+function cameraSpherical() {
+  const off = camera.position.clone().sub(controls.target);
+  const radius = Math.max(off.length(), 0.001);
+  return {
+    radius,
+    polar: Math.acos(THREE.MathUtils.clamp(off.y / radius, -1, 1)),
+    azimuth: Math.atan2(off.x, off.z),
+  };
+}
+function clearControlsResidual() {
+  if (controls._sphericalDelta) controls._sphericalDelta.set(0, 0, 0);
+  if (controls._panOffset) controls._panOffset.set(0, 0, 0);
+  controls._scale = 1;
+}
+function endCameraTween() {
+  if (!camTween) return;
+  controls.autoRotate = camTween.restoreAutoRotate;
+  controls.enableDamping = camTween.restoreDamping;
+  camTween = null;
+}
 function tweenCamera(toPos, toTarget, dur = 0.6) {
+  const from = cameraSpherical();
+  const off = toPos.clone().sub(toTarget);
+  const radius = Math.max(off.length(), 0.001);
+  let dAz = Math.atan2(off.x, off.z) - from.azimuth;
+  dAz = Math.atan2(Math.sin(dAz), Math.cos(dAz));   // 最短弧
+  const restoreAutoRotate = camTween ? camTween.restoreAutoRotate : controls.autoRotate;
+  const restoreDamping = camTween ? camTween.restoreDamping : controls.enableDamping;
+  clearControlsResidual();
+  controls.autoRotate = false;
+  controls.enableDamping = false;
   camTween = {
-    t: 0, dur,
-    fromPos: camera.position.clone(), toPos: toPos.clone(),
-    fromTg: controls.target.clone(), toTg: toTarget.clone(),
+    t: 0, dur, restoreAutoRotate, restoreDamping,
+    from, fromTg: controls.target.clone(), toTg: toTarget.clone(),
+    to: {
+      radius,
+      polar: Math.acos(THREE.MathUtils.clamp(off.y / radius, -1, 1)),
+      azimuth: from.azimuth + dAz,
+    },
   };
 }
 function stepCameraTween(dt) {
@@ -586,9 +707,17 @@ function stepCameraTween(dt) {
   camTween.t += dt;
   const k = Math.min(camTween.t / camTween.dur, 1);
   const e = k < 0.5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2;
-  camera.position.lerpVectors(camTween.fromPos, camTween.toPos, e);
+  const { from, to } = camTween;
+  const radius = from.radius + (to.radius - from.radius) * e;
+  const polar = from.polar + (to.polar - from.polar) * e;
+  const azimuth = from.azimuth + (to.azimuth - from.azimuth) * e;
   controls.target.lerpVectors(camTween.fromTg, camTween.toTg, e);
-  if (k >= 1) camTween = null;
+  camera.position.set(
+    controls.target.x + radius * Math.sin(polar) * Math.sin(azimuth),
+    controls.target.y + radius * Math.cos(polar),
+    controls.target.z + radius * Math.sin(polar) * Math.cos(azimuth));
+  camera.lookAt(controls.target);
+  if (k >= 1) endCameraTween();
 }
 // 首页控制层唤起/收起（v235）：双机位补间切换；用户已
 // 手动转过的方位保留，只换极角/距离/垂直构图
@@ -607,7 +736,7 @@ function setHomePanel(expanded) {
 // 回到当前机位的默认距离、极角回到当前机位默认极角
 // （收起 72° / 唤起 78°），方位角保留用户横向旋转结果。
 // 捏合限位在 resetCamera 落定（0.6×D0–1.7×D0）
-controls.addEventListener('start', () => { camTween = null; });
+controls.addEventListener('start', () => { endCameraTween(); clearControlsResidual(); });
 controls.addEventListener('end', () => {
   if (!defaultDistance) return;
   const pose = homePanelExpanded ? HOME_POSES.expanded : HOME_POSES.collapsed;
@@ -618,11 +747,11 @@ controls.addEventListener('end', () => {
   if (Math.abs(cur - defDist) < defaultDistance * 0.005 &&
       Math.abs(curPolar - pose.polar) < 0.002) return;
   const azimuth = Math.atan2(off.x, off.z);
-  const pos = controls.target.clone().add(new THREE.Vector3(
-    defDist * Math.sin(pose.polar) * Math.sin(azimuth),
-    defDist * Math.cos(pose.polar),
-    defDist * Math.sin(pose.polar) * Math.cos(azimuth)));
-  tweenCamera(pos, controls.target.clone(), 0.5);
+  // target-y 随半径一起回到该机位构图（poseTransform 按
+  // 距离换算垂直偏移），回弹全程车中心屏高单调平滑
+  const { target, pos } = poseTransform(azimuth, pose.polar,
+    defDist, pose.centerFrac);
+  tweenCamera(pos, target, 0.5);
 });
 function resetCamera() {
   if (!root) return;
@@ -636,7 +765,8 @@ function resetCamera() {
   defaultDistance = sphere.radius / fit * 0.92;
   controls.minDistance = defaultDistance * 0.6;
   controls.maxDistance = defaultDistance * 1.7;
-  camTween = null;
+  endCameraTween();
+  clearControlsResidual();
   homePanelExpanded = false;
   const pose = HOME_POSES.collapsed;
   const { target, pos } = poseTransform(pose.azimuth, pose.polar,
@@ -676,7 +806,13 @@ function setWireframe(on) {
   scene.traverse((o) => { if (o.isMesh && o.material) [].concat(o.material).forEach((m) => (m.wireframe = !!on)); });
   state.wireframe = on; return true;
 }
-function setAutoRotate(on) { controls.autoRotate = !!on; state.autoRotate = on; return true; }
+function setAutoRotate(on) {
+  state.autoRotate = !!on;
+  // 补间期间 autoRotate 被挂起：只更新补间结束后的恢复值
+  if (camTween) camTween.restoreAutoRotate = !!on;
+  else controls.autoRotate = !!on;
+  return true;
+}
 
 // ---------- 原生可调 API ----------
 window.api = {
@@ -737,7 +873,9 @@ addEventListener('resize', () => {
 renderer.setAnimationLoop(() => {
   const dt = clock.getDelta();
   if (mixer) mixer.update(dt);
-  controls.update();
-  stepCameraTween(dt);   // 机位补间后写，压过 damping 残量
+  // v238：补间期间不跑 controls.update()（阻尼/autoRotate
+  // 与补间抢写相机是上下跳动的根源），补间独占落位+lookAt
+  if (camTween) stepCameraTween(dt);
+  else controls.update();
   renderer.render(scene, camera);
 });
