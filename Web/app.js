@@ -6,6 +6,7 @@ import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './vendor/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from './vendor/addons/libs/meshopt_decoder.module.js';
 import { RGBELoader } from './vendor/addons/loaders/RGBELoader.js';
+import { Reflector } from './vendor/addons/objects/Reflector.js';
 
 const qs = new URLSearchParams(location.search);
 const MODEL_URL = qs.get('model') || './models/model.glb';
@@ -37,7 +38,7 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.minDistance = 5;
-controls.maxPolarAngle = THREE.MathUtils.degToRad(100);  // v236：官网允许低机位，只留 100° 松守卫防钻到地面下
+controls.maxPolarAngle = THREE.MathUtils.degToRad(86);  // v237：对齐官网仰视上限，不再允许钻到地面附近仰拍
 controls.minPolarAngle = 0;
 controls.autoRotateSpeed = 1.2;
 
@@ -84,7 +85,13 @@ function carBox() {
   const box = new THREE.Box3();
   const tmp = new THREE.Box3();
   const walk = (o) => {
-    if (o.isMesh && !EXCLUDE.has(o.name) && !(o.material && ENV_MATERIALS.has(o.material.name))) {
+    const mats = o.isMesh ? [].concat(o.material || []) : [];
+    const nonBody = EXCLUDE.has(o.name) || o.isSprite ||
+      /hotspot|sprite/i.test(o.name || '') ||
+      mats.some((m) => m && (ENV_MATERIALS.has(m.name) || m.name === 'changkuangao_size'));
+    // v237：居中与取景只量车身本体。尺寸线伸出车外且左右
+    // 不对称，旧口径把包围盒中心带偏，正面看车偏右约 5%
+    if (o.isMesh && !nonBody) {
       o.geometry.computeBoundingBox();
       tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
       box.union(tmp);
@@ -143,6 +150,124 @@ function registerBrownInteriorMaterials() {
   });
 }
 
+// v237：微镜面展厅地面。原 diban 是烘焙的径向黑影盘，
+// v236 为防低机位露黑把它放大 ×2.5 后黑团更重；现在隐藏
+// diban，改用平面 Reflector 给车身/车轮一层淡淡倒影，再叠
+// 径向渐隐层让倒影融进舞台地面，并保留一层紧贴车底的
+// 低透明接触阴影，避免车像浮在镜面上。
+function radialGradientTexture(stops) {
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  stops.forEach(([offset, color]) => gradient.addColorStop(offset, color));
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 256, 256);
+  const texture = new THREE.CanvasTexture(canvas);
+  texture.colorSpace = THREE.SRGBColorSpace;
+  return texture;
+}
+
+function visibleCarBox() {
+  const box = new THREE.Box3();
+  const tmp = new THREE.Box3();
+  root.updateMatrixWorld(true);
+  root.traverse((o) => {
+    if (!o.isMesh || EXCLUDE.has(o.name)) return;
+    let p = o;
+    while (p) {
+      if (!p.visible) return;
+      p = p.parent;
+    }
+    const mats = [].concat(o.material || []);
+    if (mats.some((m) => m && (ENV_MATERIALS.has(m.name) || m.name === 'changkuangao_size'))) return;
+    o.geometry.computeBoundingBox();
+    tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+    box.union(tmp);
+  });
+  return box.isEmpty() ? carBox() : box;
+}
+
+function createMirrorFloor() {
+  if (!root || scene.getObjectByName('mirrorFloor')) return;
+  const car = visibleCarBox();
+  const size = car.getSize(new THREE.Vector3());
+  const center = car.getCenter(new THREE.Vector3());
+
+  // 地面高度取原 diban 盘面；找不到时退回车轮最低点。
+  let floorY = car.min.y;
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const mats = [].concat(o.material || []);
+    if (mats.some((m) => m && m.name === 'diban')) {
+      floorY = new THREE.Box3().setFromObject(o).max.y;
+    }
+  });
+
+  const radiusX = size.x * 0.8;
+  const radiusZ = size.z * 0.8;
+  const mirrorGeometry = new THREE.CircleGeometry(1, 96);
+  mirrorGeometry.scale(radiusX, radiusZ, 1);
+  const mirror = new Reflector(mirrorGeometry, {
+    clipBias: 0.003,
+    textureWidth: 1024,
+    textureHeight: 1024,
+    multisample: 0,
+    color: 0x8a9094,
+  });
+  mirror.name = 'mirrorFloor';
+  mirror.rotation.x = -Math.PI / 2;
+  mirror.position.set(center.x, floorY, center.z);
+  scene.add(mirror);
+
+  // 渐隐层与接触阴影只给主相机看（layer 1）：Reflector 的
+  // 虚拟相机只渲 layer 0，不会把这两层再倒映一遍。
+  camera.layers.enable(1);
+
+  const fadeGeometry = new THREE.CircleGeometry(1, 96);
+  fadeGeometry.scale(radiusX * 1.015, radiusZ * 1.015, 1);
+  const fade = new THREE.Mesh(fadeGeometry, new THREE.MeshBasicMaterial({
+    map: radialGradientTexture([
+      [0, 'rgba(184,190,195,0.16)'],
+      [0.48, 'rgba(184,190,195,0.20)'],
+      [0.72, 'rgba(184,190,195,0.48)'],
+      [0.9, 'rgba(184,190,195,0.82)'],
+      [1, 'rgba(184,190,195,0.97)'],
+    ]),
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  }));
+  fade.name = 'mirrorFloorFade';
+  fade.material.toneMapped = false;
+  fade.rotation.x = -Math.PI / 2;
+  fade.position.set(center.x, floorY + 0.004, center.z);
+  fade.renderOrder = 2;
+  fade.layers.set(1);
+  scene.add(fade);
+
+  const contactGeometry = new THREE.CircleGeometry(1, 96);
+  contactGeometry.scale(size.x * 0.56, size.z * 0.62, 1);
+  const contact = new THREE.Mesh(contactGeometry, new THREE.MeshBasicMaterial({
+    map: radialGradientTexture([
+      [0, 'rgba(0,0,0,0.26)'],
+      [0.55, 'rgba(0,0,0,0.18)'],
+      [0.82, 'rgba(0,0,0,0.07)'],
+      [1, 'rgba(0,0,0,0)'],
+    ]),
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  }));
+  contact.name = 'contactShadow';
+  contact.material.toneMapped = false;
+  contact.rotation.x = -Math.PI / 2;
+  contact.position.set(center.x, floorY + 0.008, center.z);
+  contact.renderOrder = 3;
+  contact.layers.set(1);
+  scene.add(contact);
+}
+
 function findNode(name) {
   if (!name) return null;
   if (nodeIndex.has(name)) return nodeIndex.get(name);
@@ -163,14 +288,14 @@ loader.load(MODEL_URL, (gltf) => {
     if (!o.isMesh) return;
     const mats = [].concat(o.material || []);
     if (mats.some((m) => m && m.name === 'changkuangao_size')) o.visible = false;
-    // v236：环境球（changjing）+ 地面盘（diban）放大 ×2.5，
-    // 任意允许距离/低机位都包住相机（球面渐变与尺度无关，
-    // 外观不变）；地面盘双面渲染，相机沉到盘面下也不露黑
-    if (mats.some((m) => m && (m.name === 'changjing' || m.name === 'diban'))) {
+    // v236：环境球（changjing）放大 ×2.5，任意允许距离/
+    // 低机位都包住相机（球面渐变与尺度无关，外观不变）。
+    // v237：diban 是烘焙黑影盘，不再放大、直接隐藏，地面
+    // 改由 createMirrorFloor 的微镜面反射 + 渐隐层承担
+    if (mats.some((m) => m && m.name === 'changjing')) {
       o.scale.multiplyScalar(2.5);
     }
-    const floorMat = mats.find((m) => m && m.name === 'diban');
-    if (floorMat) floorMat.side = THREE.DoubleSide;
+    if (mats.some((m) => m && m.name === 'diban')) o.visible = false;
   });
   // 车漆法线减噪：烘焙的 car_body_normal 全强度在 three.js 里
   // 渲成砂纸颗粒感，normalScale 压到 0.2 才与官网平滑度对齐
@@ -179,11 +304,24 @@ loader.load(MODEL_URL, (gltf) => {
   // v236：格栅/车标镀铬——官网 metal 材质反射专用亮色环境
   // 立方体 "glass"（引擎预设，包内没有），我们只反射灰影棚
   // env.hdr，金属度 1 的表面近黑。提 envMapIntensity 补亮：
-  // metal 3.5、yaguang_metal 按官网配置值 2.15
+  // metal 4.0、yaguang_metal 按官网配置值 2.15；车标单独
+  // 克隆材质拉到 6.0，正面读得出徽标（v237，Lu v236 反馈）
   const metalMat = materialIndex.get('metal');
-  if (metalMat) metalMat.envMapIntensity = 3.5;
+  if (metalMat) metalMat.envMapIntensity = 4.0;
   const yaguangMat = materialIndex.get('yaguang_metal');
   if (yaguangMat) yaguangMat.envMapIntensity = 2.15;
+  const logoNode = findNode('qiangeshan_logo_zi');
+  if (logoNode && logoNode.isMesh) {
+    const cloneLogoMaterial = (m) => {
+      if (!m || m.name !== 'metal') return m;
+      const cloned = m.clone();
+      cloned.envMapIntensity = 6.0;
+      return cloned;
+    };
+    logoNode.material = Array.isArray(logoNode.material)
+      ? logoNode.material.map(cloneLogoMaterial)
+      : cloneLogoMaterial(logoNode.material);
+  }
 
   root.updateMatrixWorld(true);
   const box = carBox();
@@ -224,6 +362,9 @@ loader.load(MODEL_URL, (gltf) => {
   actions.forEach((a, name) => {
     if (name.startsWith('open_') || name === 'trunk_open') a.stop();
   });
+  // 默认显隐与关态都落定后再量可见车身，镜面地面才贴合
+  // 实际车身占地（尺寸线/备件不进包围盒）
+  createMirrorFloor();
   fetch(META_URL).then((r) => r.json()).then((m) => {
     meta = m;
     // 官网默认配置线（v235）：黑/棕内饰 + 5 座——页面此前
@@ -411,13 +552,13 @@ function applyCameraPose(target, azimuth, polar, distance) {
   controls.update();
 }
 // 首页双机位（v235，Lu 定）：控制层未唤起 = 车中心 ≈ 屏
-// 高 45%、极角 50°（车顶全见）、默认距离 D0；唤起 =
-// 车中心 ≈ 30%（上移让位）、极角 63°、距离 1.12×D0。
+// 高 45%、极角 72°（v237 对齐 Lu 参考图：更平的左前 3/4，车顶只露一点）、默认距离 D0；唤起 =
+// 车中心 ≈ 30%（上移让位）、极角 78°、距离 1.12×D0。
 // 方位取车头左前 3/4（车牌端为头）——旧 resetCamera 的
 // +0.25π 是车尾右后，翻转 π 即左前
 const HOME_POSES = {
-  collapsed: { azimuth: Math.PI * 1.25, polar: THREE.MathUtils.degToRad(50), distFactor: 1, centerFrac: 0.45 },
-  expanded: { azimuth: Math.PI * 1.25, polar: THREE.MathUtils.degToRad(63), distFactor: 1.12, centerFrac: 0.30 },
+  collapsed: { azimuth: Math.PI * 1.25, polar: THREE.MathUtils.degToRad(72), distFactor: 1, centerFrac: 0.45 },
+  expanded: { azimuth: Math.PI * 1.25, polar: THREE.MathUtils.degToRad(78), distFactor: 1.12, centerFrac: 0.30 },
 };
 function poseTransform(azimuth, polar, distance, centerFrac) {
   const size = carBox().getSize(new THREE.Vector3());
@@ -462,9 +603,10 @@ function setHomePanel(expanded) {
   tweenCamera(pos, target, 0.6);
   return true;
 }
-// 手势接管即取消补间；松手回弹默认大小（v235，Lu 定）：
-// 距离回到当前机位的默认距离，方向保持不变。捏合限位
-// 在 resetCamera 落定（0.6×D0–1.7×D0）
+// 手势接管即取消补间；松手回弹（v235/v237，Lu 定）：距离
+// 回到当前机位的默认距离、极角回到当前机位默认极角
+// （收起 72° / 唤起 78°），方位角保留用户横向旋转结果。
+// 捏合限位在 resetCamera 落定（0.6×D0–1.7×D0）
 controls.addEventListener('start', () => { camTween = null; });
 controls.addEventListener('end', () => {
   if (!defaultDistance) return;
@@ -472,9 +614,15 @@ controls.addEventListener('end', () => {
   const defDist = pose.distFactor * defaultDistance;
   const off = camera.position.clone().sub(controls.target);
   const cur = off.length();
-  if (Math.abs(cur - defDist) < defaultDistance * 0.005) return;
-  tweenCamera(controls.target.clone().add(off.multiplyScalar(defDist / cur)),
-    controls.target.clone(), 0.5);
+  const curPolar = Math.acos(THREE.MathUtils.clamp(off.y / cur, -1, 1));
+  if (Math.abs(cur - defDist) < defaultDistance * 0.005 &&
+      Math.abs(curPolar - pose.polar) < 0.002) return;
+  const azimuth = Math.atan2(off.x, off.z);
+  const pos = controls.target.clone().add(new THREE.Vector3(
+    defDist * Math.sin(pose.polar) * Math.sin(azimuth),
+    defDist * Math.cos(pose.polar),
+    defDist * Math.sin(pose.polar) * Math.cos(azimuth)));
+  tweenCamera(pos, controls.target.clone(), 0.5);
 });
 function resetCamera() {
   if (!root) return;
