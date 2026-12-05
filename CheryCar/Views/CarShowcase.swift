@@ -1,6 +1,7 @@
 import SwiftUI
 import SceneKit
 import WidgetKit
+import AVFoundation
 
 /// 车辆展示区（首页中央，约屏幕 38% 高）。
 ///
@@ -974,18 +975,15 @@ private struct SceneCarView: UIViewRepresentable {
         }
     }
 
-    /// 虎款轮胎基础处理（v224）：官网 luntai 的 diffuse
-    /// （tire_map_c.jpg）是带烘焙光影的胎侧图，胎侧本体为
-    /// 中灰（约 115/255）——官网在暗展厅环境里读作深色橡胶，
-    /// 本 App 的明亮舞台光下被抬成近白（Lu v223 实机截图：
-    /// 胎面中位约 174），轮毂与车漆均正常、独轮胎发白。
-    /// 以 multiply 0.5 把胎侧压回深灰带（与瑞虎8 PRO 胎图
-    /// 的作者灰阶相当），金属度归 0（橡胶非金属，作者的
-    /// 0.33 在强环境光下是发白的另一半）。贴图本体、法线、
-    /// AO 通道一律不动；仅 tiggo8 的 luntai 材质命中
-    static func applyTigerTireBase(to mat: SCNMaterial) {
-        mat.multiply.contents = UIColor(white: 0.5, alpha: 1)
-        mat.metalness.contents = CGFloat(0)
+    /// 虎款内饰图集材质名判定（v228）：座椅 seat_map_c /
+    /// 门板 door_map_c / 中控 zhongkong_map_c / inner 系
+    /// 图集材质——官网口径均为 MeshBasicMaterial（无光照、
+    /// 贴图直出），双色内饰（橙棕 + 黑）全烘焙在图集里。
+    /// 仅 tiggo8 命中（材质名是虎款模型自带的命名）
+    static func isTigerInteriorAtlas(_ name: String) -> Bool {
+        name.contains("seat_map") || name.contains("door_map")
+            || name.contains("zhongkong") || name.contains("inner_map")
+            || name.contains("_inner")
     }
 
     /// v205：首页主线程导入回合与组件渲染队列都会走到玻璃
@@ -2249,11 +2247,23 @@ private struct SceneCarView: UIViewRepresentable {
                         } else {
                             SceneCarView.applyProGlassOpacity(to: m)
                         }
-                    } else if modelKind == .tiggo8 && name == "luntai" {
-                        // v224：虎款轮胎基础压暗（见
-                        // applyTigerTireBase）——官网中灰胎侧
-                        // 在本 App 舞台光下发白，压回深色橡胶
-                        SceneCarView.applyTigerTireBase(to: m)
+                    } else if modelKind == .tiggo8
+                                && SceneCarView.isTigerInteriorAtlas(name) {
+                        // v228：虎款内饰图集在官网是
+                        // MeshBasicMaterial（无光照、贴图
+                        // 直出、toneMapped false）——双色
+                        // 内饰全烘焙在贴图里。导入后按 lit
+                        // PBR 走舞台光会把深色图集压成一片
+                        // 单色（Lu v224 实机反馈「车里面全
+                        // 部都是一个颜色」）。改 .constant
+                        // 无光照直出：diffuse 只留贴图本体，
+                        // 不染色、不提亮；金属 / 粗糙在
+                        // .constant 下不参与，原值保留不动。
+                        // 轮胎 luntai 的 v224 压暗 hack 已
+                        // 随本版删除，恒 pristine 作者原值
+                        //（贴图 + 法线 + AO、金属 0.33 /
+                        // 粗糙 0.97）
+                        m.lightingModel = .constant
                     }
                     return m
                 }
@@ -2472,7 +2482,12 @@ private struct SceneCarView: UIViewRepresentable {
             guard v != lastDemoEngine else { return }
             lastDemoEngine = v
             tigerDemoEngineOn = v ?? false
+            // v228：音效与材质 / 轮转同开关——关（false /
+            // nil 退出演示）立即停声；开声在就绪门之后起
+            //（未就绪时 commit 重放会再进本函数补起）
+            if v != true { tigerEngineSound(on: false) }
             guard modelLoaded else { return }
+            if v == true { tigerEngineSound(on: true) }
             SCNTransaction.begin()
             SCNTransaction.animationDuration = 0.4
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -2480,27 +2495,107 @@ private struct SceneCarView: UIViewRepresentable {
             SCNTransaction.commit()
         }
 
-        /// 虎款演示效果落地（v224）：官网 Fontre 的
-        /// ModelSwitching 口径（model.config.json 实证）——
+        /// 虎款一键启动音效（v228，官网 toSport 同口径）：
+        /// qidong 启动声播一次 + xingshi 行驶声循环（官网
+        /// 靠 onended 重播，本机用 numberOfLoops = -1 等价
+        /// 落地）。音频会话 .playback + mixWithOthers：不
+        /// 抢断其他 App 的声音，停声时 notifyOthersOnDeactivation
+        /// 礼让恢复。官网开启动作还会暂停其页面背景音乐，
+        /// 本 App 无背景音乐，无对应项
+        private var tigerStartPlayer: AVAudioPlayer?
+        private var tigerDrivePlayer: AVAudioPlayer?
+
+        private func tigerEngineSound(on: Bool) {
+            if on {
+                guard modelKind == .tiggo8 else { return }
+                let session = AVAudioSession.sharedInstance()
+                try? session.setCategory(.playback, options: [.mixWithOthers])
+                try? session.setActive(true)
+                if tigerStartPlayer == nil,
+                   let url = Bundle.main.url(forResource: "qidong", withExtension: "mp3") {
+                    tigerStartPlayer = try? AVAudioPlayer(contentsOf: url)
+                }
+                if tigerDrivePlayer == nil,
+                   let url = Bundle.main.url(forResource: "xingshi", withExtension: "mp3") {
+                    let p = try? AVAudioPlayer(contentsOf: url)
+                    p?.numberOfLoops = -1
+                    tigerDrivePlayer = p
+                }
+                tigerStartPlayer?.stop()
+                tigerStartPlayer?.currentTime = 0
+                tigerStartPlayer?.play()
+                if tigerDrivePlayer?.isPlaying != true {
+                    tigerDrivePlayer?.currentTime = 0
+                    tigerDrivePlayer?.play()
+                }
+            } else {
+                tigerStartPlayer?.stop()
+                tigerDrivePlayer?.stop()
+                try? AVAudioSession.sharedInstance().setActive(
+                    false, options: [.notifyOthersOnDeactivation])
+            }
+        }
+
+        /// 虎款车轮自转记账（v228）：官网 lungu_zhuan 片段
+        /// 实测（原始 GLB 采样）= Dummy006 / Dummy007 两轴
+        /// 组绕本地 Y 轴负向匀速转、0.5 秒整圈（720°/s；
+        /// 片段里 hu_qianbaowei_cheqi_1 的旋转通道恒定不
+        /// 动，不落）。开时存两组原始 orientation，关时摘
+        /// 动作并精确还原；重复调用按记账去重
+        private var tigerWheelSpinRest: [(node: SCNNode, orientation: SCNQuaternion)] = []
+        private var tigerWheelsSpinning = false
+
+        private func setTigerWheelSpin(_ on: Bool, root: SCNNode) {
+            if on {
+                guard !tigerWheelsSpinning else { return }
+                var rest: [(node: SCNNode, orientation: SCNQuaternion)] = []
+                for name in ["Dummy006", "Dummy007"] {
+                    guard let n = root.childNode(withName: name, recursively: true)
+                    else { continue }
+                    rest.append((n, n.orientation))
+                    let spin = SCNAction.repeatForever(
+                        SCNAction.rotateBy(x: 0, y: -2 * CGFloat.pi, z: 0, duration: 0.5))
+                    n.runAction(spin, forKey: "tigerWheelSpin")
+                }
+                tigerWheelSpinRest = rest
+                tigerWheelsSpinning = !rest.isEmpty
+            } else {
+                guard tigerWheelsSpinning else { return }
+                for (n, o) in tigerWheelSpinRest {
+                    n.removeAction(forKey: "tigerWheelSpin")
+                    n.orientation = o
+                }
+                tigerWheelSpinRest = []
+                tigerWheelsSpinning = false
+            }
+        }
+
+        /// 虎款演示效果落地（v224 立、v228 按官网原口径
+        /// 修订）：官网 Fontre 的 ModelSwitching 口径
+        ///（model.config.json 实证）——
         /// 开灯 kaideng：隐藏前大灯玻璃盖 hu_dadeng_glass；
         /// 尾门灯壳玻璃 trunk_wd_dengke_glass 换 kaideng_glass
         ///（#1F1F1F、opacity 0.1、金属 0.4、粗糙 0、清漆 1）；
         /// 尾门红塑料 trunk_wd_red_plastic 换 kaideng_xiaoguo
-        ///（#FF0000、金属 1、粗糙 0.57）。一键启动
-        /// yijianqidong：两轮胎几何（hub_luntai /
-        /// hub_luntai_B）材质换启动版（同贴图 × #1C1C1C
-        /// 色调、金属 0），还原 yijianqidong_huanyuan 即回
-        /// luntai。官网的灯光辉光靠引擎精灵图（SpriteLights）
-        /// 与 envMapIntensity，SceneKit 无对应物——前 LED
-        ///（hu_dadeng_LED）与尾门 LED（trunk_wd_led）以
-        /// emission 补光（与 App 车灯自建材质同口径），
-        /// kaideng_xiaoguo 同理带红色 emission。配置里另有
+        ///（#FF0000、金属 1、粗糙 0.57、envMapIntensity 10、
+        /// 无 emissive——v228 删去 v224 自创的红色 emission，
+        /// emissive 显式归黑）。一键启动 yijianqidong：两
+        /// 轮胎几何（hub_luntai / hub_luntai_B）材质换启动版
+        ///（MeshPhysicalMaterial 原口径：同贴图 + 法线、
+        /// multiply #1C1C1C、去 AO、金属 0 / 粗糙 1），还原
+        /// yijianqidong_huanyuan 即回 pristine luntai 作者
+        /// 原值；同时两轴组车轮自转（lungu_zhuan，见
+        /// setTigerWheelSpin）与音效（见 applyDemoEngine 的
+        /// tigerEngineSound）随开关同行。官网的灯光辉光靠
+        /// 引擎精灵图（SpriteLights）与 envMapIntensity，
+        /// SceneKit 无对应物——前 LED（hu_dadeng_LED）与
+        /// 尾门 LED（trunk_wd_led）以 emission 补光（与 App
+        /// 车灯自建材质同口径）。配置里另有
         /// light_map_c_kaideng 灯图集材质，但 ModelSwitching
         /// 任何条目都未引用它（官网运行时不换图集），故不换。
         /// 全部走 pristine 副本换新（不原地改材质）；关态 /
-        /// nil 时同一函数以关态重落即精确还原（轮胎恢复含
-        /// applyTigerTireBase 的基础压暗）。外观重建收尾与
-        /// 模型加载完成重放都会再调本函数防冲掉
+        /// nil 时同一函数以关态重落即精确还原。外观重建
+        /// 收尾与模型加载完成重放都会再调本函数防冲掉
         func applyTigerDemoEffects(to root: SCNNode? = nil) {
             guard modelKind == .tiggo8,
                   let root = root ?? carPivot else { return }
@@ -2536,8 +2631,11 @@ private struct SceneCarView: UIViewRepresentable {
                             m.diffuse.contents = UIColor(red: 1, green: 0, blue: 0, alpha: 1)
                             m.metalness.contents = CGFloat(1)
                             m.roughness.contents = CGFloat(0.57)
-                            m.emission.contents = UIColor(red: 1, green: 0.05, blue: 0.03, alpha: 1)
-                            m.emission.intensity = 1.2
+                            // v228：官网 kaideng_xiaoguo 无
+                            // emissive，显式归黑（v224 自创的
+                            // 红色 emission 已删）
+                            m.emission.contents = UIColor.black
+                            m.emission.intensity = 0
                         }
                         return m
                     }
@@ -2566,16 +2664,28 @@ private struct SceneCarView: UIViewRepresentable {
                     geo.materials = pristine.map { src in
                         let m = src.copy() as! SCNMaterial
                         if tigerDemoEngineOn {
-                            // yijianqidong：贴图 × #1C1C1C、金属 0
+                            // v228 yijianqidong（官网
+                            // MeshPhysicalMaterial 原口径）：
+                            // 同贴图 + 法线（照 pristine）、
+                            // multiply #1C1C1C、去 AO、金属 0 /
+                            // 粗糙 1（three.js 默认值）。v224
+                            // 的纯黑事故源于 #1C1C1C 叠在 0.5
+                            // 压暗的改造基底上；本版基底已恢复
+                            // 作者原值，此处从 pristine 直出，
+                            // 关态即 pristine luntai 原样
+                            m.lightingModel = .physicallyBased
                             m.multiply.contents = UIColor(white: 0x1C / 255.0, alpha: 1)
                             m.metalness.contents = CGFloat(0)
-                        } else {
-                            SceneCarView.applyTigerTireBase(to: m)
+                            m.roughness.contents = CGFloat(1)
+                            m.ambientOcclusion.contents = nil
                         }
                         return m
                     }
                 }
             }
+            // v228：车轮自转与一键启动同开关（官网
+            // playWheel("lungu_zhuan") 的动作本体）
+            setTigerWheelSpin(tigerDemoEngineOn, root: root)
         }
 
         /// 车灯生效（v79 双通道）：只遍历 Coordinator 持有的自建材质

@@ -74,7 +74,7 @@ enum CarModelKind: String, CaseIterable {
     var expectedBytes: Int {
         switch self {
         case .arrizo8: return 10_991_055
-        case .tiggo8: return 28_580_822
+        case .tiggo8: return 29_702_929
         case .arrizo8pro: return 14_405_131
         case .tiggo8pro: return 13_171_139
         }
@@ -254,30 +254,36 @@ enum CarPaintPalette {
         case .arrizo8, .arrizo8pro:
             return standard
         case .tiggo8:
-            // v223：第五代瑞虎8·虎款官方 5 套车漆（奇瑞官方
-            // Fontre 配置 CarColors 全参数：albedo / 金属度 /
-            // 粗糙度 / 清漆；配置未给 clearcoatRoughness 字段，
-            // 按 three.js MeshPhysicalMaterial 默认 0 落值）。
-            // 珍珠白在官网走贴图（纯白高光、无 albedo 色值），
-            // App 染色口径以近白 #FAFAF7 近似落值
+            // v228：第五代瑞虎8·虎款车漆改用官网页面自身的
+            // 命名与顺序（app.js exColors 对应 CarColors 五键：
+            // green / white / black / gray / sliver），默认 =
+            // 第一位深空灰。参数照 CarColors 全套（albedo /
+            // 金属度 / 粗糙度 / 清漆；配置未给
+            // clearcoatRoughness 字段，按 three.js
+            // MeshPhysicalMaterial 默认 0 落值）。珍珠白在
+            // 配置里走贴图、无 albedo 色值，App 染色口径落
+            // 纯白 #FFFFFF。id 沿用 v223 旧 id（同色系一一
+            // 对应：green→深空灰、white→珍珠白、black→石墨黑、
+            // gray→磨砂灰、sliver→月光银），已保存的
+            // app.paintChoice.tiggo8 按 id 平滑迁移
             return [
-                CarPaintOption(id: "tigerGreen", name: "祖母绿",
+                CarPaintOption(id: "tigerGreen", name: "深空灰",
                                hex: 0x1D1F25,
                                metallic: 0.22, roughness: 0.54,
                                clearcoat: 0.1, clearcoatRoughness: 0.0),
-                CarPaintOption(id: "tigerGray", name: "钛金灰",
-                               hex: 0x272A2F,
-                               metallic: 0.20, roughness: 0.70,
-                               clearcoat: 0.05, clearcoatRoughness: 0.0),
                 CarPaintOption(id: "tigerPearlWhite", name: "珍珠白",
-                               hex: 0xFAFAF7,
+                               hex: 0xFFFFFF,
                                metallic: 0.10, roughness: 0.25,
                                clearcoat: 1, clearcoatRoughness: 0.0),
-                CarPaintOption(id: "tigerBlack", name: "墨玉黑",
+                CarPaintOption(id: "tigerBlack", name: "石墨黑",
                                hex: 0x050505,
                                metallic: 0.10, roughness: 0.25,
                                clearcoat: 1, clearcoatRoughness: 0.0),
-                CarPaintOption(id: "tigerSilver", name: "冰川银",
+                CarPaintOption(id: "tigerGray", name: "磨砂灰",
+                               hex: 0x272A2F,
+                               metallic: 0.20, roughness: 0.70,
+                               clearcoat: 0.05, clearcoatRoughness: 0.0),
+                CarPaintOption(id: "tigerSilver", name: "月光银",
                                hex: 0x8EADE6,
                                metallic: 0.22, roughness: 0.54,
                                clearcoat: 0.5, clearcoatRoughness: 0.0),
