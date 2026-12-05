@@ -5,35 +5,40 @@
  "asset_base": "https://digital.chery.cn/vehicles/tiggo9x/vr/fontre/project/id3/assets/",
  "paints": [
   {
-   "name": "钛金灰",
-   "key": "gray",
-   "albedoColor": "#30383b",
-   "roughness": 0.54,
-   "clearCoat": 0.1
-  },
-  {
-   "name": "珍珠白",
+   "name": "奇瑞白",
    "key": "white",
-   "albedoColor": "#ffffff",
+   "albedoColor": "#FFFFFF",
    "metallic": 0.1,
    "roughness": 0.25,
-   "clearCoat": 1
+   "clearCoat": 1,
+   "envMapIntensity": 2.55
   },
   {
-   "name": "墨玉黑",
+   "name": "松墨黑",
    "key": "black",
    "albedoColor": "#050505",
    "metallic": 0.1,
    "roughness": 0.25,
-   "clearCoat": 1
+   "clearCoat": 1,
+   "envMapIntensity": 1.0
   },
   {
-   "name": "冰川银",
+   "name": "磨砂灰",
+   "key": "gray",
+   "albedoColor": "#30383B",
+   "metallic": 0,
+   "roughness": 0.54,
+   "clearCoat": 0.1,
+   "envMapIntensity": 2.2
+  },
+  {
+   "name": "流光银",
    "key": "sliver",
-   "albedoColor": "#5c5c5c",
+   "albedoColor": "#5C5C5C",
    "metallic": 0.54,
    "roughness": 0.54,
-   "clearCoat": 0.6
+   "clearCoat": 0.6,
+   "envMapIntensity": 2.2
   }
  ],
  "lightSwitch": {

@@ -8,11 +8,21 @@ import UIKit
 /// 桥驱动车门 / 后备箱 / 车窗 / 车灯 / 车漆 / 自转；其余车型
 /// 仍走 SceneKit 原路（CarShowcase 分流，本文件不涉及）。
 ///
-/// 状态下发纪律：页面 ready 前只显示占位（页面底色 + 转圈，
-/// 与 CarViewerScreen 同式），ready 后整包推一次；之后任一
-/// 信号变化即整包重推（页面侧 setDoor 等均为幂等开关量，
-/// 重推无副作用）。页面报错（onError）→ 回调上层，CarShowcase
-/// 据此回退 SceneKit 展示（按自动识别车型），不留黑洞。
+/// 状态下发纪律：页面 ready 前只显示占位，ready 后整包推
+/// 一次；之后任一信号变化即整包重推（页面侧 setDoor 等均为
+/// 幂等开关量，重推无副作用）。页面报错（onError）→ 回调
+/// 上层，CarShowcase 据此回退 SceneKit 展示（按自动识别车
+/// 型），不留黑洞。
+///
+/// v234（Lu 定）：首页背景换成官网舞台观感——本展示位在
+/// CarShowcase 里本就是全屏铺底（HomeView 的 ZStack 底层 +
+/// ignoresSafeArea），v234 把 WebView 后面的原生底从页面深
+/// 色 #0d1016 换成官网舞台的竖向浅灰渐变（#787E86 →
+/// #A9AEB3 → #D8DADB）：页面场景没画到的区域（环境球/地
+/// 面盘之外）透出这层渐变，与舞台同色系连成一片，不再是
+/// 「深色 App 里贴了一块网页」的生硬矩形。加载期同渐变整
+/// 层盖住（配深色转圈/文案，浅底可读），ready 后撤下。其
+/// 余车型首页一字不动（本文件只服务 web 车型）。
 struct WebCarShowcase: View {
     /// 生效展示状态（CarShowcase 已合并演示覆盖：demoState ?? 真实状态）
     let state: CarModelState
@@ -31,23 +41,43 @@ struct WebCarShowcase: View {
 
     @StateObject private var bridge = CarViewerBridge()
 
+    /// 官网舞台竖向渐变（v234）：上深下浅的浅灰展厅底，
+    /// 与页面环境球/地面盘同色系；既是加载期占位底，也是
+    /// WebView 透明区的透出底
+    private var stageGradient: some View {
+        LinearGradient(stops: [
+            .init(color: Color(red: 0x78 / 255.0, green: 0x7E / 255.0, blue: 0x86 / 255.0),
+                  location: 0),
+            .init(color: Color(red: 0xA9 / 255.0, green: 0xAE / 255.0, blue: 0xB3 / 255.0),
+                  location: 0.5),
+            .init(color: Color(red: 0xD8 / 255.0, green: 0xDA / 255.0, blue: 0xDB / 255.0),
+                  location: 1),
+        ], startPoint: .top, endPoint: .bottom)
+    }
+
     var body: some View {
         ZStack {
-            // 页面场景底色 #0d1016（Web/index.html 同值），加载期不露白
-            Color(red: 13.0 / 255, green: 16.0 / 255, blue: 22.0 / 255)
+            // v234：原生底 = 官网舞台渐变（原 #0d1016 页面深色已去）
+            stageGradient
             WebCarViewerContainer(bridge: bridge,
                                   onModelTap: onModelTap,
                                   onEnterDemo: onEnterDemo,
                                   acPanelOpen: acPanelOpen,
                                   onBlankTap: onBlankTap)
             if !bridge.ready {
-                VStack(spacing: 12) {
-                    ProgressView()
-                        .tint(Color.softWhite)
-                        .scaleEffect(1.2)
-                    Text("正在加载模型…")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Color.dimText)
+                // 加载期整层同渐变盖住页面自身的深色载入幕：
+                // 从第一帧起就是舞台色，不闪深底；转圈/文案用
+                // 深色调（浅底上可读，与舞台上的深色玻璃卡同理）
+                ZStack {
+                    stageGradient
+                    VStack(spacing: 12) {
+                        ProgressView()
+                            .tint(Color(white: 0.28))
+                            .scaleEffect(1.2)
+                        Text("正在加载模型…")
+                            .font(.system(size: 13))
+                            .foregroundStyle(Color(white: 0.28))
+                    }
                 }
             }
         }
@@ -93,6 +123,13 @@ private struct WebCarViewerContainer: UIViewControllerRepresentable {
 
     func makeUIViewController(context: Context) -> CarViewerViewController {
         let vc = CarViewerViewController(modelName: "model")
+        // v234：VC 在 viewDidLoad 里给自己刷了深底（0.05/0.06/
+        // 0.09），会挡在透明 WebView 后面把舞台渐变盖死——首页
+        // 路径清掉它，让页面没画到的区域直接透出 SwiftUI 的舞
+        // 台渐变。设置页全屏入口（CarViewerScreen）不走本容器、
+        // 仍用它自己的深色壳，不受影响。访问 .view 先触发
+        // viewDidLoad，再覆写为透明，顺序即如此
+        vc.view.backgroundColor = .clear
         bridge.attach(vc)
         let coord = context.coordinator
         coord.refresh(onModelTap: onModelTap, onEnterDemo: onEnterDemo,

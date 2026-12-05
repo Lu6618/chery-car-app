@@ -337,14 +337,17 @@ enum CarPaintPalette {
                                clearcoat: 1, clearcoatRoughness: 0.00),
             ]
         case .tiggo9xWeb:
-            // v233：瑞虎9X 官网四色（Web/meta.json paints 同序）；
-            // WebView 侧按本表下标 setPaint(index)，页面内部自带
-            // 全套漆面参数，App 侧只给名与色值（色圈展示用）
+            // v234：瑞虎9X 官网四色（官网现行名与顺序，Web/
+            // meta.json paints 同序）；WebView 侧按本表下标
+            // setPaint(index)，页面内部自带全套漆面参数（含
+            // envMapIntensity），App 侧只给名与色值（色圈展示
+            // 用）。id 与颜色绑定不变（v233 已存的按 id 记忆
+            // 继续有效），只改顺序与显示名
             return [
-                CarPaintOption(id: "web9xGray", name: "钛金灰", hex: 0x30383B),
-                CarPaintOption(id: "web9xWhite", name: "珍珠白", hex: 0xFFFFFF),
-                CarPaintOption(id: "web9xBlack", name: "墨玉黑", hex: 0x050505),
-                CarPaintOption(id: "web9xSilver", name: "冰川银", hex: 0x5C5C5C),
+                CarPaintOption(id: "web9xWhite", name: "奇瑞白", hex: 0xFFFFFF),
+                CarPaintOption(id: "web9xBlack", name: "松墨黑", hex: 0x050505),
+                CarPaintOption(id: "web9xGray", name: "磨砂灰", hex: 0x30383B),
+                CarPaintOption(id: "web9xSilver", name: "流光银", hex: 0x5C5C5C),
             ]
         }
     }

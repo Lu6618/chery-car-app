@@ -125,6 +125,19 @@ loader.load(MODEL_URL, (gltf) => {
   scene.add(root);
   buildIndexes(root);
 
+  // 尺寸线整族关：34_car_size_map_* 的材质是 changkuangao_size，
+  // 装配时 extras 没给它们标 cfgVisible，默认会画出穿车的虚线
+  // 尺寸标注——按材质名整族隐藏（原 cfgVisible 隐藏逻辑不动）
+  root.traverse((o) => {
+    if (!o.isMesh) return;
+    const mats = [].concat(o.material || []);
+    if (mats.some((m) => m && m.name === 'changkuangao_size')) o.visible = false;
+  });
+  // 车漆法线减噪：烘焙的 car_body_normal 全强度在 three.js 里
+  // 渲成砂纸颗粒感，normalScale 压到 0.2 才与官网平滑度对齐
+  const cheqiMat = materialIndex.get('cheqi');
+  if (cheqiMat && cheqiMat.normalScale) cheqiMat.normalScale.set(0.2, 0.2);
+
   root.updateMatrixWorld(true);
   const box = carBox();
   const size = box.getSize(new THREE.Vector3());
@@ -160,6 +173,12 @@ loader.load(MODEL_URL, (gltf) => {
   if (mixer) mixer.update(0);
   fetch(META_URL).then((r) => r.json()).then((m) => {
     meta = m;
+    // 默认漆先落一遍全套官网参数：GLB 烘焙的 cheqi 是拼凑混合
+    // 体（色值/金属/清漆/envMapIntensity 互不对版），不落这遍
+    // 首帧漆面就不对。官网默认色 = key 'gray'（磨砂灰）；原生
+    // 侧 ready 后会再按用户所选色整包重推，两边不冲突
+    const defIdx = (meta.paints || []).findIndex((p) => p.key === 'gray');
+    if (defIdx >= 0) setPaint(defIdx);
     state.ready = true;
     document.body.classList.add('loaded');
     post({
@@ -188,6 +207,7 @@ function setPaint(index) {
     if (typeof p.metallic === 'number') m.metalness = p.metallic;
     if (typeof p.roughness === 'number') m.roughness = p.roughness;
     if (typeof p.clearCoat === 'number' && m.clearcoat !== undefined) m.clearcoat = p.clearCoat;
+    if (typeof p.envMapIntensity === 'number') m.envMapIntensity = p.envMapIntensity;
     m.needsUpdate = true;
   });
   state.paint = index;
