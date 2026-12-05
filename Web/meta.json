@@ -1,0 +1,260 @@
+{
+ "name": "2026款 瑞虎9X",
+ "page": "https://digital.chery.cn/vehicles/tiggo9x/vr/index.html",
+ "carCode": "id3",
+ "asset_base": "https://digital.chery.cn/vehicles/tiggo9x/vr/fontre/project/id3/assets/",
+ "paints": [
+  {
+   "name": "钛金灰",
+   "key": "gray",
+   "albedoColor": "#30383b",
+   "roughness": 0.54,
+   "clearCoat": 0.1
+  },
+  {
+   "name": "珍珠白",
+   "key": "white",
+   "albedoColor": "#ffffff",
+   "metallic": 0.1,
+   "roughness": 0.25,
+   "clearCoat": 1
+  },
+  {
+   "name": "墨玉黑",
+   "key": "black",
+   "albedoColor": "#050505",
+   "metallic": 0.1,
+   "roughness": 0.25,
+   "clearCoat": 1
+  },
+  {
+   "name": "冰川银",
+   "key": "sliver",
+   "albedoColor": "#5c5c5c",
+   "metallic": 0.54,
+   "roughness": 0.54,
+   "clearCoat": 0.6
+  }
+ ],
+ "lightSwitch": {
+  "on": {
+   "show": [],
+   "hide": [
+    "Scene_qiandadeng_glass"
+   ],
+   "material": [
+    {
+     "name": "Scene_Dummy005_trunk_wd_red_plastic",
+     "material": "kaideng_xiaoguo"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_wd_dengkezi",
+     "material": "kaideng_glass"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_wd_yakeli_bantouming",
+     "material": "kaideng_xiaoguo"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_chepai_map_c",
+     "material": "light_map_c_kaideng"
+    },
+    {
+     "name": "Scene_wd_dengkezi_laoshichucuo",
+     "material": "kaideng_glass"
+    },
+    {
+     "name": "Scene_wd_red_plastic_chucuo",
+     "material": "kaideng_xiaoguo"
+    },
+    {
+     "name": "Scene_wd_yakeli_bantouming_chucuo",
+     "material": "kaideng_xiaoguo"
+    }
+   ]
+  },
+  "off": {
+   "show": [
+    "Scene_qiandadeng_glass"
+   ],
+   "hide": [],
+   "material": [
+    {
+     "name": "Scene_Dummy005_trunk_wd_dengkezi",
+     "material": "headlight_glass"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_wd_red_plastic",
+     "material": "red_plastic"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_wd_yakeli_bantouming",
+     "material": "yakeli_bantouming"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_chepai_map_c",
+     "material": "light_map_c"
+    },
+    {
+     "name": "Scene_wd_dengkezi_laoshichucuo",
+     "material": "headlight_glass"
+    },
+    {
+     "name": "Scene_wd_red_plastic_chucuo",
+     "material": "red_plastic"
+    },
+    {
+     "name": "Scene_wd_yakeli_bantouming_chucuo",
+     "material": "yakeli_bantouming"
+    }
+   ]
+  },
+  "dup": [
+   "trunk_wd_red_plastic",
+   "trunk_wd_dengkezi",
+   "trunk_wd_yakeli_bantouming",
+   "trunk_chepai_map_c",
+   "wd_dengkezi_laoshichucuo",
+   "wd_red_plastic_chucuo",
+   "wd_yakeli_bantouming_chucuo"
+  ],
+  "cover": [
+   "qiandadeng_glass"
+  ],
+  "hidden": 5
+ },
+ "animations": [
+  {
+   "name": "off_lf_door",
+   "channels": 1
+  },
+  {
+   "name": "open_lf_door",
+   "channels": 1
+  },
+  {
+   "name": "off_lr_door",
+   "channels": 1
+  },
+  {
+   "name": "open_lr_door",
+   "channels": 1
+  },
+  {
+   "name": "off_rf_door",
+   "channels": 1
+  },
+  {
+   "name": "open_rf_door",
+   "channels": 1
+  },
+  {
+   "name": "off_rr_door",
+   "channels": 1
+  },
+  {
+   "name": "open_rr_door",
+   "channels": 1
+  },
+  {
+   "name": "trunk_off",
+   "channels": 11
+  },
+  {
+   "name": "trunk_open",
+   "channels": 11
+  },
+  {
+   "name": "lungu_zhuan",
+   "channels": 2
+  },
+  {
+   "name": "off_window",
+   "channels": 2
+  },
+  {
+   "name": "open_window",
+   "channels": 2
+  }
+ ],
+ "stats": {
+  "meshes": 140,
+  "nodes": 161,
+  "materials": 32,
+  "textures": 16,
+  "animations": 13,
+  "accessors": 738
+ },
+ "extensions": [
+  "KHR_draco_mesh_compression",
+  "KHR_materials_clearcoat",
+  "KHR_materials_unlit"
+ ],
+ "textureFiles": [
+  "hot.png",
+  "hot1.png",
+  "hot2.png",
+  "size-right.png",
+  "size-front.png",
+  "size-left.png",
+  "size-back.png",
+  "AO_tire_map_c.jpg",
+  "brake_map_c.jpg",
+  "car_body_ao.jpg",
+  "car_body_normal.jpg",
+  "huanjingqiu.jpg",
+  "light_map_c.jpg",
+  "luntai.jpg",
+  "plane_map_c.png",
+  "size_map_c.png",
+  "tire_map_c.jpg",
+  "light_map_c_kaideng.jpg",
+  "inner_ding_di_map_c.jpg",
+  "inner_kuangjia_map_c.jpg",
+  "door_map_c_black.jpg",
+  "door_map_c_white.jpg",
+  "zhongkong_map_c_black.jpg",
+  "zhongkong_map_c_white.jpg",
+  "seat_map_c_black.jpg",
+  "seat_map_c_white.jpg",
+  "inner_kuangjia_map_c_white.jpg"
+ ],
+ "lights": [
+  {
+   "type": "HemisphereLight",
+   "color": "#ffffff",
+   "groundColor": "#212121",
+   "intensity": 0.8,
+   "position": {
+    "x": 0,
+    "y": 1,
+    "z": 0
+   }
+  }
+ ],
+ "hotspots": 11,
+ "switching": [
+  "showActionHotSpot",
+  "HideActionHotSpot",
+  "seat_5zuo",
+  "seat_7zuo",
+  "heicheding",
+  "cheqiding",
+  "yijianqidong",
+  "yijianqidong_huanyuan",
+  "neishi_brown",
+  "neishi_black",
+  "kaideng",
+  "guandeng",
+  "siqu",
+  "fei_siqu",
+  "inner_zise",
+  "lungu1",
+  "lungu2",
+  "changkuangao_chicun_off",
+  "changkuangao_chicun_open",
+  "gaopei_qianzhuangshi",
+  "dipei_qianzhuangshi"
+ ],
+ "grabbed_at": "2026-12-04T17:56:41.574Z"
+}
