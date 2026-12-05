@@ -217,7 +217,7 @@ final class CarViewerBridge: ObservableObject {
 
     func attach(_ vc: CarViewerViewController) {
         self.vc = vc
-        vc.onReady = { [weak self] paints, _ in
+        vc.onReady = { [weak self] paints, _, _ in
             self?.paints = paints
             self?.error = nil
             self?.ready = true
