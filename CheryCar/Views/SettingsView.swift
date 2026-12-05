@@ -26,8 +26,6 @@ import UserNotifications
 /// 组件数据 / 组件车姿，后两项自小组件按钮 / 车模姿态改名）；
 /// 其余通用行（通知 / 高德密钥 / 快捷指令 / 模型缓存 / 内饰
 /// 颜色 / App 背景色 / 控制确认）续排在后、一项不丢。
-/// v235：通用行末的官网渲染全屏入口整删（Lu 定）——瑞虎9X
-/// 官网渲染只留首页展示位（WebCarShowcase），设置页不再设入口。
 /// v224：通用行里的「模型缓存」改名「模型选择」并移入车模
 /// 设置组第一行（先选模型再调其余项）；本卡内容不变（展示
 /// 车型选择器本就在卡首行，无第二入口）。原「车控
@@ -190,6 +188,11 @@ struct SettingsView: View {
             .padding(.bottom, 34)
         }
         .onAppear {
+            // 已移除车型的旧手动覆盖值清回自动识别
+            if !displayModelOverride.isEmpty,
+               CarModelKind(rawValue: displayModelOverride) == nil {
+                displayModelOverride = ""
+            }
             // v210 迁移：v171 旧值 "pin"（已存 PIN 静默 = 免密
             // 语义）改存为 "free"；验证方式镜像回填一次（扩展
             // 侧 authorize 分流用，见 SharedCreds.syncVerifyMode）
@@ -244,7 +247,7 @@ struct SettingsView: View {
             sectionHeader("车模设置")
             // v224（Lu 定）：原通用区「模型缓存」行改名「模型
             // 选择」移入本组第一行——先选模型，再调大小/颜色
-            // 等；目标页仍是同一张卡（展示车型选择 + 四车型
+            // 等；目标页仍是同一张卡（展示车型选择 + 两车型
             // 缓存管理，见 modelCacheCard）
             menuRow("arrow.down.circle.fill", "模型选择", value: modelCacheSummary) {
                 activeSheet = .modelCache
@@ -371,7 +374,7 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: 模型选择（v199 起本卡即承载展示车型切换 + 逐车型缓存管理；v220 起四车型，v221 补齐缓存行；v224 改名「模型选择」，入口移入车模设置组第一行）
+    // MARK: 模型选择（展示车型切换 + 逐车型缓存管理；入口在车模设置组第一行）
 
     /// 当前生效的展示车型（覆盖优先、否则按登录车辆识别）：
     /// 缓存摘要与姿态预览共用同一解析口，与首页 CarShowcase 一致
@@ -380,7 +383,7 @@ struct SettingsView: View {
                                  modelLine: store.session?.modelLine ?? "")
     }
 
-    /// 展示车型行：菜单选「自动（按车辆识别）」或三款模型之一，
+    /// 展示车型行：菜单选「自动（按车辆识别）」或两款模型之一，
     /// 选自动即清覆盖键；右侧小字显示当前生效车型
     private var displayModelRow: some View {
         Menu {
@@ -412,28 +415,13 @@ struct SettingsView: View {
         }
     }
 
-    /// 模型缓存管理（四车型各一行：状态 / 下载 / 清除）。模型
+    /// 模型缓存管理（两车型各一行：状态 / 下载 / 清除）。模型
     /// 文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用
     private var modelCacheCard: some View {
         VStack(alignment: .leading, spacing: 6) {
             displayModelRow
             modelCacheRow(.arrizo8)
-            modelCacheRow(.tiggo8)
             modelCacheRow(.arrizo8pro)
-            modelCacheRow(.tiggo8pro)
-            // v233：官网渲染车型无缓存行（模型在包内），只给一行说明
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(CarModelKind.tiggo9xWeb.displayName)
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(Color.softWhite)
-                    Text("内置于安装包 · 无需下载")
-                        .font(.system(size: 11))
-                        .foregroundStyle(Color.dimText)
-                }
-                Spacer()
-            }
-            .padding(.vertical, 6)
             Text("模型文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
@@ -1123,13 +1111,6 @@ struct SettingsView: View {
     /// 显示进度 / 失败重试，就绪后卡片自动切回姿态预览
     private var poseDownloadPrompt: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if poseKind.isWebViewer {
-                // v233：官网渲染是内置网页模型，不参与组件车图
-                // 渲染，姿态设置对它不生效（组件车图仍用原车型）
-                Text("当前展示车型是官网渲染（内置网页模型），不参与桌面小组件车图，姿态设置对它不生效。")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.dimText)
-            } else {
             Text("\(poseKind.displayName) 的模型还没下载好，下载完就能调姿态。")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.dimText)
@@ -1149,7 +1130,6 @@ struct SettingsView: View {
             default:
                 ProgressView()
                     .tint(Color.dimText)
-            }
             }
         }
         .onAppear { ModelStore.shared.ensure(poseKind) }

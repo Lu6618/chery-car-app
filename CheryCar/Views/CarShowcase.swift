@@ -1,7 +1,6 @@
 import SwiftUI
 import SceneKit
 import WidgetKit
-import AVFoundation
 
 /// 车辆展示区（首页中央，约屏幕 38% 高）。
 ///
@@ -66,10 +65,6 @@ struct CarShowcase: View {
     /// 快照链末端失效的项，本版给它一条绕过快照的独立通道（快照里的
     /// lightsOn 字段保留不动，合并层分支仍在，两条路写同一个权威状态）。
     var demoLights: Bool? = nil
-    /// 演示一键启动直连通道（v224）：演示手动模式下 = HomeView 的
-    /// demoEngineOn，其余情形 = nil。与车灯通道同构（演示无独立
-    /// 发动机状态项，不进 CarModelState 快照）
-    var demoEngine: Bool? = nil
     /// 双指双击车模（隐藏入口）→ 请 HomeView 进入演示模式
     var onEnterDemo: (() -> Void)? = nil
     /// 空调面板开合（v114 面板落位 / v118 迁入首页控制层）：面板打开时
@@ -95,11 +90,6 @@ struct CarShowcase: View {
     /// v154：车模下载/缓存状态（订阅它，下载完成首页自动切到模型）
     @ObservedObject private var modelStore = ModelStore.shared
 
-    /// v233：WebView 展示位加载失败标记——置位后本次展示回退
-    /// SceneKit（按自动识别车型，见 sceneKind）；切换展示车型
-    /// 时复位，下次选回官网渲染重新尝试
-    @State private var webViewerFailed = false
-
     /// 模型车牌：用户在「我的」自设优先，留空用账号车牌
     private var effectivePlate: String {
         plateSetting.isEmpty ? (store.session?.plate ?? "苏U·5WX81") : plateSetting
@@ -112,7 +102,7 @@ struct CarShowcase: View {
     /// 打包逻辑 v142 抽到 CarModelState.real(from:)，与组件车图渲染共用同一份。
     private var modelState: CarModelState { CarModelState.real(from: store) }
 
-    /// v199：展示车型三选——登录会话车型名自动识别 + 设置页
+    /// 展示车型二选——登录会话车型名自动识别 + 设置页
     /// 手动覆盖（app.displayModelOverride，覆盖优先）；只决定
     /// 下面加载哪个模型文件，不影响车控
     private var modelKind: CarModelKind {
@@ -122,65 +112,23 @@ struct CarShowcase: View {
 
     var body: some View {
         _ = paintRefresh   // 车漆（分车型键）变更经通知重读
-        return Group {
-            if modelKind.isWebViewer && !webViewerFailed {
-                // v233：官网渲染展示位——WebView 整包渲染 + 实时
-                // 状态驱动（WebCarShowcase）；报错经 onError 回
-                // 落到下面的 SceneKit 路（sceneKind 自动识别）
-                WebCarShowcase(
-                    state: demoState ?? modelState,
-                    lights: demoLights ?? (demoState ?? modelState).lightsOn,
-                    paintIndex: webPaintIndex,
-                    autoRotate: rotateSpeed != "off",
-                    // v235：控制层唤起态（与驱动控制坞的
-                    // liftProgress 同源）下发页面双机位
-                    panelExpanded: liftProgress > 0.5,
-                    onModelTap: onModelTap,
-                    onEnterDemo: onEnterDemo,
-                    acPanelOpen: acPanelOpen,
-                    onBlankTap: onBlankTap,
-                    onError: { webViewerFailed = true })
-                    .id(modelKind.rawValue)
-            } else {
-                sceneKitBody
+        return sceneKitBody
+            .onReceive(NotificationCenter.default.publisher(
+                for: UserDefaults.didChangeNotification)) { _ in
+                paintRefresh &+= 1
             }
-        }
-        .onReceive(NotificationCenter.default.publisher(
-            for: UserDefaults.didChangeNotification)) { _ in
-            paintRefresh &+= 1
-        }
-        .onChange(of: modelKind) { _, _ in webViewerFailed = false }
     }
 
-    /// WebView 车漆下标：当前所选色在本车型色表中的位置
-    ///（页面 setPaint 按下标取 meta.json 同序漆面参数）
-    private var webPaintIndex: Int {
-        let opts = CarPaintPalette.options(for: .tiggo9xWeb)
-        let sel = CarPaintPalette.selectedOption(for: .tiggo9xWeb)
-        return opts.firstIndex(where: { $0.id == sel.id }) ?? 0
-    }
-
-    /// SceneKit 路的生效车型：常态 = modelKind 本人；仅 WebView
-    /// 回退态换成自动识别车型（覆盖被官网渲染占用时不拿它的
-    /// rawValue 去查 USDZ 缓存）
-    private var sceneKind: CarModelKind {
-        if modelKind.isWebViewer && webViewerFailed {
-            return CarModelKind.autoKind(carName: store.session?.carName ?? "",
-                                         modelLine: store.session?.modelLine ?? "")
-        }
-        return modelKind
-    }
-
-    /// SceneKit 展示路（v154 起的原首页管线，逐字保留）：按生效
-    /// 车型的缓存阶段分流——就绪才建 3D 场景；未就绪一律走
-    /// 下载卡（自动开下、进度、失败重试），不再有占位图分支
+    /// SceneKit 展示路：按生效车型的缓存阶段分流——就绪才建
+    /// 3D 场景；未就绪一律走下载卡（自动开下、进度、失败重试），
+    /// 不再有占位图分支
     private var sceneKitBody: some View {
-        let phase = modelStore.phase(for: sceneKind)
+        let phase = modelStore.phase(for: modelKind)
         return ZStack {
             switch phase {
             case .ready(let url):
                 SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
-                             paint: CarPaintPalette.uiColor(for: sceneKind),
+                             paint: CarPaintPalette.uiColor(for: modelKind),
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
                              appearance: appearance,
                              lightCount: lightCount,
@@ -189,7 +137,6 @@ struct CarShowcase: View {
                              widgetPosePitch: widgetPosePitch,
                              demoState: demoState,
                              demoLights: demoLights,
-                             demoEngine: demoEngine,
                              onTwoFingerDoubleTap: onEnterDemo,
                              liftProgress: liftProgress,
                              onModelTap: onModelTap,
@@ -198,9 +145,9 @@ struct CarShowcase: View {
                              modelState: modelState)
                     // 场景视图按车型标识整体重建（makeUIView 重新
                     // 加载模型并设 rig 门控），不走 updateUIView
-                    .id(sceneKind.rawValue)
+                    .id(modelKind.rawValue)
             case .missing, .downloading, .failed:
-                ModelDownloadOverlay(kind: sceneKind, phase: phase,
+                ModelDownloadOverlay(kind: modelKind, phase: phase,
                                      bg: BgPalette.color(choice: bgChoice, customHex: bgCustomHex))
             }
         }
@@ -419,9 +366,6 @@ private struct SceneCarView: UIViewRepresentable {
     /// 演示车灯直连通道（v79；非 nil = 演示手动模式的车灯值，updateUIView
     /// 直接送 Coordinator.applyDemoLights，不经快照/diff）
     var demoLights: Bool? = nil
-    /// 演示一键启动直连通道（v224；与 demoLights 同构，updateUIView
-    /// 直接送 Coordinator.applyDemoEngine）
-    var demoEngine: Bool? = nil
     /// 双指双击车模 → 进入演示模式（Coordinator 手势回调）
     var onTwoFingerDoubleTap: (() -> Void)? = nil
     /// 控制层展开进度（v118）：透传 Coordinator.setLift，驱动模型平移缩放
@@ -459,12 +403,12 @@ private struct SceneCarView: UIViewRepresentable {
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
         // v200：PRO 改按需渲染（rendersContinuously = false，
-        // 理由见 updateUIView 的同名改动）；其余车型恒连续（原样）
+        // 理由见 updateUIView 的同名改动）；艾瑞泽8恒连续（原样）
         view.rendersContinuously = !kind.usesProPipeline
         // ProMotion 120Hz（v48 流畅度）：默认上限 60，旋转/拖动在 15 Pro Max 上发涩
         // v200：PRO 降到 60——430k 面在 120Hz 下 GPU 持续饱和
         //（诊断实证的「进首页卡死」一半账），60 帧对展示旋转
-        // 已足够；其余车型维持 120
+        // 已足够；艾瑞泽8维持 120
         view.preferredFramesPerSecond = kind.usesProPipeline ? 60 : 120
 
         let scene = SCNScene()
@@ -577,7 +521,7 @@ private struct SceneCarView: UIViewRepresentable {
         // v206：PRO 地板反射曾临时关回 0（二分排障避险）；
         // v210：三份 .ips 已定案闪退真凶是玻璃贴图 CGImage
         // 直包（v208 已修）、与反射无关——PRO 反射无罪回开，
-        // 三车型统一 0.45、与艾瑞泽8 完全同口径；PRO 同时
+        // 两车型统一 0.45、与艾瑞泽8 完全同口径；PRO 同时
         // 不再挂静态阴影斑（见 preparePivot）。PRO 的静态
         // 渲染规格（AA 关 + 分辨率钳 2.0，v204）保留不动
         //（applyBackground 里的同名赋值已同步统一）
@@ -628,7 +572,7 @@ private struct SceneCarView: UIViewRepresentable {
         // 帧渲染，真正静止（无自转/无状态动画/无手势）时停渲，
         // 不再以连续渲染满负荷空转；自转、入场、PRO 参数轨道、
         // 升降平滑（逐帧写相机）都是动画源，进行中照常逐帧出
-        // 图。其余车型维持 isActive 连续渲染原样
+        // 图。艾瑞泽8维持 isActive 连续渲染原样
         uiView.rendersContinuously = context.coordinator.modelKind.usesProPipeline
             ? false : isActive
         // 背景色被用户改动时，3D 场景同步换色（深底同步提环境光，银车不发暗）
@@ -662,7 +606,7 @@ private struct SceneCarView: UIViewRepresentable {
             context.coordinator.reapplyAppearance(paint: paint, appearance: appearance)
         }
         // 车牌号被改动时，前后牌照同步重绘（v203：PRO 走自家
-        // 车牌贴图通道、底图是导入时缓存的原贴图；其余车型
+        // 车牌贴图通道、底图是导入时缓存的原贴图；艾瑞泽8
         // 走图集通道）
         if context.coordinator.currentPlate != plate {
             if context.coordinator.modelKind == .arrizo8pro {
@@ -687,8 +631,6 @@ private struct SceneCarView: UIViewRepresentable {
         //（Coordinator 内部按值去重，变了才调 setLights；放在 applyModelState
         // 之后，让同一次更新里直连通道拥有最终话语权）
         context.coordinator.applyDemoLights(demoLights)
-        // v224：一键启动直连通道（同车灯口径，内部按值去重）
-        context.coordinator.applyDemoEngine(demoEngine)
         // 小组件用的本车模型渲染图：车漆/车牌/灯数量/姿态角度/真实
         // 状态变了才重渲（Coordinator 内部去重，没变不反复渲）
         context.coordinator.renderWidgetCarIfNeeded(
@@ -1001,40 +943,6 @@ private struct SceneCarView: UIViewRepresentable {
         }
         mat.transparency = 1.0
         mat.transparencyMode = .aOne
-    }
-
-    /// 瑞虎8 PRO 玻璃保真（v222）：与 applyProGlassOpacity 同款
-    /// 的双通道保险（diffuse / transparent 同图、transparency
-    /// 归 1、.aOne），但不做 alpha 重映射——虎八玻璃贴图是
-    /// 作者原生的深色玻璃观感（RGB 均值近黑、alpha 均值
-    /// 0.283、金属 0.813 / 粗糙 0），PRO 的 0.92 均值标准是按
-    /// 艾瑞泽8 PRO 自家贴图（alpha 均值 0.645）标定的，套到
-    /// 虎八头上会把玻璃抬成近不透明的浅色镜面板（Lu v221
-    /// 实机截图实证）。故虎八只落原图、作者参数整组保留；
-    /// 艾瑞泽8 PRO 仍走 applyProGlassOpacity 原路，一字不动
-    static func applyProGlassAuthored(to mat: SCNMaterial) {
-        // v223：虎款玻璃无贴图（作者口径 = 深色 factor +
-        // opacity 0.7 常量），取不到图时整段跳过——导入器落
-        // 下的 authored 透度原样保留，绝不把 transparency
-        // 标量强行归 1（那会把无贴图玻璃抬成不透明）。虎八
-        // PRO 玻璃恒有贴图，本函数的既有行为一字不变
-        if let img = image(fromContents: mat.diffuse.contents) {
-            mat.diffuse.contents = img
-            mat.transparent.contents = img
-            mat.transparency = 1.0
-            mat.transparencyMode = .aOne
-        }
-    }
-
-    /// 虎款内饰图集材质名判定（v228）：座椅 seat_map_c /
-    /// 门板 door_map_c / 中控 zhongkong_map_c / inner 系
-    /// 图集材质——官网口径均为 MeshBasicMaterial（无光照、
-    /// 贴图直出），双色内饰（橙棕 + 黑）全烘焙在图集里。
-    /// 仅 tiggo8 命中（材质名是虎款模型自带的命名）
-    static func isTigerInteriorAtlas(_ name: String) -> Bool {
-        name.contains("seat_map") || name.contains("door_map")
-            || name.contains("zhongkong") || name.contains("inner_map")
-            || name.contains("_inner")
     }
 
     /// v205：首页主线程导入回合与组件渲染队列都会走到玻璃
@@ -1767,9 +1675,9 @@ private struct SceneCarView: UIViewRepresentable {
             setupModelState(pivot)
             // v172 接地阴影（与旧管线同制同位：rig/材质管线
             // 之后挂 pivot，不进任何收集口径）
-            // v210：官方管线车型跳过阴影斑——其地板实时反射
+            // v210：艾瑞泽8 PRO 跳过阴影斑——其地板实时反射
             // 已回开（v208 修掉真凶后与艾瑞泽8 对齐），接地感
-            // 由反射承担、不再叠静态斑；艾瑞泽8/瑞虎8 维持原样
+            // 由反射承担、不再叠静态斑；艾瑞泽8维持原样
             if !modelKind.usesProPipeline {
                 let shadowMat = SCNMaterial()
                 shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
@@ -1941,11 +1849,6 @@ private struct SceneCarView: UIViewRepresentable {
             if let dl = lastDemoLights {
                 lastDemoLights = nil
                 applyDemoLights(dl)
-            }
-            // v224：一键启动直连通道同口径重放
-            if let de = lastDemoEngine {
-                lastDemoEngine = nil
-                applyDemoEngine(de)
             }
             applyLampState()
             updateAmbientStrips()
@@ -2179,8 +2082,6 @@ private struct SceneCarView: UIViewRepresentable {
             // v203：PRO 改走精修分支（rebuildProAppearance）：
             // 只开车漆染色与玻璃透度两处，其余官方材质仍整组
             // 保真；内饰等其余部分一律用官方 GLB 转换的原始材质
-            // v220：瑞虎8 PRO 同入精修分支（其漆面材质名
-            // Car_Paint 在精修分支内一并命中）
             if modelKind.usesProPipeline {
                 return rebuildProAppearance(root, paint: paint,
                                             deferGlass: deferProGlass)
@@ -2221,32 +2122,20 @@ private struct SceneCarView: UIViewRepresentable {
 
         /// PRO 外观精修（v203）：在 v199「官方材质整组保真」
         /// 的底线上只开两处——
-        /// ① 车漆：PRO 的 M_Ext_Paint / 瑞虎8 PRO 的 Car_Paint
-        ///（v220 增）：以 pristine 副本为底，只把 diffuse 换成
-        /// 用户所选漆色（分车型色表 CarPaintPalette，经
-        /// SceneCarView 的 paint 入参到此）；PRO 的 AO
-        ///（occlusion 通道）、金属度 / 粗糙度 / 清漆全部留在
-        /// 副本上原样不动；瑞虎8 PRO 的 Car_Paint 本无底色贴
-        /// 图，diffuse 直填即出厂口径；
-        /// v221 例外：所选选项携带官方 PBR 参数时（目前仅瑞
-        /// 虎8 PRO 色表），金属度 / 粗糙度 / 清漆 / 清漆粗糙
-        /// 度按参数覆盖副本原值——参数只认 physicallyBased
-        /// 光照模型，副本在本分支显式钉死（USD 的
-        /// UsdPreviewSurface 导入后本就是该模型，此为双保
-        /// 险）；不带参数的选项行为与此前完全一致；
-        /// ② 玻璃 M_Ext_Glass（两车型同名）：以 pristine 副本
-        /// 为底处理透度——艾瑞泽8 PRO 重映射其自带贴图的
-        /// alpha 把整体透度抬到艾瑞泽8 的观感带（见
-        /// SceneCarView.applyProGlassOpacity）；瑞虎8 PRO
-        /// 自带贴图已是作者定版的深色玻璃，v222 起只落原图
-        /// 保真、不重映射（见 applyProGlassAuthored）。两路
-        /// 的贴图本体内分布、金属度 / 粗糙度等作者参数不动。
+        /// ① 车漆 M_Ext_Paint：以 pristine 副本为底，只把
+        /// diffuse 换成用户所选漆色（分车型色表
+        /// CarPaintPalette，经 SceneCarView 的 paint 入参到
+        /// 此）；AO（occlusion 通道）、金属度 / 粗糙度 / 清漆
+        /// 全部留在副本上原样不动。所选选项若携带官方 PBR
+        /// 参数，金属度 / 粗糙度 / 清漆 / 清漆粗糙度按参数
+        /// 覆盖副本原值；不带参数时行为不变；
+        /// ② 玻璃 M_Ext_Glass：以 pristine 副本为底，重映射
+        /// 其自带贴图的 alpha 把整体透度抬到艾瑞泽8 的观感带
+        ///（见 SceneCarView.applyProGlassOpacity），贴图本体
+        /// 内分布、金属度 / 粗糙度等作者参数不动。
         /// 其余材质一律 pristine 原样复制换新（重建式、无累
-        /// 积状态，与非 PRO 同纪律）；车牌几何整跳过（PRO 材
-        /// 质归 applyProPlateTexture，同艾瑞泽8 的 chepai 口
-        /// 径；瑞虎8 PRO 无 M_Ext_Plate 材质、其车牌与图集共
-        /// 材质 M_Ext_Image，不命中跳过也不被任何分支改动，
-        /// 车牌图样已在模型贴图内涂改完成）。返回车漆材质
+        /// 积状态，与非 PRO 同纪律）；车牌几何整跳过（材质归
+        /// applyProPlateTexture）。返回车漆材质
         ///（paintMaterials 同口径记账）
         /// deferGlass（v205）：PRO 主线程导入回合专用——玻璃
         /// 重映射属装饰、移出防砖窗口（见 runProImportRound），
@@ -2265,16 +2154,8 @@ private struct SceneCarView: UIViewRepresentable {
                 let fresh = pristine.map { src -> SCNMaterial in
                     let m = src.copy() as! SCNMaterial
                     let name = (m.name ?? "").lowercased()
-                    // v223：虎款车漆材质名 cheqi（按车型门控
-                    // 命中，其余车型材质名口径不变）
-                    if name.contains("m_ext_paint") || name.contains("car_paint")
-                        || (modelKind == .tiggo8 && name == "cheqi") {
+                    if name.contains("m_ext_paint") {
                         m.diffuse.contents = paint
-                        // v221：选项带官方 PBR 参数（瑞虎8 PRO
-                        // 色表）时全套写入漆面副本；按本车型当
-                        // 前选择查表，与 paint 入参（= 该选项的
-                        // albedo 色）同源。其余车型选项不带参
-                        // 数，此段不触发、原值保留
                         let option = CarPaintPalette.selectedOption(for: modelKind)
                         if option.hasPBRParams {
                             m.lightingModel = .physicallyBased
@@ -2284,46 +2165,12 @@ private struct SceneCarView: UIViewRepresentable {
                             m.clearCoatRoughness.contents = CGFloat(option.clearcoatRoughness!)
                         }
                         paintMats.append(m)
-                    } else if name.contains("m_ext_glass")
-                                || (modelKind == .tiggo8 && name == "glass"),
-                              !deferGlass {
-                        // v222：玻璃处理按车型分流——瑞虎8 PRO
-                        // 保作者原图（applyProGlassAuthored），
-                        // 艾瑞泽8 PRO 维持 0.92 重映射原路
-                        // v223：虎款车窗玻璃材质名 glass（精确
-                        // 命中，不碰 headlight_glass 灯玻璃），
-                        // 同走作者原图保真路
-                        if modelKind == .tiggo8pro || modelKind == .tiggo8 {
-                            SceneCarView.applyProGlassAuthored(to: m)
-                        } else {
-                            SceneCarView.applyProGlassOpacity(to: m)
-                        }
-                    } else if modelKind == .tiggo8
-                                && SceneCarView.isTigerInteriorAtlas(name) {
-                        // v228：虎款内饰图集在官网是
-                        // MeshBasicMaterial（无光照、贴图
-                        // 直出、toneMapped false）——双色
-                        // 内饰全烘焙在贴图里。导入后按 lit
-                        // PBR 走舞台光会把深色图集压成一片
-                        // 单色（Lu v224 实机反馈「车里面全
-                        // 部都是一个颜色」）。改 .constant
-                        // 无光照直出：diffuse 只留贴图本体，
-                        // 不染色、不提亮；金属 / 粗糙在
-                        // .constant 下不参与，原值保留不动。
-                        // 轮胎 luntai 的 v224 压暗 hack 已
-                        // 随本版删除，恒 pristine 作者原值
-                        //（贴图 + 法线 + AO、金属 0.33 /
-                        // 粗糙 0.97）
-                        m.lightingModel = .constant
+                    } else if name.contains("m_ext_glass"), !deferGlass {
+                        SceneCarView.applyProGlassOpacity(to: m)
                     }
                     return m
                 }
                 geo.materials = fresh
-            }
-            // v224：外观重建会把虎款演示效果（开灯 / 一键启动
-            // 的材质替换）一并冲掉，重建收尾按演示记账重落一次
-            if modelKind == .tiggo8 {
-                applyTigerDemoEffects(to: root)
             }
             return paintMats
         }
@@ -2344,26 +2191,13 @@ private struct SceneCarView: UIViewRepresentable {
             for node in geometryNodes(pivot) {
                 guard let geo = node.geometry else { continue }
                 for m in geo.materials
-                where (m.name ?? "").lowercased().contains("m_ext_glass")
-                    || (modelKind == .tiggo8
-                        && (m.name ?? "").lowercased() == "glass") {
-                    // v222：与 rebuildProAppearance 同口径分流
-                    // v223：虎款 glass 同走作者原图保真路
-                    if modelKind == .tiggo8pro || modelKind == .tiggo8 {
-                        SceneCarView.applyProGlassAuthored(to: m)
-                    } else {
-                        SceneCarView.applyProGlassOpacity(to: m)
-                    }
+                where (m.name ?? "").lowercased().contains("m_ext_glass") {
+                    SceneCarView.applyProGlassOpacity(to: m)
                 }
             }
             // v207 二分：车牌装饰停用期间返回空（玻璃重映射
             // 已在上方照常完成），PRO 车牌显示模型自带贴图
-            // v220：车牌自绘仅艾瑞泽8 PRO——瑞虎8 PRO 的车牌
-            // 与整车图集共用 M_Ext_Image 材质，没有可单独换
-            // 图的车牌材质，自绘通道不适用（其车牌已在模型
-            // 贴图内涂改为蓝牌底，自定义号码不上模型）
-            // v223：虎款同理不进自绘通道（本 guard 恒只放行
-            // arrizo8pro，虎款自定义车牌号不上模型）
+            // 车牌自绘仅艾瑞泽8 PRO
             guard modelKind == .arrizo8pro,
                   SceneCarView.proPlateDecorationEnabled else { return [] }
             return SceneCarView.applyProPlateTexture(to: pivot, text: plate)
@@ -2498,13 +2332,7 @@ private struct SceneCarView: UIViewRepresentable {
         func applyDemoLights(_ v: Bool?) {
             guard v != lastDemoLights else { return }
             lastDemoLights = v
-            // v224：虎款演示开灯效果与演示车灯同通道记账
-            //（nil = 退出演示 / 动态跟随 → 虎款效果还原）
-            tigerDemoLightsOn = v ?? false
-            guard let v else {
-                if modelLoaded { applyTigerDemoEffects() }
-                return
-            }
+            guard let v else { return }
             // v200：未就绪只存值（lastDemoLights 已记账），
             // commit 时清账重走本函数真正落灯
             guard modelLoaded else { return }
@@ -2512,231 +2340,7 @@ private struct SceneCarView: UIViewRepresentable {
             SCNTransaction.animationDuration = 0.4
             SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
             setLights(on: v)
-            applyTigerDemoEffects()
             SCNTransaction.commit()
-        }
-
-        /// 虎款演示效果记账（v224；仅 tiggo8、仅演示手动模式
-        /// 经直连通道下发，其余车型 / 真实路径恒为关态）
-        private var tigerDemoLightsOn = false
-        private var tigerDemoEngineOn = false
-        private var lastDemoEngine: Bool? = nil
-
-        /// 演示一键启动直连通道的落点（v224，与 v79 车灯通道
-        /// 同构）：HomeView.demoEngineOn 经 CarShowcase.demoEngine
-        /// prop 直达。演示模式没有独立的发动机状态项（
-        /// CarModelState 无此字段），故不进快照、单独走直连——
-        /// 与车灯当年前三轮失效后摘出快照的处置一致。值变才
-        /// 动作；nil（退出演示 / 动态跟随）只记账并还原虎款
-        /// 轮胎材质，合并层不涉及发动机、无接管方
-        func applyDemoEngine(_ v: Bool?) {
-            guard v != lastDemoEngine else { return }
-            lastDemoEngine = v
-            tigerDemoEngineOn = v ?? false
-            // v228：音效与材质 / 轮转同开关——关（false /
-            // nil 退出演示）立即停声；开声在就绪门之后起
-            //（未就绪时 commit 重放会再进本函数补起）
-            if v != true { tigerEngineSound(on: false) }
-            guard modelLoaded else { return }
-            if v == true { tigerEngineSound(on: true) }
-            SCNTransaction.begin()
-            SCNTransaction.animationDuration = 0.4
-            SCNTransaction.animationTimingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            applyTigerDemoEffects()
-            SCNTransaction.commit()
-        }
-
-        /// 虎款一键启动音效（v228，官网 toSport 同口径）：
-        /// qidong 启动声播一次 + xingshi 行驶声循环（官网
-        /// 靠 onended 重播，本机用 numberOfLoops = -1 等价
-        /// 落地）。音频会话 .playback + mixWithOthers：不
-        /// 抢断其他 App 的声音，停声时 notifyOthersOnDeactivation
-        /// 礼让恢复。官网开启动作还会暂停其页面背景音乐，
-        /// 本 App 无背景音乐，无对应项
-        private var tigerStartPlayer: AVAudioPlayer?
-        private var tigerDrivePlayer: AVAudioPlayer?
-
-        private func tigerEngineSound(on: Bool) {
-            if on {
-                guard modelKind == .tiggo8 else { return }
-                let session = AVAudioSession.sharedInstance()
-                try? session.setCategory(.playback, options: [.mixWithOthers])
-                try? session.setActive(true)
-                if tigerStartPlayer == nil,
-                   let url = Bundle.main.url(forResource: "qidong", withExtension: "mp3") {
-                    tigerStartPlayer = try? AVAudioPlayer(contentsOf: url)
-                }
-                if tigerDrivePlayer == nil,
-                   let url = Bundle.main.url(forResource: "xingshi", withExtension: "mp3") {
-                    let p = try? AVAudioPlayer(contentsOf: url)
-                    p?.numberOfLoops = -1
-                    tigerDrivePlayer = p
-                }
-                tigerStartPlayer?.stop()
-                tigerStartPlayer?.currentTime = 0
-                tigerStartPlayer?.play()
-                if tigerDrivePlayer?.isPlaying != true {
-                    tigerDrivePlayer?.currentTime = 0
-                    tigerDrivePlayer?.play()
-                }
-            } else {
-                tigerStartPlayer?.stop()
-                tigerDrivePlayer?.stop()
-                try? AVAudioSession.sharedInstance().setActive(
-                    false, options: [.notifyOthersOnDeactivation])
-            }
-        }
-
-        /// 虎款车轮自转记账（v228）：官网 lungu_zhuan 片段
-        /// 实测（原始 GLB 采样）= Dummy006 / Dummy007 两轴
-        /// 组绕本地 Y 轴负向匀速转、0.5 秒整圈（720°/s；
-        /// 片段里 hu_qianbaowei_cheqi_1 的旋转通道恒定不
-        /// 动，不落）。开时存两组原始 orientation，关时摘
-        /// 动作并精确还原；重复调用按记账去重
-        private var tigerWheelSpinRest: [(node: SCNNode, orientation: SCNQuaternion)] = []
-        private var tigerWheelsSpinning = false
-
-        private func setTigerWheelSpin(_ on: Bool, root: SCNNode) {
-            if on {
-                guard !tigerWheelsSpinning else { return }
-                var rest: [(node: SCNNode, orientation: SCNQuaternion)] = []
-                for name in ["Dummy006", "Dummy007"] {
-                    guard let n = root.childNode(withName: name, recursively: true)
-                    else { continue }
-                    rest.append((n, n.orientation))
-                    let spin = SCNAction.repeatForever(
-                        SCNAction.rotateBy(x: 0, y: -2 * CGFloat.pi, z: 0, duration: 0.5))
-                    n.runAction(spin, forKey: "tigerWheelSpin")
-                }
-                tigerWheelSpinRest = rest
-                tigerWheelsSpinning = !rest.isEmpty
-            } else {
-                guard tigerWheelsSpinning else { return }
-                for (n, o) in tigerWheelSpinRest {
-                    n.removeAction(forKey: "tigerWheelSpin")
-                    n.orientation = o
-                }
-                tigerWheelSpinRest = []
-                tigerWheelsSpinning = false
-            }
-        }
-
-        /// 虎款演示效果落地（v224 立、v228 按官网原口径
-        /// 修订）：官网 Fontre 的 ModelSwitching 口径
-        ///（model.config.json 实证）——
-        /// 开灯 kaideng：隐藏前大灯玻璃盖 hu_dadeng_glass；
-        /// 尾门灯壳玻璃 trunk_wd_dengke_glass 换 kaideng_glass
-        ///（#1F1F1F、opacity 0.1、金属 0.4、粗糙 0、清漆 1）；
-        /// 尾门红塑料 trunk_wd_red_plastic 换 kaideng_xiaoguo
-        ///（#FF0000、金属 1、粗糙 0.57、envMapIntensity 10、
-        /// 无 emissive——v228 删去 v224 自创的红色 emission，
-        /// emissive 显式归黑）。一键启动 yijianqidong：两
-        /// 轮胎几何（hub_luntai / hub_luntai_B）材质换启动版
-        ///（MeshPhysicalMaterial 原口径：同贴图 + 法线、
-        /// multiply #1C1C1C、去 AO、金属 0 / 粗糙 1），还原
-        /// yijianqidong_huanyuan 即回 pristine luntai 作者
-        /// 原值；同时两轴组车轮自转（lungu_zhuan，见
-        /// setTigerWheelSpin）与音效（见 applyDemoEngine 的
-        /// tigerEngineSound）随开关同行。官网的灯光辉光靠
-        /// 引擎精灵图（SpriteLights）与 envMapIntensity，
-        /// SceneKit 无对应物——前 LED（hu_dadeng_LED）与
-        /// 尾门 LED（trunk_wd_led）以 emission 补光（与 App
-        /// 车灯自建材质同口径）。配置里另有
-        /// light_map_c_kaideng 灯图集材质，但 ModelSwitching
-        /// 任何条目都未引用它（官网运行时不换图集），故不换。
-        /// 全部走 pristine 副本换新（不原地改材质）；关态 /
-        /// nil 时同一函数以关态重落即精确还原。外观重建
-        /// 收尾与模型加载完成重放都会再调本函数防冲掉
-        func applyTigerDemoEffects(to root: SCNNode? = nil) {
-            guard modelKind == .tiggo8,
-                  let root = root ?? carPivot else { return }
-            root.childNode(withName: "hu_dadeng_glass", recursively: true)?
-                .isHidden = tigerDemoLightsOn
-            for node in geometryNodes(root) {
-                guard let geo = node.geometry,
-                      let pristine = pristineMats[ObjectIdentifier(geo)]
-                else { continue }
-                // 几何节点名可能是 USD 的 prim 名，语义名在
-                // 父 Xform 上——两者拼接匹配（与 rig 的
-                // childNode(withName:) 口径互补）
-                let nn = ((node.name ?? "") + "/" + (node.parent?.name ?? ""))
-                    .lowercased()
-                if nn.contains("trunk_wd_dengke_glass") {
-                    geo.materials = pristine.map { src in
-                        let m = src.copy() as! SCNMaterial
-                        if tigerDemoLightsOn {
-                            m.lightingModel = .physicallyBased
-                            m.diffuse.contents = UIColor(white: 0x1F / 255.0, alpha: 1)
-                            m.transparency = 0.9
-                            m.metalness.contents = CGFloat(0.4)
-                            m.roughness.contents = CGFloat(0)
-                            m.clearCoat.contents = CGFloat(1)
-                        }
-                        return m
-                    }
-                } else if nn.contains("trunk_wd_red_plastic") {
-                    geo.materials = pristine.map { src in
-                        let m = src.copy() as! SCNMaterial
-                        if tigerDemoLightsOn {
-                            m.lightingModel = .physicallyBased
-                            m.diffuse.contents = UIColor(red: 1, green: 0, blue: 0, alpha: 1)
-                            m.metalness.contents = CGFloat(1)
-                            m.roughness.contents = CGFloat(0.57)
-                            // v228：官网 kaideng_xiaoguo 无
-                            // emissive，显式归黑（v224 自创的
-                            // 红色 emission 已删）
-                            m.emission.contents = UIColor.black
-                            m.emission.intensity = 0
-                        }
-                        return m
-                    }
-                } else if nn.contains("hu_dadeng_led") {
-                    geo.materials = pristine.map { src in
-                        let m = src.copy() as! SCNMaterial
-                        if tigerDemoLightsOn {
-                            m.emission.contents = UIColor.white
-                            m.emission.intensity = 2.0
-                        }
-                        return m
-                    }
-                } else if nn.contains("trunk_wd_led") {
-                    geo.materials = pristine.map { src in
-                        let m = src.copy() as! SCNMaterial
-                        if tigerDemoLightsOn {
-                            m.emission.contents = UIColor(red: 1, green: 0.06, blue: 0.04, alpha: 1)
-                            m.emission.intensity = 2.0
-                        }
-                        return m
-                    }
-                } else if nn.contains("hub_luntai")
-                            || pristine.contains(where: {
-                                ($0.name ?? "").lowercased() == "luntai"
-                            }) {
-                    geo.materials = pristine.map { src in
-                        let m = src.copy() as! SCNMaterial
-                        if tigerDemoEngineOn {
-                            // v228 yijianqidong（官网
-                            // MeshPhysicalMaterial 原口径）：
-                            // 同贴图 + 法线（照 pristine）、
-                            // multiply #1C1C1C、去 AO、金属 0 /
-                            // 粗糙 1（three.js 默认值）。v224
-                            // 的纯黑事故源于 #1C1C1C 叠在 0.5
-                            // 压暗的改造基底上；本版基底已恢复
-                            // 作者原值，此处从 pristine 直出，
-                            // 关态即 pristine luntai 原样
-                            m.lightingModel = .physicallyBased
-                            m.multiply.contents = UIColor(white: 0x1C / 255.0, alpha: 1)
-                            m.metalness.contents = CGFloat(0)
-                            m.roughness.contents = CGFloat(1)
-                            m.ambientOcclusion.contents = nil
-                        }
-                        return m
-                    }
-                }
-            }
-            // v228：车轮自转与一键启动同开关（官网
-            // playWheel("lungu_zhuan") 的动作本体）
-            setTigerWheelSpin(tigerDemoEngineOn, root: root)
         }
 
         /// 车灯生效（v79 双通道）：只遍历 Coordinator 持有的自建材质
@@ -2775,7 +2379,7 @@ private struct SceneCarView: UIViewRepresentable {
         private var appliedBgColor: UIColor?
 
         /// 背景应用：scene.background = 所选背景色，SCNFloor 纯色 diffuse
-        /// + reflectivity 三车型统一 0.45（v210：PRO 反射回开，见 makeUIView 注）、不透明（即 v86 的 flat 口径）；lightingModel
+        /// + reflectivity 两车型统一 0.45（v210：PRO 反射回开，见 makeUIView 注）、不透明（即 v86 的 flat 口径）；lightingModel
         /// 恒 .constant（地板创建时即此值，v35 定版：地面不吃光照、恒定
         /// 色 = 背景色，不拉地平线色块）
         /// 舞台节点挂 scene.rootNode，rebuildAppearance / capturePristine
@@ -2812,7 +2416,7 @@ private struct SceneCarView: UIViewRepresentable {
             floorMat?.lightingModel = .constant
             floorMat?.diffuse.contents = bg
             floorMat?.transparency = 1
-            // v210：与 makeUIView 的地板创建同口径——三车型
+            // v210：与 makeUIView 的地板创建同口径——两车型
             // 统一 0.45（PRO 反射回开，.ips 已证与闪退无关）
             floor?.reflectivity = 0.45
         }
@@ -3134,7 +2738,7 @@ private struct SceneCarView: UIViewRepresentable {
             // 静默窗由 0.9s 放宽到 2s——动态跟随里短时多次状态
             // 变化攒得更厚、少渲几轮（攒批上限仍 4s 不变，去重
             // 键在 renderWidgetCarIfNeeded 已按全参数比对、同
-            // 状态不重复渲）；其余车型维持 0.9s
+            // 状态不重复渲）；艾瑞泽8维持 0.9s
             let quiet: TimeInterval = modelKind.usesProPipeline ? 2.0 : 0.9
             let delay = waited >= 4 ? 0 : quiet
             let work = DispatchWorkItem { [weak self] in
@@ -3320,9 +2924,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// （主线程）共享，故用类盒单例持有，字典本身只在
         /// setupProRig 时整体换新
         private final class ProDriver {
-            /// 一条 clip 的全部节点绑定（PRO 恒 1 个；瑞虎8
-            /// PRO 后备箱 5 个：盖体 + 四段撑杆，同 progress
-            /// 一起采样落位）
+            /// 一条 clip 的全部节点绑定（艾瑞泽8 PRO 恒 1 个）
             let bindings: [(node: SCNNode, track: ProAnimationTable.Track)]
             let duration: Float
             var current: Float = 0
@@ -3331,8 +2933,7 @@ private struct SceneCarView: UIViewRepresentable {
                 self.bindings = bindings
                 self.duration = duration
             }
-            /// 主节点（动作挂载点：多绑定时挂在第一个节点上，
-            /// 闭包内逐绑定落位）
+            /// 主节点（动作挂载点；闭包内逐绑定落位）
             var node: SCNNode { bindings[0].node }
             func apply(progress: Float) {
                 for b in bindings {
@@ -3437,39 +3038,22 @@ private struct SceneCarView: UIViewRepresentable {
         /// 登记（PRO 参数表里有它的 clip），但 CarModelState
         /// 无对应状态字段，本版不驱动（MAP §4：不要硬塞进
         /// 现有状态）。
-        /// v220 泛化：clip 与节点名按当前车型的参数表取——
-        /// PRO 17 条（clip 名 = 节点名、单绑定）；瑞虎8 PRO
-        /// 6 条（门 ×4 / 天窗 / 后备箱，其中后备箱一条 clip
-        /// 绑 5 个节点）。表中没有的 clip 不登记，对应状态驱
-        /// 动天然 no-op（瑞虎8 PRO 无车窗 / 后视镜 / 把手 /
-        /// 油箱盖官方动画，即是此理）
+        /// 艾瑞泽8 PRO 参数表共 17 条（clip 名 = 节点名、
+        /// 单绑定）。表中没有的 clip 不登记，对应状态驱动
+        /// 天然 no-op
         private func setupProRig(_ carRoot: SCNNode) {
             proDrivers = [:]
             proHome = [:]
             let table = ProAnimationTable.clips(for: modelKind)
-            let names: [String]
-            switch modelKind {
-            case .arrizo8pro:
-                names = ["Door_LF", "Door_RF", "Door_LB", "Door_RB",
-                         "Door_LF_Window", "Door_RF_Window",
-                         "Door_LB_Window", "Door_RB_Window",
-                         "Door_LF_Handle", "Door_RF_Handle",
-                         "Door_LB_Handle", "Door_RB_Handle",
-                         "Door_LF_RearviewMirror", "Door_RF_RearviewMirror",
-                         "Roof_Sunroof", "Trunk_Body", "Body_FuelTankCap"]
-            case .tiggo8pro:
-                names = ["Door_LF", "Door_RF", "Door_LB", "Door_RB",
-                         "Roof_Sunroof", "Trunk_Body"]
-            case .tiggo8:
-                // v223 第五代瑞虎8·虎款：官方动画只有四门 /
-                // 尾门 / 车窗三组（车窗是全车玻璃一条耦合
-                // clip，见 applyProState 的虎款分支）；无天
-                // 窗 / 后视镜 / 把手 clip，对应驱动不建
-                names = ["Door_LF", "Door_RF", "Door_LB", "Door_RB",
-                         "Trunk_Body", "Windows"]
-            default:
-                names = []
-            }
+            let names: [String] = modelKind == .arrizo8pro
+                ? ["Door_LF", "Door_RF", "Door_LB", "Door_RB",
+                   "Door_LF_Window", "Door_RF_Window",
+                   "Door_LB_Window", "Door_RB_Window",
+                   "Door_LF_Handle", "Door_RF_Handle",
+                   "Door_LB_Handle", "Door_RB_Handle",
+                   "Door_LF_RearviewMirror", "Door_RF_RearviewMirror",
+                   "Roof_Sunroof", "Trunk_Body", "Body_FuelTankCap"]
+                : []
             for name in names {
                 guard let clip = table[name] else { continue }
                 var bindings: [(node: SCNNode, track: ProAnimationTable.Track)] = []
@@ -3556,20 +3140,6 @@ private struct SceneCarView: UIViewRepresentable {
                              animated: !first)
                 }
             }
-            // v223 虎款车窗：官方只有一条全车玻璃耦合 clip
-            //（open_window），没有逐窗轨道——四窗状态合成一
-            // 个进度（取最大值：任一窗未全关即按最开的那扇
-            // 落位）驱动 "Windows"；上面的逐窗 proDrive 对
-            // 虎款无对应 driver、天然 no-op。天窗 / 后视镜虎
-            // 款同样无 clip，下方两段对虎款自动 no-op
-            if modelKind == .tiggo8 {
-                let combined = s.windows.max() ?? 0
-                let prevCombined = prev?.windows.max() ?? 0
-                if first || prevCombined != combined {
-                    proDrive("Windows", toProgress: combined,
-                             animated: !first)
-                }
-            }
             if first || prev?.mirrorsFolded != s.mirrorsFolded {
                 let target: Float = s.mirrorsFolded ? 1 : 0
                 proDrive("Door_LF_RearviewMirror", toProgress: target,
@@ -3581,11 +3151,9 @@ private struct SceneCarView: UIViewRepresentable {
                 let target: Float
                 switch s.sunroof {
                 case 1:
-                    // 翘起停点（轨道时间）：PRO = 0.3333 秒（key 10
-                    // 的官方两段式停点）；瑞虎8 PRO 的官方轨道是
-                    // 滑移 + 同步微翘的单一耦合运动、无独立停点，
-                    // 取 0.5 秒处的轨道姿态作翘起位（v220）
-                    let tiltTime: Float = modelKind == .tiggo8pro ? 0.5 : 0.3333333
+                    // 翘起停点（轨道时间）= 0.3333 秒（key 10
+                    // 的官方两段式停点）
+                    let tiltTime: Float = 0.3333333
                     let dur = proDrivers["Roof_Sunroof"]?.duration ?? 1.5
                     target = tiltTime / dur
                 case 2: target = 1                        // 打开 = 轨道末帧
@@ -3611,8 +3179,8 @@ private struct SceneCarView: UIViewRepresentable {
         /// v75 起全部角度常量按标准帧验算取值。后视镜 rig 仍挂门 pivot 内随门联动
         ///（门 pivot 帧已正，关闭时与车空间一致，镜内相对关系不变）。
         func setupModelState(_ carRoot: SCNNode) {
-            // v199：PRO 走独立分支（官方枢轴 + 参数表驱动），
-            // 不进下面的艾瑞泽8 合成 rig；v220：瑞虎8 PRO 同走
+            // 艾瑞泽8 PRO 走独立分支（官方枢轴 + 参数表驱动），
+            // 不进下面的艾瑞泽8 合成 rig
             if modelKind.usesProPipeline {
                 setupProRig(carRoot)
                 return
@@ -4104,11 +3672,9 @@ private struct SceneCarView: UIViewRepresentable {
             let prev = lastEffectiveState
             lastEffectiveState = s
 
-            // v199：PRO 车型整段走参数表驱动分支（官方枢轴 +
+            // 艾瑞泽8 PRO 整段走参数表驱动分支（官方枢轴 +
             // 官方轨道）；PRO 不装车灯自建材质（lampMats 恒
             // 空），下面的灯光 / 合成 rig 分支对它都不适用
-            // v220：瑞虎8 PRO 同走此分支（其参数表无车窗 /
-            // 后视镜 / 把手 clip，对应驱动天然 no-op）
             if modelKind.usesProPipeline {
                 applyProState(s, first: first, prev: prev)
                 return

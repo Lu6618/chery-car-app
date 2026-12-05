@@ -66,16 +66,6 @@ struct HomeView: View {
     @State private var demoSunroofOpen = false
     @State private var demoTrunkOpen = false
     @State private var demoLightsOn = false
-    /// 演示一键启动（v224；仅虎款 tiggo8 有此演示项，效果走
-    /// CarShowcase.demoEngine 直连通道，不进 demoOverride 快照）
-    @State private var demoEngineOn = false
-
-    /// 演示面板的一键启动行只对虎款显示（其余车型无此效果，
-    /// 不留死按钮）；口径与 enterDemo 的守卫同源（覆盖优先）
-    private var demoIsTiger: Bool {
-        CarModelKind.displayKind(carName: store.session?.carName ?? "",
-                                 modelLine: store.session?.modelLine ?? "") == .tiggo8
-    }
 
     /// 下发给模型的演示覆盖：未进演示 = nil（零覆盖，真实状态实时跟随）；
     /// 手动时六项打包成全量快照（车门四门同动、车窗全开 = 下滑 0.78、天窗打开 = 后滑 2）。
@@ -106,12 +96,9 @@ struct HomeView: View {
         let displayKind = CarModelKind.displayKind(
             carName: store.session?.carName ?? "",
             modelLine: store.session?.modelLine ?? "")
-        // v233：官网渲染车型模型在包内、无缓存文件，跳过下载守卫
-        if !displayKind.isWebViewer {
-            guard ModelStore.cachedFileURL(for: displayKind) != nil else {
-                ModelStore.shared.ensure(displayKind)
-                return
-            }
+        guard ModelStore.cachedFileURL(for: displayKind) != nil else {
+            ModelStore.shared.ensure(displayKind)
+            return
         }
         demoDoorsOpen = [K.frontLeftDoor, K.frontRightDoor, K.backLeftDoor, K.backRightDoor]
             .contains { store.condStr($0) == "1" }
@@ -125,8 +112,6 @@ struct HomeView: View {
         // 车灯（v99）一律从关初始化，不再由 车锁状态字段 推导（Lu 截图报：解锁时
         // 进演示车灯默认开、模型灯亮着，与预期不符）；演示外跟锁联动逻辑不动
         demoLightsOn = false
-        // 一键启动（v224）同车灯口径：进演示恒从未启动初始化
-        demoEngineOn = false
         // v118：进演示先收起控制层、关空调面板（演示面板要占底部整块）
         withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { layerProgress = 0 }
         acPanel = false
@@ -147,8 +132,6 @@ struct HomeView: View {
                         // v79 车灯直连通道：演示手动模式（与 demoOverride 非 nil
                         // 同条件）下把 demoLightsOn 原值直送模型，不经快照/diff
                         demoLights: demoMode ? demoLightsOn : nil,
-                        // v224 一键启动直连通道：与车灯同条件直送
-                        demoEngine: demoMode ? demoEngineOn : nil,
                         onEnterDemo: enterDemo,
                         acPanelOpen: acPanel,
                         onBlankTap: { closeACPanel() })
@@ -825,14 +808,6 @@ struct HomeView: View {
                            active: demoTrunkOpen) { demoTrunkOpen.toggle() }
                 demoButton(name: "车灯", word: demoLightsOn ? "开" : "关",
                            active: demoLightsOn) { demoLightsOn.toggle() }
-            }
-            // 第三行（v224）：一键启动——仅虎款（官网演示效果，
-            // 轮胎换启动版材质），整行一枚；其余车型不显示
-            if demoIsTiger {
-                HStack(spacing: 10) {
-                    demoButton(name: "一键启动", word: demoEngineOn ? "已启动" : "启动",
-                               active: demoEngineOn) { demoEngineOn.toggle() }
-                }
             }
             // 末行：退出演示模式整行（样式沿用 v86 半宽格同款）
             HStack(spacing: 10) {

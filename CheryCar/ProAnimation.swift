@@ -1,7 +1,7 @@
 import Foundation
 import SceneKit
 
-/// 官方动画参数表（v199 艾瑞泽8 PRO / v220 瑞虎8 PRO）：官方
+/// 艾瑞泽8 PRO 官方动画参数表：官方
 /// GLB 自带动画的全量关键帧（离线从 GLB samplers 逐帧实测提
 /// 取）。App 不播 USD 时间采样动画——clip 本质是「目标节点
 /// local TRS 随轨道时间的绝对值表」，本表解码后由
@@ -11,15 +11,10 @@ import SceneKit
 /// 覆盖）。
 /// 轨道时间为秒（归一化自首采样点），progress 口径：门 /
 /// 后视镜 / 后备箱 0…1、车窗 = 状态比例（0 / 0.26 / 0.78）、
-/// 天窗三态映射到轨道时间再除以时长（映射点按车型不同：
-/// PRO 0 / 0.3333 / 1.5 秒；瑞虎8 PRO 的官方轨道是滑移 + 同
-/// 步微翘的单一耦合运动、无独立翘起停点，取 0 / 0.5 / 1.5）。
-/// v220 泛化：参数表按车型各一份（arrizo8pro / tiggo8pro
-/// 两个 JSON，clip 名在两表间重叠，必须按当前车型取表）；
-/// 一条 clip 可同时驱动多个节点（瑞虎8 PRO 后备箱 = 盖体 +
-/// 四段撑杆，各节点独立通道），故 Clip = 时长 + 若干
-/// (节点名, 轨道) 绑定；PRO 的 JSON 是单目标形状（clip 级
-/// target + channels），解码时统一折成单绑定 Clip。
+/// 天窗三态映射到轨道时间再除以时长（0 / 0.3333 / 1.5 秒）。
+/// Clip = 时长 + 若干 (节点名, 轨道) 绑定；艾瑞泽8 PRO 的
+/// JSON 是单目标形状（clip 级 target + channels），解码时
+/// 统一折成单绑定 Clip。
 enum ProAnimationTable {
 
     /// 一条 clip 里单个目标节点的可驱动轨道（只装 drive=true
@@ -37,8 +32,7 @@ enum ProAnimationTable {
         var rotationStep: Bool
     }
 
-    /// 一条 clip：时长 + 目标节点绑定组（PRO 恒单绑定；瑞虎
-    /// 8 PRO 后备箱 5 绑定，其余单绑定）
+    /// 一条 clip：时长 + 目标节点绑定组（艾瑞泽8 PRO 恒单绑定）
     struct Clip {
         var duration: Float
         var bindings: [(name: String, track: Track)]
@@ -63,14 +57,14 @@ enum ProAnimationTable {
             let name: String
             let durationSeconds: Double
             let channels: [Channel]?     // PRO 形状：单目标
-            let nodes: [NodeEntry]?      // v220 形状：多目标
+            let nodes: [NodeEntry]?      // 多目标形状（兼容解码）
         }
         let clips: [ClipShape]
     }
 
     /// 按车型缓存的表（按 clip 名索引）：包内 JSON 缺失 / 解
     /// 码失败时为空表——官方管线分支据此整体 no-op（模型静
-    /// 态展示，不崩）。非官方车型恒空表
+    /// 态展示，不崩）。艾瑞泽8恒空表
     private static var cache: [CarModelKind: [String: Clip]] = [:]
     private static let cacheLock = NSLock()
 
@@ -91,13 +85,8 @@ enum ProAnimationTable {
     }
 
     private static func load(_ kind: CarModelKind) -> [String: Clip] {
-        let resource: String
-        switch kind {
-        case .arrizo8pro: resource = "arrizo8pro-animation-parameters"
-        case .tiggo8pro: resource = "tiggo8pro-animation-parameters"
-        case .tiggo8: resource = "tiggo8-animation-parameters"
-        default: return [:]
-        }
+        guard kind == .arrizo8pro else { return [:] }
+        let resource = "arrizo8pro-animation-parameters"
         guard let url = Bundle.main.url(forResource: resource,
                                         withExtension: "json"),
               let data = try? Data(contentsOf: url),

@@ -12,7 +12,7 @@ import Foundation
 /// 下载走默认 URLSession（前台会话）：任务不绑任何视图，离开
 /// 首页照样下完；进度回调按整百分点节流后才发布，避免高频
 /// 回调把订阅视图刷爆。
-/// v171 下载补强（Lu 报瑞虎 8L 用户下车模断连）：失败先同源断点
+/// v171 下载补强（Lu 报用户下车模断连）：失败先同源断点
 /// 续传、续不动换下一个源（gh-proxy → GitHub 直链 → jsDelivr），
 /// 自动重试最多 5 次、间隔 1.5 秒，期间界面保持下载中态；全部
 /// 失败才落 failed，且报错一律中文（不再露系统英文原文）。
@@ -98,7 +98,6 @@ final class ModelStore: ObservableObject {
     /// 确保可用：已缓存 / 正在下载都直接返回，否则开始下载。
     /// 展示入口（首页、空调页、姿态页）的统一触发口
     func ensure(_ kind: CarModelKind) {
-        guard !kind.isWebViewer else { return }   // v233：内置网页模型，无下载
         guard Self.cachedFileURL(for: kind) == nil else { return }
         guard tasks[kind] == nil else { return }
         startDownload(kind)
@@ -107,7 +106,6 @@ final class ModelStore: ObservableObject {
     /// 开始 / 重试下载（失败态调用即重试；已在下载则忽略）。
     /// 每次手动开始都重置自动重试状态，从第一个源下起
     func startDownload(_ kind: CarModelKind) {
-        guard !kind.isWebViewer else { return }   // v233：内置网页模型，无下载
         guard tasks[kind] == nil else { return }
         sourceIndex[kind] = 0
         resumeData[kind] = nil
