@@ -25,6 +25,9 @@ renderer.toneMapping = THREE.ACESFilmicToneMapping;
 // v235：曝光 1.0 → 1.35（Lu 报整体偏暗，对齐官网明亮影棚）
 renderer.toneMappingExposure = 1.35;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
+// v236：清屏色 = 舞台中灰作安全网——低机位时环境球/地面盘
+// 没盖到的像素也是舞台色，永不露黑
+renderer.setClearColor(0xA9AEB3, 1);
 host.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
@@ -34,7 +37,7 @@ const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
 controls.minDistance = 5;
-controls.maxPolarAngle = 1.6;    // 官方 orbit.maxPolarAngle
+controls.maxPolarAngle = THREE.MathUtils.degToRad(100);  // v236：官网允许低机位，只留 100° 松守卫防钻到地面下
 controls.minPolarAngle = 0;
 controls.autoRotateSpeed = 1.2;
 
@@ -118,6 +121,28 @@ function buildIndexes(sceneRoot) {
   });
 }
 
+// v236：GLB 里只有黑内饰材质，neishi_brown 目标的四张
+// *_white 材质（实为官网黑/棕色图集）不存在，开关静默无效。
+// 用包内官方贴图现建同名材质注册进 materialIndex，开关
+// 才能解析。flipY=false 对齐 glTF UV 约定（TextureLoader
+// 默认 true 会上下翻转）；toneMapped=false 与官网配置一致
+function registerBrownInteriorMaterials() {
+  const names = ['door_map_c_white', 'seat_map_c_white',
+    'zhongkong_map_c_white', 'inner_kuangjia_map_c_white'];
+  const texLoader = new THREE.TextureLoader();
+  names.forEach((name) => {
+    if (materialIndex.has(name)) return;
+    const tex = texLoader.load(`./textures/${name}.jpg`);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = false;
+    tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
+    const mat = new THREE.MeshBasicMaterial({ map: tex });
+    mat.name = name;
+    mat.toneMapped = false;
+    materialIndex.set(name, mat);
+  });
+}
+
 function findNode(name) {
   if (!name) return null;
   if (nodeIndex.has(name)) return nodeIndex.get(name);
@@ -138,11 +163,27 @@ loader.load(MODEL_URL, (gltf) => {
     if (!o.isMesh) return;
     const mats = [].concat(o.material || []);
     if (mats.some((m) => m && m.name === 'changkuangao_size')) o.visible = false;
+    // v236：环境球（changjing）+ 地面盘（diban）放大 ×2.5，
+    // 任意允许距离/低机位都包住相机（球面渐变与尺度无关，
+    // 外观不变）；地面盘双面渲染，相机沉到盘面下也不露黑
+    if (mats.some((m) => m && (m.name === 'changjing' || m.name === 'diban'))) {
+      o.scale.multiplyScalar(2.5);
+    }
+    const floorMat = mats.find((m) => m && m.name === 'diban');
+    if (floorMat) floorMat.side = THREE.DoubleSide;
   });
   // 车漆法线减噪：烘焙的 car_body_normal 全强度在 three.js 里
   // 渲成砂纸颗粒感，normalScale 压到 0.2 才与官网平滑度对齐
   const cheqiMat = materialIndex.get('cheqi');
   if (cheqiMat && cheqiMat.normalScale) cheqiMat.normalScale.set(0.2, 0.2);
+  // v236：格栅/车标镀铬——官网 metal 材质反射专用亮色环境
+  // 立方体 "glass"（引擎预设，包内没有），我们只反射灰影棚
+  // env.hdr，金属度 1 的表面近黑。提 envMapIntensity 补亮：
+  // metal 3.5、yaguang_metal 按官网配置值 2.15
+  const metalMat = materialIndex.get('metal');
+  if (metalMat) metalMat.envMapIntensity = 3.5;
+  const yaguangMat = materialIndex.get('yaguang_metal');
+  if (yaguangMat) yaguangMat.envMapIntensity = 2.15;
 
   root.updateMatrixWorld(true);
   const box = carBox();
@@ -187,6 +228,7 @@ loader.load(MODEL_URL, (gltf) => {
     meta = m;
     // 官网默认配置线（v235）：黑/棕内饰 + 5 座——页面此前
     // 从不落内饰开关，露的是 GLB 烘焙的黑内饰，与官网不符
+    registerBrownInteriorMaterials();
     applySwitch('neishi_brown');
     applySwitch('seat_5zuo');
     // 默认漆先落一遍全套官网参数：GLB 烘焙的 cheqi 是拼凑混合
@@ -437,9 +479,13 @@ controls.addEventListener('end', () => {
 function resetCamera() {
   if (!root) return;
   const box = carBox();
-  const size = box.getSize(new THREE.Vector3());
-  const r = Math.max(size.x, size.z);
-  defaultDistance = r * 1.9;
+  // v236：D0 按包围球 + 水平 FOV 算（竖屏 aspect≈0.46 时
+  // 旧 max(size)*1.9 的可见宽只有约 2.2，车被裁成巨图）；
+  // 用当前 camera.aspect，整车约占屏宽 85%
+  const sphere = box.getBoundingSphere(new THREE.Sphere());
+  const fit = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) *
+    Math.min(1, camera.aspect);
+  defaultDistance = sphere.radius / fit * 0.92;
   controls.minDistance = defaultDistance * 0.6;
   controls.maxDistance = defaultDistance * 1.7;
   camTween = null;

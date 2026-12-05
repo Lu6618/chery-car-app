@@ -56,8 +56,9 @@ struct HomeView: View {
 
     // 演示模式（v71 隐藏模式：双指双击车模进入，纯展示层、不发任何车辆指令）。
     // 手动值不持久化：冷启动恒 false；进模式时按当前真实状态初始化，模型不跳变
-    //（v80 引擎盖无真实状态，恒从关初始化）。v235：动态跟随恒开、开关已删
-    //（Lu 定）——演示恒为真实状态实时跟随，手动部件键保持跟随态的置灰不可点。
+    //（v80 引擎盖无真实状态，恒从关初始化）。v236 语义（Lu 定）：
+    //动态跟随开关不恢复——演示外恒跟随真实状态；演示内手动部件键
+    //恒可点、覆盖生效（旧动态跟随「关」的演示内行为）。
     @State private var demoMode = false
     @State private var demoWindowsOpen = false
     @State private var demoDoorsOpen = false
@@ -68,10 +69,6 @@ struct HomeView: View {
     /// 演示一键启动（v224；仅虎款 tiggo8 有此演示项，效果走
     /// CarShowcase.demoEngine 直连通道，不进 demoOverride 快照）
     @State private var demoEngineOn = false
-    /// 动态跟随（v235 恒开，Lu 定）：原 app.demoFollowReal 开关
-    /// 删除，行为与旧「开」态逐项一致——demoOverride 恒 nil
-    ///（真实跟随）、车灯/一键启动直连通道恒 nil、演示部件键恒置灰
-    private let demoFollowReal = true
 
     /// 演示面板的一键启动行只对虎款显示（其余车型无此效果，
     /// 不留死按钮）；口径与 enterDemo 的守卫同源（覆盖优先）
@@ -80,12 +77,12 @@ struct HomeView: View {
                                  modelLine: store.session?.modelLine ?? "") == .tiggo8
     }
 
-    /// 下发给模型的演示覆盖：未进演示 / 动态跟随开 = nil（零覆盖，真实状态实时跟随）；
+    /// 下发给模型的演示覆盖：未进演示 = nil（零覆盖，真实状态实时跟随）；
     /// 手动时六项打包成全量快照（车门四门同动、车窗全开 = 下滑 0.78、天窗打开 = 后滑 2）。
     /// v205：氛围灯 / 引擎盖演示项移除（Lu 定）——快照里 hoodOpen
     /// 恒 false（真实快照本就恒关）、ambientOn 恒 nil（不覆盖）
     private var demoOverride: CarModelState? {
-        guard demoMode, !demoFollowReal else { return nil }
+        guard demoMode else { return nil }
         return CarModelState(
             doors: [Bool](repeating: demoDoorsOpen, count: 4),
             windows: [Float](repeating: demoWindowsOpen ? 0.78 : 0, count: 4),
@@ -99,8 +96,7 @@ struct HomeView: View {
 
     /// 进入演示模式：五项按当前真实状态初始化（与 CarShowcase.modelState 同口径），
     /// 车灯一律从关开始（v99，Lu 定：不再由 车锁状态字段 推导，解锁进演示也不亮灯）。
-    /// 动态跟随恒开（v235）：覆盖恒为 nil 实时跟随，下面手动值
-    /// 初始化仅作面板状态词底值，不下发
+    /// 手动值按真实状态初始化，面板状态词与模型姿态不跳变
     private func enterDemo() {
         guard !demoMode else { return }
         // v154：展示模型未下载完时不进演示——双指双击手势本就
@@ -131,8 +127,6 @@ struct HomeView: View {
         demoLightsOn = false
         // 一键启动（v224）同车灯口径：进演示恒从未启动初始化
         demoEngineOn = false
-        // 动态跟随恒开（v235）：demoOverride 恒为 nil，手动值
-        // 初始化了也不下发
         // v118：进演示先收起控制层、关空调面板（演示面板要占底部整块）
         withAnimation(.spring(response: 0.42, dampingFraction: 0.88)) { layerProgress = 0 }
         acPanel = false
@@ -152,9 +146,9 @@ struct HomeView: View {
                         demoState: demoOverride,
                         // v79 车灯直连通道：演示手动模式（与 demoOverride 非 nil
                         // 同条件）下把 demoLightsOn 原值直送模型，不经快照/diff
-                        demoLights: (demoMode && !demoFollowReal) ? demoLightsOn : nil,
+                        demoLights: demoMode ? demoLightsOn : nil,
                         // v224 一键启动直连通道：与车灯同条件直送
-                        demoEngine: (demoMode && !demoFollowReal) ? demoEngineOn : nil,
+                        demoEngine: demoMode ? demoEngineOn : nil,
                         onEnterDemo: enterDemo,
                         acPanelOpen: acPanel,
                         onBlankTap: { closeACPanel() })
@@ -810,7 +804,7 @@ struct HomeView: View {
     // MARK: 演示按钮组（v71：Lu 定版式；收进与浮岛坞同风格的容器）
     // v86 行排版（Lu 定）：六个状态键两行（3+3）→ 退出演示模式。
     // v205：第三行「氛围灯｜引擎盖」整行移除（Lu 定，两项演示
-    // 功能下线）；v235：动态跟随恒开、开关格删除，退出恢复整行。
+    // 功能下线）；v235 开关格已删、v236 部件键恢复可点。
     // v81 定高纪律保留：面板加纵向 fixedSize，高度只随内容、行以固定
     // 行距连续堆叠（v80 用 Color.clear 占位曾把面板撑成近全屏）。
 
@@ -818,30 +812,29 @@ struct HomeView: View {
         VStack(spacing: 12) {
             HStack(spacing: 10) {
                 demoButton(name: "车窗", word: demoWindowsOpen ? "开" : "关",
-                           active: demoWindowsOpen, dimmed: demoFollowReal) { demoWindowsOpen.toggle() }
+                           active: demoWindowsOpen) { demoWindowsOpen.toggle() }
                 demoButton(name: "车门", word: demoDoorsOpen ? "开" : "关",
-                           active: demoDoorsOpen, dimmed: demoFollowReal) { demoDoorsOpen.toggle() }
+                           active: demoDoorsOpen) { demoDoorsOpen.toggle() }
                 demoButton(name: "后视镜", word: demoMirrorsFolded ? "折叠" : "展开",
-                           active: demoMirrorsFolded, dimmed: demoFollowReal) { demoMirrorsFolded.toggle() }
+                           active: demoMirrorsFolded) { demoMirrorsFolded.toggle() }
             }
             HStack(spacing: 10) {
                 demoButton(name: "天窗", word: demoSunroofOpen ? "开" : "关",
-                           active: demoSunroofOpen, dimmed: demoFollowReal) { demoSunroofOpen.toggle() }
+                           active: demoSunroofOpen) { demoSunroofOpen.toggle() }
                 demoButton(name: "后备箱", word: demoTrunkOpen ? "开" : "关",
-                           active: demoTrunkOpen, dimmed: demoFollowReal) { demoTrunkOpen.toggle() }
+                           active: demoTrunkOpen) { demoTrunkOpen.toggle() }
                 demoButton(name: "车灯", word: demoLightsOn ? "开" : "关",
-                           active: demoLightsOn, dimmed: demoFollowReal) { demoLightsOn.toggle() }
+                           active: demoLightsOn) { demoLightsOn.toggle() }
             }
             // 第三行（v224）：一键启动——仅虎款（官网演示效果，
             // 轮胎换启动版材质），整行一枚；其余车型不显示
             if demoIsTiger {
                 HStack(spacing: 10) {
                     demoButton(name: "一键启动", word: demoEngineOn ? "已启动" : "启动",
-                               active: demoEngineOn, dimmed: demoFollowReal) { demoEngineOn.toggle() }
+                               active: demoEngineOn) { demoEngineOn.toggle() }
                 }
             }
-            // 末行：退出演示模式整行（v235 动态跟随恒开、开关格
-            // 删除后恢复整行；样式沿用 v86 半宽格同款）
+            // 末行：退出演示模式整行（样式沿用 v86 半宽格同款）
             HStack(spacing: 10) {
                 Button {
                     withAnimation(.easeInOut(duration: 0.35)) { demoMode = false }
@@ -870,8 +863,8 @@ struct HomeView: View {
     }
 
     /// 演示按钮：名称 + 当前状态词（状态词在「开启态」用 mint 标亮）；
-    /// dimmed = 动态跟随时六枚部件按钮的 disabled 态（变暗 + 不可点）
-    private func demoButton(name: String, word: String, active: Bool, dimmed: Bool = false,
+    /// v236 起恒可点（演示内手动覆盖生效）
+    private func demoButton(name: String, word: String, active: Bool,
                             action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 5) {
@@ -891,8 +884,6 @@ struct HomeView: View {
             .contentShape(RoundedRectangle(cornerRadius: 18))
         }
         .buttonStyle(PressableButtonStyle())
-        .disabled(dimmed)
-        .opacity(dimmed ? 0.45 : 1)
     }
 
     /// 大圆主按钮：启动车辆 / 熄火——按当前发动机状态切换（运行判定
