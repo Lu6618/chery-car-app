@@ -1,94 +1,148 @@
-// 离线版车模查看器：不依赖任何 CDN，全部走相对路径
+// 全效果控制器：官网页面上能点的东西，这里都有同名 API
+// 数据来源：model.config.json 的 ModelSwitching / CarColors + glTF 动画
 import * as THREE from './vendor/three.module.js';
 import { OrbitControls } from './vendor/addons/controls/OrbitControls.js';
 import { GLTFLoader } from './vendor/addons/loaders/GLTFLoader.js';
 import { DRACOLoader } from './vendor/addons/loaders/DRACOLoader.js';
 import { MeshoptDecoder } from './vendor/addons/libs/meshopt_decoder.module.js';
+import { RGBELoader } from './vendor/addons/loaders/RGBELoader.js';
 
 const qs = new URLSearchParams(location.search);
 const MODEL_URL = qs.get('model') || './models/model.glb';
 const META_URL = qs.get('meta') || './meta.json';
 
-const post = (payload) => {
-  try { window.webkit?.messageHandlers?.carViewer?.postMessage(payload); } catch (_) {}
-};
-const fail = (msg) => { post({ event: 'error', message: String(msg) }); console.error(msg); };
+const post = (p) => { try { window.webkit?.messageHandlers?.carViewer?.postMessage(p); } catch (_) {} };
 
-// ---------- 渲染基础 ----------
-const canvasHost = document.getElementById('app');
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: false, powerPreference: 'high-performance' });
+// ---------- 渲染器 ----------
+const host = document.getElementById('app');
+const renderer = new THREE.WebGLRenderer({
+  antialias: true, precision: 'highp', alpha: true,
+  powerPreference: 'high-performance', preserveDrawingBuffer: true,
+});
 renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
 renderer.setSize(innerWidth, innerHeight);
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.0;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
-canvasHost.appendChild(renderer.domElement);
+host.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x0d1016);
-const camera = new THREE.PerspectiveCamera(30, innerWidth / innerHeight, 0.1, 8000);
-camera.position.set(900, 700, 1500);
-
+scene.background = null;                       // 官网就是 null，背景由模型自带环境球给出
+const camera = new THREE.PerspectiveCamera(25, innerWidth / innerHeight, 50, 500000);  // 官网 fov=25, near=50
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.08;
-controls.maxPolarAngle = Math.PI * 0.52;
+controls.minDistance = 550;      // 官方 orbit.minDistance
+controls.maxPolarAngle = 1.6;    // 官方 orbit.maxPolarAngle
+controls.minPolarAngle = 0;
 controls.autoRotateSpeed = 1.2;
 
-scene.add(new THREE.HemisphereLight(0xdfeaff, 0x14161c, 1.1));
-const key = new THREE.DirectionalLight(0xffffff, 2.2); key.position.set(800, 1400, 900); scene.add(key);
-const fill = new THREE.DirectionalLight(0x9fc8ff, 1.1); fill.position.set(-1200, 700, -900); scene.add(fill);
-const rim = new THREE.DirectionalLight(0xffe6c2, 1.0); rim.position.set(0, 500, -1400); scene.add(rim);
+// ===== 官网光照（Fontre 引擎里写死的）=====
+// renderer.toneMapping = ACESFilmic(4), toneMappingExposure = 1, physicallyCorrectLights = true
+// Lights 数组：只有一盏 HemisphereLight(#ffffff / #212121, 0.8)
+// 其余亮度全部来自 env.hdr 环境贴图（PMREMGenerator.fromEquirectangular）
+const hemi = new THREE.HemisphereLight(0xffffff, 0x212121, 0.8);
+hemi.position.set(0, 1, 0);
+scene.add(hemi);
 
-const ground = new THREE.Mesh(new THREE.CircleGeometry(3000, 64),
-  new THREE.MeshStandardMaterial({ color: 0x14181f, roughness: 0.9, metalness: 0.05 }));
-ground.rotation.x = -Math.PI / 2; ground.position.y = -2; scene.add(ground);
+const hmrLoader = new RGBELoader();
+hmrLoader.load('./textures/env.hdr', (hdr) => {
+  hdr.mapping = THREE.EquirectangularReflectionMapping;
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  pmrem.compileEquirectangularShader();
+  const env = pmrem.fromEquirectangular(hdr).texture;
+  scene.environment = env;               // 车漆那层清漆反射就靠它
+  hdr.dispose(); pmrem.dispose();
+  post({ event: 'envReady' });
+}, undefined, () => post({ event: 'envError', message: 'env.hdr 未找到' }));
 
-// ---------- 加载 ----------
-const draco = new DRACOLoader();
-draco.setDecoderPath('./vendor/draco/');
+// ---------- 状态 ----------
+const state = {
+  ready: false, door: false, trunk: false, window: false, wheel: false,
+  light: false, autoRotate: false, wireframe: false, paint: 0,
+  groups: {},                        // ModelSwitching 各组的当前开关
+  cameraPreset: 'default',
+};
+const actions = new Map();
+const nodeIndex = new Map();         // 名称 -> Object3D（含后缀匹配）
+const materialIndex = new Map();     // 名称 -> Material
+const originalMaterials = new Map(); // Object3D -> 原始材质（用于复位）
+let root = null, mixer = null, meta = null;
+const bbox = new THREE.Box3();
+const EXCLUDE = new Set(['Rectangle10', 'plane_map_c', 'car_body_di']);   // 环境球/地面
+const ENV_MATERIALS = new Set(['changjing', 'diban', 'di']);
+function carBox() {
+  const box = new THREE.Box3();
+  const tmp = new THREE.Box3();
+  const walk = (o) => {
+    if (o.isMesh && !EXCLUDE.has(o.name) && !(o.material && ENV_MATERIALS.has(o.material.name))) {
+      o.geometry.computeBoundingBox();
+      tmp.copy(o.geometry.boundingBox).applyMatrix4(o.matrixWorld);
+      box.union(tmp);
+    }
+    (o.children || []).forEach(walk);
+  };
+  walk(root);
+  return box.isEmpty() ? new THREE.Box3().setFromObject(root) : box;
+}
+
+const clock = new THREE.Clock();
+const draco = new DRACOLoader().setDecoderPath('./vendor/draco/');
 const loader = new GLTFLoader();
 loader.setDRACOLoader(draco);
 loader.setMeshoptDecoder(MeshoptDecoder);
 
-let root = null, mixer = null;
-const actions = new Map();
-const clock = new THREE.Clock();
-const state = { door: false, trunk: false, window: false, wheel: false, light: false, rotate: false, wire: false };
-let paintTargets = [];
-let paints = [];
-let isReady = false;
+// ---------- 索引 ----------
+function buildIndexes(sceneRoot) {
+  nodeIndex.clear(); materialIndex.clear(); originalMaterials.clear();
+  sceneRoot.traverse((o) => {
+    const n = o.name || '';
+    if (n) {
+      if (!nodeIndex.has(n)) nodeIndex.set(n, o);
+      // 兼容官网配置里的 "Scene_xxx_节点名" 写法
+      const short = n.replace(/^Scene_[A-Za-z0-9]+_/, '');
+      if (short && !nodeIndex.has(short)) nodeIndex.set(short, o);
+    }
+    if (o.isMesh && o.material) {
+      [].concat(o.material).forEach((m) => {
+        if (m && m.name && !materialIndex.has(m.name)) materialIndex.set(m.name, m);
+      });
+      if (!originalMaterials.has(o)) originalMaterials.set(o, o.material);
+    }
+  });
+}
 
-const GROUPS = {
-  door: { open: ['open_lf_door', 'open_lr_door', 'open_rf_door', 'open_rr_door'], close: ['off_lf_door', 'off_lr_door', 'off_rf_door', 'off_rr_door'] },
-  trunk: { open: ['trunk_open'], close: ['trunk_off'] },
-  window: { open: ['open_window'], close: ['off_window'] },
-};
+function findNode(name) {
+  if (!name) return null;
+  if (nodeIndex.has(name)) return nodeIndex.get(name);
+  const hit = [...nodeIndex.entries()].find(([k]) => k.endsWith('_' + name) || name.endsWith('_' + k));
+  return hit ? hit[1] : null;
+}
 
+// ---------- 加载 ----------
 loader.load(MODEL_URL, (gltf) => {
   root = gltf.scene;
   scene.add(root);
+  buildIndexes(root);
 
-  const box = new THREE.Box3().setFromObject(root);
+  root.updateMatrixWorld(true);
+  const box = carBox();
   const size = box.getSize(new THREE.Vector3());
   const center = box.getCenter(new THREE.Vector3());
-  root.position.sub(center);
-  root.position.y += size.y / 2;
-  const r = Math.max(size.x, size.z);
-  controls.target.set(0, size.y * 0.4, 0);
-  camera.position.set(r * 0.85, size.y * 0.75, r * 1.0);
-  camera.far = r * 12; camera.updateProjectionMatrix();
-  controls.update();
+  root.position.x -= center.x;          // 只居中 X/Z，Y 保持官方原始高度
+  root.position.z -= center.z;
+  root.updateMatrixWorld(true);
+  camera.far = Math.max(size.x, size.z) * 14;
+  camera.updateProjectionMatrix();
+  resetCamera();
 
-  // 默认藏：配置里 visible:false 的高低配备件 + 开灯副本
+  // 默认状态：配置里 visible:false 的备件、开灯副本先藏
   root.traverse((o) => {
     const u = o.userData || {};
     if (u.cfgVisible === false) o.visible = false;
     if (u.onLight) o.visible = false;
   });
-  collectTargets(root);
 
-  // 动画
   if (gltf.animations.length) {
     mixer = new THREE.AnimationMixer(root);
     gltf.animations.forEach((clip) => {
@@ -100,116 +154,255 @@ loader.load(MODEL_URL, (gltf) => {
     });
   }
 
-  // 车漆
-  fetch(META_URL).then((r) => r.json()).then((meta) => {
-    paints = meta.paints || [];
-    post({ event: 'ready', paints: paints.map((p) => p.name), animations: [...actions.keys()] });
-    isReady = true;
-  }).catch(() => { post({ event: 'ready', paints: [], animations: [...actions.keys()] }); isReady = true; });
-
-  document.body.classList.add('loaded');
-}, undefined, (e) => fail('模型加载失败: ' + (e?.message || e)));
-
-// ---------- 交互实现 ----------
-let onNodes = [], offNodes = [], coverNodes = [];
-function collectTargets(sceneRoot) {
-  onNodes = []; offNodes = []; coverNodes = []; paintTargets = [];
-  sceneRoot.traverse((o) => {
-    const u = o.userData || {};
-    if (u.onLight) onNodes.push(o);
-    if (u.offLight) offNodes.push(o);
-    if (u.coverGlass) coverNodes.push(o);
-    if (o.isMesh && o.material) {
-      [].concat(o.material).forEach((m) => {
-        if (m && (m.name === 'cheqi' || m.name === 'M_Ext_Paint' || m.name === 'Car_Paint') && !paintTargets.includes(m)) {
-          paintTargets.push(m);
-        }
-      });
-    }
+  fetch(META_URL).then((r) => r.json()).then((m) => {
+    meta = m;
+    state.ready = true;
+    document.body.classList.add('loaded');
+    post({
+      event: 'ready',
+      paints: (meta.paints || []).map((p) => p.name),
+      animations: [...actions.keys()],
+      switches: Object.keys(meta.switching || {}),
+      nodes: [...nodeIndex.keys()].length,
+      materials: [...materialIndex.keys()].length,
+    });
+  }).catch(() => {
+    meta = { paints: [], switching: {} };
+    state.ready = true;
+    document.body.classList.add('loaded');
+    post({ event: 'ready', paints: [], animations: [...actions.keys()], switches: [] });
   });
-}
+}, undefined, (e) => post({ event: 'error', message: String(e?.message || e) }));
 
-function setLight(on) {
-  state.light = on;
-  onNodes.forEach((o) => { o.visible = on; });
-  offNodes.forEach((o) => { o.visible = !on && o.userData.cfgVisible !== false; });
-  coverNodes.forEach((o) => { o.visible = !on; });
-}
-
-function playOnce(name, forward) {
-  const a = actions.get(name);
-  if (!a) return;
-  const dur = a.getClip().duration;
-  a.stop(); a.enabled = true; a.paused = false;
-  a.timeScale = forward ? 1 : -1;
-  a.time = forward ? 0 : dur;
-  a.play();
-}
-
-function setGroup(group, on) {
-  if (group === 'wheel') {
-    const a = actions.get('lungu_zhuan');
-    if (a) {
-      a.setLoop(on ? THREE.LoopRepeat : THREE.LoopOnce, on ? Infinity : 1);
-      a.clampWhenFinished = false;
-      a.paused = !on;
-      if (on) a.play();
-    }
-    state.wheel = on;
-    return;
-  }
-  const g = GROUPS[group];
-  if (!g) return;
-  state[group] = on;
-  if (on) g.open.forEach((n) => playOnce(n, true));
-  else {
-    g.close.forEach((n) => playOnce(n, true));
-    g.open.forEach((n) => { const a = actions.get(n); if (a) { const t = a.time; a.stop(); a.time = t; } });
-  }
-}
-
+// ---------- 车漆 ----------
 function setPaint(index) {
-  const p = paints[index];
+  const p = (meta?.paints || [])[index];
   if (!p) return false;
-  paintTargets.forEach((m) => {
+  const targets = [...materialIndex.values()].filter((m) => /^(cheqi|M_Ext_Paint|Car_Paint|M_Int_Paint)$/.test(m.name || ''));
+  targets.forEach((m) => {
     m.color.set(p.albedoColor || '#ffffff');
     if (typeof p.metallic === 'number') m.metalness = p.metallic;
     if (typeof p.roughness === 'number') m.roughness = p.roughness;
     if (typeof p.clearCoat === 'number' && m.clearcoat !== undefined) m.clearcoat = p.clearCoat;
     m.needsUpdate = true;
   });
+  state.paint = index;
   return true;
 }
 
-function resetCamera() {
-  if (!root) return;
-  const box = new THREE.Box3().setFromObject(root);
-  const size = box.getSize(new THREE.Vector3());
-  const r = Math.max(size.x, size.z);
-  camera.position.set(r * 0.85, size.y * 0.75, r * 1.0);
-  controls.target.set(0, size.y * 0.4, 0);
-  controls.update();
+// ---------- 动画 ----------
+function playClip(name, opts = {}) {
+  const a = actions.get(name);
+  if (!a) return false;
+  const { reverse = false, loop = false } = opts;
+  const dur = a.getClip().duration;
+  a.stop();
+  a.enabled = true;
+  a.paused = false;
+  a.setLoop(loop ? THREE.LoopRepeat : THREE.LoopOnce, loop ? Infinity : 1);
+  a.clampWhenFinished = !loop;
+  a.timeScale = reverse ? -1 : 1;
+  a.time = reverse ? dur : 0;
+  a.play();
+  return true;
 }
 
-// ---------- 给原生调用的 API ----------
-window.api = {
-  isReady: () => isReady,
-  listPaints: () => paints.map((p, i) => ({ index: i, name: p.name, color: p.albedoColor })),
-  listAnimations: () => [...actions.keys()],
-  setPaint,
-  setLight: (on) => { setLight(!!on); return true; },
-  toggleLight: () => { setLight(!state.light); return state.light; },
-  setDoor: (on) => { setGroup('door', !!on); return true; },
-  setTrunk: (on) => { setGroup('trunk', !!on); return true; },
-  setWindow: (on) => { setGroup('window', !!on); return true; },
-  setWheel: (on) => { setGroup('wheel', !!on); return true; },
-  setAutoRotate: (on) => { controls.autoRotate = !!on; return true; },
-  setWireframe: (on) => {
-    scene.traverse((o) => { if (o.isMesh && o.material) [].concat(o.material).forEach((m) => (m.wireframe = !!on)); });
+const GROUP_CLIPS = {
+  door: { open: 'open_lf_door', close: 'off_lf_door' },
+  trunk: { open: 'trunk_open', close: 'trunk_off' },
+  window: { open: 'open_window', close: 'off_window' },
+};
+const DOOR_SUFFIX = ['lf', 'lr', 'rf', 'rr'];
+
+function setGroupMotion(group, on) {
+  if (group === 'wheel') {
+    if (on) playClip('lungu_zhuan', { loop: true });
+    else { const a = actions.get('lungu_zhuan'); if (a) a.paused = true; }
+    state.wheel = on;
     return true;
+  }
+  const g = GROUP_CLIPS[group];
+  if (!g) return false;
+  state[group] = on;
+  if (group === 'door') {
+    DOOR_SUFFIX.forEach((s) => playClip(on ? `open_${s}_door` : `off_${s}_door`));
+  } else {
+    playClip(on ? g.open : g.close);
+  }
+  return true;
+}
+
+// ---------- ModelSwitching：网页上的所有「切换」效果 ----------
+function applySwitch(name, value = true) {
+  const groups = meta?.switching || {};
+  const g = groups[name];
+  if (!g) return false;
+
+  const show = g.show || [];
+  const hide = g.hide || [];
+  const mats = g.material || [];
+
+  if (value) {
+    show.forEach((n) => { const o = findNode(n); if (o) o.visible = true; });
+    hide.forEach((n) => { const o = findNode(n); if (o) o.visible = false; });
+    mats.forEach(({ name: nodeName, material }) => {
+      const o = findNode(nodeName);
+      const m = materialIndex.get(material);
+      if (o && m) [].concat(o.material).forEach(() => { o.material = m; });
+    });
+  } else {
+    // 反向：隐藏 show 列表、恢复 hide 列表、还原材质
+    show.forEach((n) => { const o = findNode(n); if (o) o.visible = false; });
+    hide.forEach((n) => { const o = findNode(n); if (o) o.visible = true; });
+    mats.forEach(({ name: nodeName }) => {
+      const o = findNode(nodeName);
+      const orig = originalMaterials.get(o);
+      if (o && orig) o.material = orig;
+    });
+  }
+  state.groups[name] = value;
+  return true;
+}
+
+// 语义化快捷方式（对应官网 UI 上的功能）
+const ALIASES = {
+  setInterior: { brown: 'neishi_brown', black: 'neishi_black', zise: 'inner_zise' },
+  setSeats: { 5: 'seat_5zuo', 7: 'seat_7zuo' },
+  setRoof: { black: 'heicheding', body: 'cheqiding' },
+  setWheelStyle: { 1: 'lungu1', 2: 'lungu2' },
+  setDrive: { '4wd': 'siqu', '2wd': 'fei_siqu' },
+  setTrim: { high: 'gaopei_qianzhuangshi', low: 'dipei_qianzhuangshi' },
+};
+function applyAlias(kind, key) {
+  const map = ALIASES[kind];
+  if (!map) return false;
+  // 先把同类其他项关掉（互斥组）
+  Object.values(map).forEach((n) => applySwitch(n, false));
+  const target = map[String(key)];
+  return target ? applySwitch(target, true) : false;
+}
+
+// 开灯：走 kaideng 组；关灯：走 guandeng 组
+function setLight(on) {
+  applySwitch(on ? 'kaideng' : 'guandeng', true);
+  // 反向清理另一组，避免双份叠加
+  applySwitch(on ? 'guandeng' : 'kaideng', false);
+  state.light = on;
+  return true;
+}
+
+function setSizeLine(on) {
+  applySwitch(on ? 'changkuangao_chicun_open' : 'changkuangao_chicun_off', true);
+  return true;
+}
+function setHotspots(on) {
+  applySwitch(on ? 'showActionHotSpot' : 'HideActionHotSpot', true);
+  return true;
+}
+function setOneKeyStart(on) {
+  applySwitch(on ? 'yijianqidong' : 'yijianqidong_huanyuan', true);
+  return true;
+}
+
+// ---------- 相机 ----------
+function applyCameraPose(target, azimuth, polar, distance) {
+  const t = new THREE.Vector3(...target);
+  controls.target.copy(t);
+  camera.position.set(
+    t.x + distance * Math.sin(polar) * Math.sin(azimuth),
+    t.y + distance * Math.cos(polar),
+    t.z + distance * Math.sin(polar) * Math.cos(azimuth)
+  );
+  controls.update();
+}
+function resetCamera() {
+  if (!root) return;
+  const box = carBox();
+  const size = box.getSize(new THREE.Vector3());
+  const r = Math.max(size.x, size.z);
+  applyCameraPose([0, size.y * 0.45, 0], Math.PI * 0.25, Math.PI * 0.42, r * 1.5);
+  state.cameraPreset = 'default';
+}
+const CAMS = {
+  front: () => applyCameraPose([0, 120, 0], 0, Math.PI * 0.45, viewDist()),
+  front45: () => applyCameraPose([0, 120, 0], -Math.PI * 0.25, Math.PI * 0.45, viewDist()),
+  side: () => applyCameraPose([0, 120, 0], Math.PI * 0.5, Math.PI * 0.46, viewDist()),
+  rear: () => applyCameraPose([0, 120, 0], Math.PI, Math.PI * 0.45, viewDist()),
+  top: () => applyCameraPose([0, 0, 0], Math.PI * 0.25, 0.12, viewDist()),
+  interior: () => {
+    const box = carBox();
+    const s = box.getSize(new THREE.Vector3());
+    applyCameraPose([0, s.y * 0.55, 0], Math.PI * 0.5, Math.PI * 0.5, s.z * 0.6);
   },
-  resetCamera,
-  getState: () => ({ ...state, ready: isReady }),
+};
+function viewDist() {
+  const box = carBox();
+  const s = box.getSize(new THREE.Vector3());
+  return Math.max(s.x, s.z) * 1.35;
+}
+function setCameraPreset(name) {
+  const fn = CAMS[name];
+  if (!fn) return false;
+  fn();
+  state.cameraPreset = name;
+  return true;
+}
+
+// ---------- 其他 ----------
+function setWireframe(on) {
+  scene.traverse((o) => { if (o.isMesh && o.material) [].concat(o.material).forEach((m) => (m.wireframe = !!on)); });
+  state.wireframe = on; return true;
+}
+function setAutoRotate(on) { controls.autoRotate = !!on; state.autoRotate = on; return true; }
+
+// ---------- 原生可调 API ----------
+window.api = {
+  isReady: () => state.ready,
+  getState: () => JSON.parse(JSON.stringify(state)),
+
+  // 清单：原生可以直接拿这些去动态生成按钮
+  listPaints: () => (meta?.paints || []).map((p, i) => ({ index: i, name: p.name, color: p.albedoColor })),
+  listAnimations: () => [...actions.keys()],
+  listSwitches: () => Object.entries(meta?.switching || {}).map(([k, v]) => ({
+    name: k, show: (v.show || []).length, hide: (v.hide || []).length, materials: (v.material || []).length,
+  })),
+  listCameraPresets: () => Object.keys(CAMS),
+  dumpHierarchy: () => [...nodeIndex.keys()],
+
+  // 动作
+  setPaint,
+  playClip: (name, reverse = false, loop = false) => playClip(name, { reverse, loop }),
+
+  // 开关（网页上所有效果）
+  applySwitch,
+  setLight,
+  setDoor: (on) => setGroupMotion('door', !!on),
+  setTrunk: (on) => setGroupMotion('trunk', !!on),
+  setWindow: (on) => setGroupMotion('window', !!on),
+  setWheel: (on) => setGroupMotion('wheel', !!on),
+  setInterior: (k) => applyAlias('setInterior', k),
+  setSeats: (k) => applyAlias('setSeats', k),
+  setRoof: (k) => applyAlias('setRoof', k),
+  setWheelStyle: (k) => applyAlias('setWheelStyle', k),
+  setDrive: (k) => applyAlias('setDrive', k),
+  setTrim: (k) => applyAlias('setTrim', k),
+  setOneKeyStart,
+  setSizeLine,
+  setHotspots,
+
+  // 相机与展示
+  setCameraPreset, resetCamera,
+  setAutoRotate, setWireframe,
+};
+
+// 原生字符串入口：{"cmd":"setDooor","value":true}
+window.nativeCall = (json) => {
+  try {
+    const m = typeof json === 'string' ? JSON.parse(json) : json;
+    const fn = window.api[m.cmd];
+    if (typeof fn !== 'function') return false;
+    return fn(m.value ?? m.on ?? m.index ?? m.name);
+  } catch (e) { return false; }
 };
 
 // ---------- 循环 ----------
@@ -224,13 +417,3 @@ renderer.setAnimationLoop(() => {
   controls.update();
   renderer.render(scene, camera);
 });
-
-// 原生可发消息进来：{"cmd":"setPaint","index":1}
-window.nativeCall = (json) => {
-  try {
-    const m = typeof json === 'string' ? JSON.parse(json) : json;
-    const fn = window.api[m.cmd];
-    if (typeof fn === 'function') return fn(m.value ?? m.on ?? m.index);
-    return false;
-  } catch (e) { return false; }
-};

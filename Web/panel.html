@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>全效果控制台</title>
+<style>
+  html,body{margin:0;height:100%;background:#0d1016;overflow:hidden;color:#cfd6e4;
+    font:13px/1.5 -apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif}
+  #app{position:fixed;inset:0}
+  #panel{position:fixed;left:0;right:0;bottom:0;z-index:8;max-height:52vh;overflow-y:auto;
+    background:linear-gradient(#0d1016cc,#0d1016f2);backdrop-filter:blur(8px);
+    padding:10px 12px 18px;border-top:1px solid #ffffff14}
+  #panel h4{margin:10px 0 6px;font-size:11px;color:#7f93ad;font-weight:600;letter-spacing:.4px}
+  .row{display:flex;gap:6px;flex-wrap:wrap}
+  .row button{background:#ffffff14;border:1px solid #ffffff22;color:#dbe3f0;border-radius:9px;
+    padding:7px 10px;font-size:12px;white-space:nowrap}
+  .row button.on{background:#2a6df433;border-color:#4d8dff99;color:#cfe1ff}
+  #status{position:fixed;left:10px;top:10px;z-index:9;font-size:11px;color:#8fa3bd;
+    background:#00000066;border:1px solid #ffffff14;border-radius:8px;padding:6px 9px}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<div id="status">载入中…</div>
+<div id="panel"></div>
+<script type="module" src="./app.js"></script>
+<script>
+const $ = (s) => document.querySelector(s);
+const status = $('#status');
+const panel = $('#panel');
+const btn = (label, onClick) => {
+  const b = document.createElement('button');
+  b.textContent = label;
+  b.onclick = () => onClick(b);
+  return b;
+};
+const section = (title, children) => {
+  const h = document.createElement('h4'); h.textContent = title; panel.appendChild(h);
+  const row = document.createElement('div'); row.className = 'row';
+  children.forEach((c) => row.appendChild(c));
+  panel.appendChild(row);
+  return row;
+};
+const waitReady = setInterval(() => {
+  if (!window.api || !window.api.isReady()) return;
+  clearInterval(waitReady);
+  status.textContent = `节点 ${api.dumpHierarchy().length} · 动画 ${api.listAnimations().length} · 开关 ${api.listSwitches().length}`;
+  build();
+}, 200);
+
+function build() {
+  // 车漆
+  section('车漆（4 套官方参数）', api.listPaints().map((p) =>
+    btn(p.name, (b) => {
+      [...b.parentElement.children].forEach((x) => x.classList.remove('on'));
+      b.classList.add('on'); api.setPaint(p.index);
+    })));
+
+  // 动作
+  section('车门 / 尾门 / 车窗 / 车轮', [
+    btn('四门开', () => api.setDoor(true)),
+    btn('四门关', () => api.setDoor(false)),
+    btn('后备箱开', () => api.setTrunk(true)),
+    btn('后备箱关', () => api.setTrunk(false)),
+    btn('车窗开', () => api.setWindow(true)),
+    btn('车窗关', () => api.setWindow(false)),
+    btn('车轮转', (b) => { const on = !b.classList.contains('on'); b.classList.toggle('on', on); api.setWheel(on); }),
+  ]);
+
+  // 灯光
+  section('灯光', [
+    btn('开灯', (b) => { b.classList.add('on'); b.nextElementSibling.classList.remove('on'); api.setLight(true); }),
+    btn('关灯', (b) => { b.classList.add('on'); b.previousElementSibling.classList.remove('on'); api.setLight(false); }),
+  ]);
+
+  // 配置类
+  section('内饰配色', [
+    btn('棕色', (b) => pick(b, 'setInterior', 'brown')),
+    btn('黑色', (b) => pick(b, 'setInterior', 'black')),
+    btn('紫色(inner_zise)', (b) => pick(b, 'setInterior', 'zise')),
+  ]);
+  section('座椅布局', [
+    btn('5 座', (b) => pick(b, 'setSeats', '5')),
+    btn('7 座', (b) => pick(b, 'setSeats', '7')),
+  ]);
+  section('车顶', [
+    btn('黑车顶', (b) => pick(b, 'setRoof', 'black')),
+    btn('车漆车顶', (b) => pick(b, 'setRoof', 'body')),
+  ]);
+  section('轮毂 / 驱动 / 配置', [
+    btn('轮毂1', (b) => pick(b, 'setWheelStyle', '1')),
+    btn('轮毂2', (b) => pick(b, 'setWheelStyle', '2')),
+    btn('四驱', (b) => pick(b, 'setDrive', '4wd')),
+    btn('两驱', (b) => pick(b, 'setDrive', '2wd')),
+    btn('高配前装饰', (b) => pick(b, 'setTrim', 'high')),
+    btn('低配前装饰', (b) => pick(b, 'setTrim', 'low')),
+  ]);
+
+  // 展示类
+  section('展示开关', [
+    btn('尺寸线', (b) => { const on = !b.classList.contains('on'); b.classList.toggle('on', on); api.setSizeLine(on); }),
+    btn('卖点热点', (b) => { const on = !b.classList.contains('on'); b.classList.toggle('on', on); api.setHotspots(on); }),
+    btn('一键启动效果', (b) => { const on = !b.classList.contains('on'); b.classList.toggle('on', on); api.setOneKeyStart(on); }),
+    btn('自动旋转', (b) => { const on = !b.classList.contains('on'); b.classList.toggle('on', on); api.setAutoRotate(on); }),
+    btn('线框', (b) => { const on = !b.classList.contains('on'); b.classList.toggle('on', on); api.setWireframe(on); }),
+  ]);
+
+  // 相机
+  section('相机', api.listCameraPresets().map((n) => btn(n, (b) => { pick(b); api.setCameraPreset(n); })));
+
+  // 全部 ModelSwitching 原始组（网页上的每一个切换）
+  section('全部原始开关组', api.listSwitches().map((s) =>
+    btn(`${s.name}${s.materials ? ' ·材质' + s.materials : ''}`, (b) => {
+      const on = !b.classList.contains('on'); b.classList.toggle('on', on);
+      api.applySwitch(s.name, on);
+      status.textContent = `applySwitch("${s.name}", ${on}) → ${on ? '应用' : '撤销'}`;
+    })));
+}
+
+function pick(btnEl, cmd, key) {
+  [...btnEl.parentElement.children].forEach((x) => x.classList.remove('on'));
+  btnEl.classList.add('on');
+  api[cmd](key);
+}
+</script>
+</body>
+</html>

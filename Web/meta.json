@@ -233,28 +233,477 @@
   }
  ],
  "hotspots": 11,
- "switching": [
-  "showActionHotSpot",
-  "HideActionHotSpot",
-  "seat_5zuo",
-  "seat_7zuo",
-  "heicheding",
-  "cheqiding",
-  "yijianqidong",
-  "yijianqidong_huanyuan",
-  "neishi_brown",
-  "neishi_black",
-  "kaideng",
-  "guandeng",
-  "siqu",
-  "fei_siqu",
-  "inner_zise",
-  "lungu1",
-  "lungu2",
-  "changkuangao_chicun_off",
-  "changkuangao_chicun_open",
-  "gaopei_qianzhuangshi",
-  "dipei_qianzhuangshi"
- ],
- "grabbed_at": "2026-12-04T17:56:41.574Z"
+ "switching": {
+  "showActionHotSpot": {
+   "show": [
+    "open_light",
+    "light_point_3"
+   ],
+   "hide": [],
+   "material": []
+  },
+  "HideActionHotSpot": {
+   "show": [],
+   "hide": [
+    "open_light",
+    "light_point_3"
+   ],
+   "material": []
+  },
+  "seat_5zuo": {
+   "show": [],
+   "hide": [
+    "Scene_seat_map_c_7zuo"
+   ],
+   "material": []
+  },
+  "seat_7zuo": {
+   "show": [
+    "Scene_seat_map_c_7zuo"
+   ],
+   "hide": [],
+   "material": []
+  },
+  "heicheding": {
+   "show": [],
+   "hide": [],
+   "material": [
+    {
+     "name": "Scene_car_body_top",
+     "material": "black_plastic"
+    },
+    {
+     "name": "Scene_car_cheqi_or_black_plastic",
+     "material": "black_plastic"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_cheqi_2",
+     "material": "black_plastic"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_weiyi_cheqi_or_black_plastic",
+     "material": "black_plastic"
+    },
+    {
+     "name": "Scene_top_xinglijia_metal_or_black_plastic",
+     "material": "black_plastic"
+    },
+    {
+     "name": "Scene_Dummy003_rf_door_cheqi_2",
+     "material": "black_plastic"
+    },
+    {
+     "name": "Scene_Dummy001_lf_door_cheqi_2",
+     "material": "black_plastic"
+    }
+   ]
+  },
+  "cheqiding": {
+   "show": [],
+   "hide": [],
+   "material": [
+    {
+     "name": "Scene_Dummy005_trunk_weiyi_cheqi_or_black_plastic",
+     "material": "cheqi"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_cheqi_2",
+     "material": "cheqi"
+    },
+    {
+     "name": "Scene_car_body_top",
+     "material": "cheqi"
+    },
+    {
+     "name": "Scene_car_cheqi_or_black_plastic",
+     "material": "cheqi"
+    },
+    {
+     "name": "Scene_top_xinglijia_metal_or_black_plastic",
+     "material": "metal"
+    },
+    {
+     "name": "Scene_Dummy003_rf_door_cheqi_2",
+     "material": "cheqi"
+    },
+    {
+     "name": "Scene_Dummy001_lf_door_cheqi_2",
+     "material": "cheqi"
+    }
+   ]
+  },
+  "yijianqidong": {
+   "show": [],
+   "hide": [],
+   "material": [
+    {
+     "name": "Scene_Dummy006_hub_luntai",
+     "material": "yijianqidong"
+    },
+    {
+     "name": "Scene_Dummy007_hub_luntai_B",
+     "material": "yijianqidong"
+    }
+   ]
+  },
+  "yijianqidong_huanyuan": {
+   "show": [],
+   "hide": [],
+   "material": [
+    {
+     "name": "Scene_Dummy006_hub_luntai",
+     "material": "luntai"
+    },
+    {
+     "name": "Scene_Dummy007_hub_luntai_B",
+     "material": "luntai"
+    }
+   ]
+  },
+  "neishi_brown": {
+   "show": [],
+   "hide": [],
+   "material": [
+    {
+     "name": "Scene_Dummy001_lf_door_map_c",
+     "material": "door_map_c_white"
+    },
+    {
+     "name": "Scene_Dummy002_lr_door_map_c",
+     "material": "door_map_c_white"
+    },
+    {
+     "name": "Scene_Dummy003_rf_door_map_c",
+     "material": "door_map_c_white"
+    },
+    {
+     "name": "Scene_Dummy004_rr_door_map_c",
+     "material": "door_map_c_white"
+    },
+    {
+     "name": "Scene_zhongkong_map_c",
+     "material": "zhongkong_map_c_white"
+    },
+    {
+     "name": "Scene_seat_map_c_5zuo",
+     "material": "seat_map_c_white"
+    },
+    {
+     "name": "Scene_seat_map_c_7zuo",
+     "material": "seat_map_c_white"
+    },
+    {
+     "name": "Scene_neishi_kuangjia_map_c",
+     "material": "inner_kuangjia_map_c_white"
+    }
+   ]
+  },
+  "neishi_black": {
+   "show": [],
+   "hide": [],
+   "material": [
+    {
+     "name": "Scene_Dummy001_lf_door_map_c",
+     "material": "door_map_c_black"
+    },
+    {
+     "name": "Scene_Dummy002_lr_door_map_c",
+     "material": "door_map_c_black"
+    },
+    {
+     "name": "Scene_zhongkong_map_c",
+     "material": "zhongkong_map_c_black"
+    },
+    {
+     "name": "Scene_seat_map_c_5zuo",
+     "material": "seat_map_c_black"
+    },
+    {
+     "name": "Scene_seat_map_c_7zuo",
+     "material": "seat_map_c_black"
+    },
+    {
+     "name": "Scene_neishi_kuangjia_map_c",
+     "material": "inner_kuangjia_map_c"
+    },
+    {
+     "name": "Scene_Dummy003_rf_door_map_c",
+     "material": "door_map_c_black"
+    },
+    {
+     "name": "Scene_Dummy004_rr_door_map_c",
+     "material": "door_map_c_black"
+    }
+   ]
+  },
+  "kaideng": {
+   "show": [],
+   "hide": [
+    "Scene_qiandadeng_glass"
+   ],
+   "material": [
+    {
+     "name": "Scene_Dummy005_trunk_wd_red_plastic",
+     "material": "kaideng_xiaoguo"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_wd_dengkezi",
+     "material": "kaideng_glass"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_wd_yakeli_bantouming",
+     "material": "kaideng_xiaoguo"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_chepai_map_c",
+     "material": "light_map_c_kaideng"
+    },
+    {
+     "name": "Scene_wd_dengkezi_laoshichucuo",
+     "material": "kaideng_glass"
+    },
+    {
+     "name": "Scene_wd_red_plastic_chucuo",
+     "material": "kaideng_xiaoguo"
+    },
+    {
+     "name": "Scene_wd_yakeli_bantouming_chucuo",
+     "material": "kaideng_xiaoguo"
+    }
+   ]
+  },
+  "guandeng": {
+   "show": [
+    "Scene_qiandadeng_glass"
+   ],
+   "hide": [],
+   "material": [
+    {
+     "name": "Scene_Dummy005_trunk_wd_dengkezi",
+     "material": "headlight_glass"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_wd_red_plastic",
+     "material": "red_plastic"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_wd_yakeli_bantouming",
+     "material": "yakeli_bantouming"
+    },
+    {
+     "name": "Scene_Dummy005_trunk_chepai_map_c",
+     "material": "light_map_c"
+    },
+    {
+     "name": "Scene_wd_dengkezi_laoshichucuo",
+     "material": "headlight_glass"
+    },
+    {
+     "name": "Scene_wd_red_plastic_chucuo",
+     "material": "red_plastic"
+    },
+    {
+     "name": "Scene_wd_yakeli_bantouming_chucuo",
+     "material": "yakeli_bantouming"
+    }
+   ]
+  },
+  "siqu": {
+   "show": [
+    "Scene_Dummy005_trunk_metal_AWD"
+   ],
+   "hide": [],
+   "material": []
+  },
+  "fei_siqu": {
+   "show": [],
+   "hide": [
+    "Scene_Dummy005_trunk_metal_AWD"
+   ],
+   "material": []
+  },
+  "inner_zise": {
+   "show": [],
+   "hide": [],
+   "material": [
+    {
+     "name": "Scene_Dummy001_lf_door_map_c",
+     "material": "door_map_c_zise"
+    },
+    {
+     "name": "Scene_Dummy002_lr_door_map_c",
+     "material": "door_map_c_zise"
+    },
+    {
+     "name": "Scene_Dummy003_rf_door_map_c",
+     "material": "door_map_c_zise"
+    },
+    {
+     "name": "Scene_Dummy004_rr_door_map_c",
+     "material": "door_map_c_zise"
+    },
+    {
+     "name": "Scene_neishi_tietu_map_c",
+     "material": "inner_map_c_zise"
+    },
+    {
+     "name": "Scene_seat_map_c_7zuo",
+     "material": "seat_map_c_zise"
+    },
+    {
+     "name": "Scene_seat_map_c_wuzuo",
+     "material": "seat_map_c_zise"
+    },
+    {
+     "name": "Scene_inner_metal_bianse",
+     "material": "fense_metal"
+    }
+   ]
+  },
+  "lungu1": {
+   "show": [],
+   "hide": [],
+   "material": []
+  },
+  "lungu2": {
+   "show": [],
+   "hide": [],
+   "material": []
+  },
+  "changkuangao_chicun_off": {
+   "show": [],
+   "hide": [
+    "size-right",
+    "size-left",
+    "size-front",
+    "size-back",
+    "Scene_34_car_size_map_c",
+    "Scene_34_car_size_map_c_1",
+    "Scene_34_car_size_map_c_2",
+    "Scene_34_car_size_map_g",
+    "Scene_34_car_size_map_g_2",
+    "Scene_34_car_size_map_g_1",
+    "Scene_34_car_size_map_k",
+    "Scene_34_car_size_map_k_2",
+    "Scene_34_car_size_map_k_1",
+    "Scene_34_car_size_map_z",
+    "Scene_34_car_size_map_z_1",
+    "Scene_34_car_size_map_z_2"
+   ],
+   "material": []
+  },
+  "changkuangao_chicun_open": {
+   "show": [
+    "size-right",
+    "size-left",
+    "size-front",
+    "size-back",
+    "Scene_34_car_size_map_c",
+    "Scene_34_car_size_map_c_1",
+    "Scene_34_car_size_map_c_2",
+    "Scene_34_car_size_map_g",
+    "Scene_34_car_size_map_g_1",
+    "Scene_34_car_size_map_g_2",
+    "Scene_34_car_size_map_k",
+    "Scene_34_car_size_map_k_1",
+    "Scene_34_car_size_map_k_2",
+    "Scene_34_car_size_map_z",
+    "Scene_34_car_size_map_z_1",
+    "Scene_34_car_size_map_z_2"
+   ],
+   "hide": [],
+   "material": []
+  },
+  "gaopei_qianzhuangshi": {
+   "show": [
+    "Scene_qianbaowei_dengdai",
+    "Scene_qiangeshan_metal_1",
+    "Scene_qiangeshan_black_plastic",
+    "Scene_qiangeshan_logo_zi",
+    "Scene_qiangeshan_black_plastic_1"
+   ],
+   "hide": [
+    "Scene_9X_peijian_plastic_dipei"
+   ],
+   "material": []
+  },
+  "dipei_qianzhuangshi": {
+   "show": [
+    "Scene_9X_peijian_plastic_dipei"
+   ],
+   "hide": [
+    "Scene_qianbaowei_dengdai",
+    "Scene_qiangeshan_metal_1",
+    "Scene_qiangeshan_black_plastic",
+    "Scene_qiangeshan_logo_zi",
+    "Scene_qiangeshan_black_plastic_1"
+   ],
+   "material": []
+  }
+ },
+ "grabbed_at": "2026-12-04T17:56:41.574Z",
+ "animationsFull": [],
+ "cameraHints": {
+  "note": "单位为厘米, 引擎原始 pose",
+  "freeCam": {
+   "target": [
+    0,
+    100,
+    0
+   ],
+   "azimuth": 0.785,
+   "polar": 1.57,
+   "distance": 1500
+  }
+ },
+ "render": {
+  "renderer": {
+   "antialias": true,
+   "precision": "highp",
+   "alpha": true,
+   "preserveDrawingBuffer": true,
+   "pixelRatioCap": 2
+  },
+  "toneMapping": "ACESFilmic(4)",
+  "toneMappingExposure": 1,
+  "physicallyCorrectLights": true,
+  "lights": [
+   {
+    "type": "HemisphereLight",
+    "color": "#ffffff",
+    "groundColor": "#212121",
+    "intensity": 0.8,
+    "position": {
+     "x": 0,
+     "y": 1,
+     "z": 0
+    }
+   }
+  ],
+  "environment": {
+   "file": "textures/env.hdr",
+   "method": "PMREMGenerator.fromEquirectangular",
+   "applyTo": "scene.environment"
+  },
+  "camera": {
+   "fov": 25,
+   "near": 50,
+   "far": 500000,
+   "orbitMinDistance": 550,
+   "maxPolarAngle": 1.6,
+   "minPolarAngle": 0
+  },
+  "background": null,
+  "encoding": "sRGBEncoding",
+  "postprocessing": {
+   "bokehEnable": false,
+   "note": "Fontre 的 bokeh 后处理默认关闭"
+  }
+ },
+ "integrity": {
+  "modelRaw": "Byte-identical to the GLB inside model.ftrm (no re-encode, Draco kept)",
+  "geometryFingerprintUnchanged": true,
+  "textures": "copied byte-for-byte from assets/texture/",
+  "added": "materials / images(DDS-free PNG/JPG as authored) / extras flags / 7 light-dup nodes (share same mesh index)"
+ }
 }
