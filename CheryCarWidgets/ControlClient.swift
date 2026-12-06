@@ -484,7 +484,11 @@ enum WidgetCarClient {
             if k.contains("Seat"), stringify(v) == "65535" { continue }
             mapped[k] = v
         }
-        if let avg = body[K.avgFuel] { mapped[K.averageFuel] = avg }
+        let primary = Double(stringify(body[K.averageFuel]))
+        if primary == nil || primary?.isFinite == false || (primary ?? 0) <= 0,
+           let avg = Double(stringify(body[K.avgFuel])), avg.isFinite, avg > 0 {
+            mapped[K.averageFuel] = body[K.avgFuel]
+        }
         return mapped
     }
 

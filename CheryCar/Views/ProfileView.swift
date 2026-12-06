@@ -26,13 +26,19 @@ struct ProfileView: View {
     @State private var updateToastTick = 0
     @AppStorage("app.driverName") private var driverName = ""
 
+    private var modelLine: String {
+        if let model = store.session?.modelLine, !model.isEmpty { return model }
+        if let name = store.session?.carName, !name.isEmpty { return name }
+        return "—"
+    }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 ownerHead
                     .entrance(0)
                 groupCard("车辆信息") {
-                    StatusRow(label: "车型", value: "艾瑞泽 8 高能版 2.0T")
+                    StatusRow(label: "车型", value: modelLine)
                     rowDivider
                     StatusRow(label: "车名", value: store.session?.carName ?? "-")
                     rowDivider
