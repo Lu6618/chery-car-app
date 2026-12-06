@@ -948,16 +948,32 @@ struct WidgetView: View {
         }
     }
 
-    /// 小号宽格（v143）：与中/大号文字格同底同语言（灰底圆角 12），
-    /// 改横排图标 + 文字、高 40、整格可点；忙碌呈现与 controlCell
-    /// 同口径（转圈 + 「执行中」+ 降亮、几何不变）
+    private func actionTint(_ busy: Bool) -> Color {
+        guard busy else { return ink }
+        return largeDark ? Color(red: 0.49, green: 0.92, blue: 0.86) : cockpitTeal
+    }
+
+    private func actionSurface(busy: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return shape
+            .fill(largeDark ? Color.white.opacity(reduceTransparency ? 0.19 : 0.11)
+                            : Color.white.opacity(reduceTransparency ? 0.95 : 0.57))
+            .overlay {
+                if busy { shape.fill(cockpitTeal.opacity(largeDark ? 0.42 : 0.22)) }
+            }
+            .overlay {
+                shape.strokeBorder(busy ? actionTint(true).opacity(0.35)
+                                         : Color.white.opacity(largeDark ? 0.18 : 0.8), lineWidth: 0.8)
+            }
+    }
+
     private func wideCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, intent: I) -> some View {
         Button(intent: intent) {
             HStack(spacing: 6) {
                 if busy {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(ink)
+                        .tint(actionTint(busy))
                     Text("执行中")
                         .font(.system(size: 12, weight: .medium))
                 } else {
@@ -968,61 +984,50 @@ struct WidgetView: View {
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(ink)
-            .opacity(busy ? 0.65 : 1)
+            .foregroundStyle(actionTint(busy))
             .frame(maxWidth: .infinity)
             .frame(height: 40)
-            .background { frostedTile() }
+            .background { actionSurface(busy: busy) }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WidgetActionPressStyle())
     }
 
-    /// 大号按钮格（v205 参考图）：图标在上、文字在下，格底
-    /// 跟随大号外观（浅白格 / 深深格）；图标色 = 浅蓝 / 深
-    /// 白，文字恒主色。忙碌呈现与 controlCell 同口径（转圈
-    /// + 「执行中」+ 降亮、几何不变）
     private func largeCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, intent: I) -> some View {
         Button(intent: intent) {
             VStack(spacing: 5) {
                 if busy {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(largeInk)
+                        .tint(actionTint(busy))
                         .frame(height: 22)
                     Text("执行中")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(largeInk)
                 } else {
                     Image(systemName: icon)
                         .font(.system(size: 21, weight: .light))
-                        .foregroundStyle(largeDark ? largeInk : largeAccent)
                         .frame(height: 22)
                     Text(label)
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(largeInk)
                         .lineLimit(1)
                 }
             }
-            .opacity(busy ? 0.65 : 1)
+            .foregroundStyle(actionTint(busy))
             .frame(maxWidth: .infinity)
             .padding(.vertical, 6)
-            .background { frostedTile() }
+            .background { actionSurface(busy: busy) }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WidgetActionPressStyle())
     }
 
-    /// 单格：busy 时图标位换不定式 ProgressView 转圈（小组件里能真正动起来
-    /// 的呈现）、文案换「执行中」、整体降亮——点没点到一眼可见；几何与
-    /// 常态完全一致（同内边距 / 圆角 / 底色深度只微调），不跳版。
     private func controlCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, compact: Bool = false, intent: I) -> some View {
         Button(intent: intent) {
             VStack(spacing: 2) {
                 if busy {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(cockpitTeal)
+                        .tint(actionTint(busy))
                         .frame(height: 13)
                     Text("执行中")
                         .font(.system(size: 10))
@@ -1033,19 +1038,27 @@ struct WidgetView: View {
                         .font(.system(size: 10))
                 }
             }
-            .foregroundStyle(cockpitTeal)
-            .opacity(busy ? 0.65 : 1)
+            .foregroundStyle(actionTint(busy))
             .frame(maxWidth: .infinity)
             .frame(height: compact ? 31 : 35)
-            .background {
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(red: 0.69, green: 0.85, blue: 0.84))
-                    .shadow(color: .black.opacity(reduceTransparency ? 0 : 0.055), radius: 2, y: 1)
-            }
+            .background { actionSurface(busy: busy) }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WidgetActionPressStyle())
     }
 
+}
+
+private struct WidgetActionPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay {
+                if configuration.isPressed {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color(red: 0.16, green: 0.58, blue: 0.53).opacity(0.20))
+                        .allowsHitTesting(false)
+                }
+            }
+    }
 }
 
 // MARK: - Widget 定义
