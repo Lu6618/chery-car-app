@@ -544,7 +544,10 @@ enum DkProbe {
             ])
             out += "\n--- op 01 enableVirtualkey（建记录） ---\n"
             let r01 = await healedSend(op: "01", plainParams: p01)
-            summary.append("op 01: code \(r01.code.map(String.init) ?? "-")")
+            let op01Bound = r01.code == 1020
+            summary.append(op01Bound
+                ? "op 01: code 1020（VIN 已绑定，无新记录）"
+                : "op 01: code \(r01.code.map(String.init) ?? "-")")
             if let plain = r01.resDataPlain,
                let pd = plain.data(using: .utf8),
                let obj = try? JSONSerialization.jsonObject(with: pd) as? [String: Any],
@@ -564,7 +567,9 @@ enum DkProbe {
                 kcSave(rec, account: kcRecord)
                 out += "\n[钥匙记录已落盘：keyId \(rec.keyId)，vckInfo 到期 \(fmtDate(rec.vckExpiry))]"
             } else {
-                out += "\n[op 01 未解析出 keyId（见上方原始响应），op 64 将跳过]"
+                out += op01Bound
+                    ? "\n[服务端报告该 VIN 已绑定，但响应未提供 keyId/encKey；不能据此解包或下载证书。保持探针身份，先检查该 VIN 对应的钥匙记录状态，不要重置身份重复申请。]"
+                    : "\n[op 01 未解析出 keyId（见上方原始响应），op 64 将跳过]"
             }
         }
 
@@ -596,7 +601,13 @@ enum DkProbe {
         ])
         out += "\n--- op 62 issueKeyCertificate（签发） ---\n"
         let r62 = await healedSend(op: "62", plainParams: p62)
-        summary.append("op 62: code \(r62.code.map(String.init) ?? "-")")
+        let op62Bound = r62.code == 1020
+        summary.append(op62Bound
+            ? "op 62: code 1020（服务端报告 VIN 已绑定，未取得证书）"
+            : "op 62: code \(r62.code.map(String.init) ?? "-")")
+        if op01Bound || op62Bound {
+            out += "\n[绑定状态提示：1020 只表明响应报告 VIN 已绑定；没有返回 keyId 或证书，无法确认绑定到哪个账号或设备，也不代表领证成功。]"
+        }
 
         // op 64：下载证书（补发/重下）——parameters 按 SDK 静态
         // 实证的 {vin, deviceCsr} 构造、字段名用 iOS 方言并带
