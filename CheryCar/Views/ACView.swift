@@ -216,19 +216,7 @@ struct ACControlCard: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color.bg0.opacity(0.88))
-                    .background(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.hairline, lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.14), radius: 12, y: 5)
+            .frostedPanel(radius: 22)
             if let hint = placeholderHint {
                 PhaseFeedbackLine(kind: .note, text: hint)
                     .padding(.top, 10)

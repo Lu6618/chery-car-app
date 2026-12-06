@@ -362,7 +362,7 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
-            .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
+            .frostedPanel(radius: 18)
             .overlay(RoundedRectangle(cornerRadius: 18)
                 .strokeBorder(active ? Color.mint : Color.hairline,
                               lineWidth: active ? 1.5 : 1))
@@ -530,8 +530,7 @@ struct SettingsView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+            .frostedPanel(radius: 20)
             .contentShape(RoundedRectangle(cornerRadius: 20))
         }
         .buttonStyle(PressableButtonStyle())
@@ -627,7 +626,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            .frostedPanel(radius: 12)
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(selected ? Color.mint.opacity(0.55) : Color.hairline,
                               lineWidth: 1))
@@ -678,7 +677,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            .frostedPanel(radius: 12)
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(selected ? Color.mint.opacity(0.55) : Color.hairline,
                               lineWidth: 1))
@@ -857,8 +856,7 @@ struct SettingsView: View {
         .foregroundStyle(Color.softWhite)
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 12)
     }
 
     private func dialogHint(_ kind: InputDialogKind) -> String {
@@ -1416,7 +1414,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            .frostedPanel(radius: 12)
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(selected ? Color.mint.opacity(0.55) : Color.hairline,
                               lineWidth: 1))
@@ -1686,8 +1684,7 @@ struct SettingsView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 16)
     }
 }
 

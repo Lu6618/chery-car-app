@@ -399,16 +399,17 @@ func sunroofText(_ store: AppStore) -> String {
 /// 入场动画：轻微上移 + 淡入，按 index 交错
 struct Entrance: ViewModifier {
     let index: Int
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var shown = false
 
     func body(content: Content) -> some View {
         content
-            .opacity(shown ? 1 : 0)
-            .offset(y: shown ? 0 : 10)
+            .opacity(shown || reduceMotion ? 1 : 0)
+            .offset(y: shown || reduceMotion ? 0 : 6)
             .onAppear {
                 // v48 提速：入场动画从 0.5s/每级 0.06 延迟收紧到 0.32s/0.035——
                 // 旧参数下按钮在位移动画中跟手偏移，点不准也显得反应慢
-                withAnimation(.easeOut(duration: 0.32).delay(Double(index) * 0.035)) {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22).delay(Double(min(index, 4)) * 0.025)) {
                     shown = true
                 }
             }
@@ -419,16 +420,46 @@ extension View {
     func entrance(_ index: Int) -> some View {
         modifier(Entrance(index: index))
     }
+
+    /// Content surfaces use one blur layer, not a stack of native glass effects.
+    func frostedPanel<S: InsettableShape>(in shape: S) -> some View {
+        modifier(FrostedPanel(shape: shape))
+    }
+
+    func frostedPanel(radius: CGFloat) -> some View {
+        frostedPanel(in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+    }
+}
+
+private struct FrostedPanel<S: InsettableShape>: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    let shape: S
+
+    func body(content: Content) -> some View {
+        content.background {
+            if reduceTransparency {
+                shape.fill(Color.bg1)
+            } else {
+                shape.fill(.thinMaterial)
+                    .overlay { shape.fill(Color.tile.opacity(0.76)) }
+            }
+        }
+        .overlay {
+            shape.strokeBorder(Color.hairline, lineWidth: 1)
+                .allowsHitTesting(false)
+        }
+    }
 }
 
 /// 按压反馈：轻微缩放 + 亮度变化（对齐规格「点击按钮轻微缩放、亮度变化」）
 struct PressableButtonStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var scale: CGFloat = 0.96
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? scale : 1)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? scale : 1)
             .brightness(configuration.isPressed ? 0.18 : 0)
-            .animation(.spring(response: 0.28, dampingFraction: 0.75), value: configuration.isPressed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: configuration.isPressed)
             .sensoryFeedback(trigger: configuration.isPressed) { _, pressed in
                 // 全 App 按钮/选项统一点击反馈：按下瞬间轻震一次（Lu v44）
                 pressed ? .impact(flexibility: .solid, intensity: 0.5) : nil
@@ -498,8 +529,12 @@ struct RollingNumber: View {
 /// 玻璃圆盘（v167 降版适配）：iOS 26 用原生液态玻璃，
 /// 以下系统回退 ultraThinMaterial 圆盘（视觉接近、命中区不变）
 private struct GlassDisc: ViewModifier {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+
     func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
+        if reduceTransparency {
+            content.frostedPanel(in: Circle())
+        } else if #available(iOS 26.0, *) {
             content.glassEffect(.regular.interactive(), in: .circle)
         } else {
             content.background(.ultraThinMaterial, in: Circle())

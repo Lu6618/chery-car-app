@@ -14,6 +14,7 @@ enum ShellPage {
 struct MainShellView: View {
     @EnvironmentObject private var store: AppStore
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     // 订阅背景色存储：用户改色时壳层重绘，整棵页面树的自适应前景 token 随之翻转
     @AppStorage("app.bgChoice") private var bgChoice = BgChoice.graphite.rawValue
     @AppStorage("app.bgCustomHex") private var bgCustomHex = "#8FB8DD"
@@ -25,7 +26,8 @@ struct MainShellView: View {
             // 重载，返回时必然卡一下。现在首页一直在底层、子页盖在上面，返回即显；
             // 被盖住时 isActive=false 暂停 3D 渲染，不白烧 GPU。旋转位置、俯视状态、
             // 开场动画也不再因切页重置。
-            HomeView(go: navigate, isActive: page == .home)
+            HomeView(go: navigate, isActive: page == .home && scenePhase == .active)
+                .accessibilityHidden(page != .home)
             if page != .home {
                 ZStack {
                     AppBackground()
@@ -61,8 +63,8 @@ struct MainShellView: View {
                     .zIndex(2)
             }
         }
-        .animation(.easeInOut(duration: 0.2), value: page)
-        .animation(.easeInOut(duration: 0.18), value: store.pendingConfirm == nil)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: page)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: store.pendingConfirm == nil)
         .simultaneousGesture(backSwipe)
         .sheet(isPresented: $store.pinSheetPresented, onDismiss: { store.cancelPin() }) {
             PinSheet()
@@ -160,7 +162,7 @@ struct MainShellView: View {
                 }
             }
             .frame(width: 300)
-            .background(RoundedRectangle(cornerRadius: 22, style: .continuous).fill(Color.bg1))
+            .frostedPanel(radius: 22)
             .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
                 .strokeBorder(Color.hairline, lineWidth: 1))
             .shadow(color: .black.opacity(0.35), radius: 24, y: 10)

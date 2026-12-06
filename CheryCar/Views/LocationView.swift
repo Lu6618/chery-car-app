@@ -139,7 +139,7 @@ struct LocationView: View {
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(follow.isActive ? Color.mint : Color.softWhite)
                 .frame(width: 44, height: 44)
-                .background(Circle().fill(Color.tile.opacity(0.92)))
+                .frostedPanel(in: Circle())
                 .overlay(Circle().strokeBorder(Color.hairline, lineWidth: 1))
                 .shadow(color: .black.opacity(0.25), radius: 6, y: 2)
         }
@@ -182,7 +182,7 @@ struct LocationView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, minHeight: 84, maxHeight: 84, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+        .frostedPanel(radius: 14)
     }
 
     private func actionModule(icon: String, title: String, sub: String, action: @escaping () -> Void) -> some View {
@@ -203,7 +203,7 @@ struct LocationView: View {
             .padding(.horizontal, 10)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 84, maxHeight: 84, alignment: .topLeading)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+            .frostedPanel(radius: 14)
             .contentShape(RoundedRectangle(cornerRadius: 14))
         }
         .buttonStyle(PressableButtonStyle())

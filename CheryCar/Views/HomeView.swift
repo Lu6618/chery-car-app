@@ -6,6 +6,7 @@ import CoreLocation
 /// → 执行反馈 → 主控制区（左启动 / 中大圆解锁 / 右闪灯鸣笛）。
 /// 所有数据来自真实状态接口；控制走 A 线（门锁命令字段 + PIN 流程）。
 struct HomeView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @EnvironmentObject private var store: AppStore
     let go: (ShellPage) -> Void
     /// 首页是否在最前（v50 壳层常驻）：被子页盖住时透传给展示区暂停 3D 渲染
@@ -223,8 +224,7 @@ struct HomeView: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
-                .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hairline, lineWidth: 1))
+                .frostedPanel(radius: 14)
                 .contentShape(RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(PressableButtonStyle())
@@ -262,8 +262,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 12)
     }
 
     // MARK: 更新小提示（v166）
@@ -292,8 +291,7 @@ struct HomeView: View {
             }
             .padding(.horizontal, 14)
             .frame(height: 36)
-            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.tile))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.hairline, lineWidth: 1))
+            .frostedPanel(radius: 12)
             .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(PressableButtonStyle())
@@ -375,8 +373,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 14)
     }
 
     private func tireCell(_ label: String, kpaKey: String, barKey: String, tempKey: String) -> some View {
@@ -445,8 +442,7 @@ struct HomeView: View {
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 20)
     }
 
     private var fuelGroup: some View {
@@ -705,8 +701,7 @@ struct HomeView: View {
             // 按钮点按优先于容器点按，且面板开时按钮组已卸载、无冲突
             if acPanel { closeACPanel() }
         }
-        .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 32)
         .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
     }
 
@@ -758,8 +753,7 @@ struct HomeView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 13)
-            .background(RoundedRectangle(cornerRadius: 22).fill(Color.tile))
-            .overlay(RoundedRectangle(cornerRadius: 22).strokeBorder(Color.hairline, lineWidth: 1))
+            .frostedPanel(radius: 22)
             .contentShape(RoundedRectangle(cornerRadius: 22))
         }
         .buttonStyle(PressableButtonStyle())
@@ -832,8 +826,7 @@ struct HomeView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 16)
         // 底座坞与浮岛坞同一套语言（tile 底 + 发丝描边 + 投影）
-        .background(RoundedRectangle(cornerRadius: 32).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 32).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 32)
         .shadow(color: .black.opacity(0.16), radius: 16, y: 8)
     }
 
@@ -915,7 +908,7 @@ struct HomeView: View {
             .init(color: tint.opacity(0), location: 0.38),
             .init(color: tint.opacity(0), location: 1.0),
         ]), center: .center)
-        return TimelineView(.animation(paused: !isActive)) { context in
+        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !isActive || reduceMotion)) { context in
             let angle = context.date.timeIntervalSinceReferenceDate
                 .truncatingRemainder(dividingBy: 3.5) / 3.5 * 360
             ZStack {
@@ -928,7 +921,7 @@ struct HomeView: View {
                     .stroke(grad, lineWidth: 2.5)
             }
             .frame(width: 94, height: 94)
-            .rotationEffect(.degrees(angle))
+            .rotationEffect(.degrees(reduceMotion ? 0 : angle))
         }
         .frame(width: 94, height: 94)
         .allowsHitTesting(false)

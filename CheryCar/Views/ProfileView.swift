@@ -333,7 +333,7 @@ struct ProfileView: View {
             .foregroundStyle(checkinPillColor)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
-            .background(Capsule().fill(Color.tile))
+            .frostedPanel(in: Capsule())
         }
         .buttonStyle(PressableButtonStyle())
     }
@@ -376,7 +376,7 @@ struct ProfileView: View {
                 content()
             }
             .padding(.horizontal, 14)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+            .frostedPanel(radius: 14)
         }
         .padding(.top, 20)
     }
