@@ -179,7 +179,7 @@ enum StspAPI {
             (K.stspApiCode, path),
             (K.appIdKey, appId),
             (K.body, plain),
-            (K.randstr, randomAlnum(32)),
+            (K.randomstr, randomAlnum(32)),
             (K.stspTransationId, appId + fmt.string(from: Date()) + randomDigits(8)),
             (K.timestamp, String(Int64(Date().timeIntervalSince1970 * 1000))),
         ]
