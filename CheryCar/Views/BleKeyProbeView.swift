@@ -8,7 +8,8 @@ import UIKit
 /// 也可点「重置身份」换新），依次发 op 102（版本协商）→
 /// op 00（App-Token 带当前会话 sdk_token 引导、Authorization
 /// 首次空串、从响应头铸 VCK 令牌；落盘令牌未过期则跳过）→
-/// op 01（建钥匙记录；有落盘记录则跳过）→ op 62（申请签发）
+/// op 01（建钥匙记录；有落盘记录则跳过）→ B7（v240 新增：
+/// 本地解 encKey，不连车、不碰配对）→ op 62（申请签发）
 /// → op 64（下载证书），本区只验证「领证」这一步能不能过。
 /// v219 起页面下方加第二区「近车探针（BLE）」：跑 B1–B4
 /// 最小链（扫描 / 连接发现 / 订阅观察 / 只读试探），止步于
@@ -51,7 +52,7 @@ struct BleKeyProbeView: View {
             Text("实验探针：验证领证通道")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
-            Text("本页使用一把探针自有的设备身份（与奇瑞官方 App 里的钥匙互不影响；身份、VCK 令牌与钥匙记录存本机钥匙串，再次打开自动复用），按官方 iOS SDK 的抓包定版头组向奇瑞 DKtrans 服务申请数字钥匙证书：先 op 102 版本协商，op 00 由 App-Token 携带当前会话 sdk_token 引导（Authorization 首次为空）、从响应头铸出 VCK 令牌（落盘令牌未过期可跳过），然后建钥匙记录、申请签发、下载证书。本区只验证「领证」这一步能不能过；蓝牙近车探针在本页下方第二区。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
+            Text("本页使用一把探针自有的设备身份（与奇瑞官方 App 里的钥匙互不影响；身份、VCK 令牌与钥匙记录存本机钥匙串，再次打开自动复用），按官方 iOS SDK 的抓包定版头组向奇瑞 DKtrans 服务申请数字钥匙证书：先 op 102 版本协商，op 00 由 App-Token 携带当前会话 sdk_token 引导（Authorization 首次为空）、从响应头铸出 VCK 令牌（落盘令牌未过期可跳过），然后建钥匙记录、本地解一次 encKey（B7，不连车）、申请签发、下载证书。本区只验证「领证」这一步能不能过；蓝牙近车探针在本页下方第二区。每次调用的服务端原始响应会完整显示在下方，截图发回即可判读。")
                 .font(.system(size: 13))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(4)
@@ -167,7 +168,7 @@ struct BleKeyProbeView: View {
             .buttonStyle(PressableButtonStyle())
             .disabled(running || missingPrecondition != nil)
             .opacity(missingPrecondition != nil ? 0.45 : 1)
-            Text("探针链依次发 op 102（版本协商）→ op 00（取令牌，落盘令牌未过期则跳过）→ op 01（建钥匙记录，有落盘记录则跳过）→ op 62（申请签发）→ op 64（下载证书）；头组为 iOS 抓包定版：App-Token 全链带当前会话 sdk_token，Authorization 首次为空、VCK 令牌从 op 00 响应头铸出后逐字回放、滚动换用，任一步回 999 会自动重铸令牌重试一次。")
+            Text("探针链依次发 op 102（版本协商）→ op 00（取令牌，落盘令牌未过期则跳过）→ op 01（建钥匙记录，落盘记录未过期则跳过、过期自动续领）→ B7 本地解 encKey（三种 RSA 填充逐个试 + 候选密钥 CMAC 判定，只出结论、不连车不碰配对）→ op 62（申请签发）→ op 64（下载证书）；头组为 iOS 抓包定版：App-Token 全链带当前会话 sdk_token，Authorization 首次为空、VCK 令牌从 op 00 响应头铸出后逐字回放、滚动换用，任一步回 999 会自动重铸令牌重试一次。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(3)

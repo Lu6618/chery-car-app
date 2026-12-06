@@ -100,6 +100,20 @@ import UIKit
 ///   vinNo}（keyId 取 op 01 记录——本次新建或落盘复用），
 ///   原始响应完整回显。链尾加一行小结（每步 code + keyId
 ///   + 令牌到期）方便截图判读。
+/// · v240：链内 op 01 记录落盘后新增 B7「encKey 解包」步
+///   （规格 unwrap-probe-spec-2026-12-06.md）：纯本地运算——
+///   用落盘身份的 RSA 私钥对钥匙记录 encKey 封装里的 256B
+///   OCTET STRING 依次试 SecKeyCreateDecryptedData 的
+///   PKCS#1 v1.5 / OAEP-SHA1 / OAEP-SHA256 三种填充，解出
+///   明文后按离线脚本 encKey-unwrap.mjs 的 keyCandidates
+///   口径派生候选对称密钥，并以 AES-CMAC 对尾 16B 做判定
+///   （msg = 头 15B + DER 体）。三填充全灭则走公钥 raw 核对
+///   分支（classify 同构）报告块形态。日志只出结论（填充名/
+///   明文长度与头 16B/候选名/CMAC 命中），绝不输出私钥或
+///   尝试导出 d；本步不连车、不碰配对、不发网络请求。另：
+///   落盘记录复用条件补 vckInfo 过期判定——已过期的记录
+///   不再复用，本链重跑 op 01 续领后再解包（此前只判身份
+///   与 VIN，过期记录会被误复用）。
 ///
 /// 头组逐项（v217 起 = iOS 抓包定版，op 102/00/01/62 同
 /// 形态）：Content-Type=application/json、User-Agent=
@@ -381,7 +395,7 @@ enum DkProbe {
         return f.string(from: d)
     }
 
-    // MARK: - 探针主流程：op 102 →（op 00 铸令牌）→（op 01 建记录）→ op 62 → op 64
+    // MARK: - 探针主流程：op 102 →（op 00 铸令牌）→（op 01 建记录）→ B7 解包 → op 62 → op 64
 
     /// 铸出的 VCK 令牌落盘（滚动换用/重铸时统一走这里）
     private static func persistToken(_ token: String, sdk: String) {
@@ -504,15 +518,25 @@ enum DkProbe {
             summary.append(ok ? "op 00: 已现铸新令牌" : "op 00: 未铸出")
         }
 
-        // 记录步：落盘记录（同身份 + 同 VIN）可复用则跳过 op 01，
-        // keyId 直接供 op 62/64；否则打 op 01 新建并落盘
+        // 记录步：落盘记录（同身份 + 同 VIN + vckInfo 未过期）
+        // 可复用则跳过 op 01，keyId 直接供 op 62/64；否则打
+        // op 01 新建并落盘（v240 补过期判定：已过期的记录
+        // 不复用，本链重跑 op 01 续领，B7 解的才是有效记录）
         var record: KeyRecord?
-        if let storedRec = storedRecord, storedRec.deviceId == id.deviceId, storedRec.vin == session.vin {
+        let storedRecFresh = storedRecord.flatMap { rec -> KeyRecord? in
+            guard rec.deviceId == id.deviceId, rec.vin == session.vin,
+                  let exp = rec.vckExpiry, exp.timeIntervalSinceNow > 60 else { return nil }
+            return rec
+        }
+        if let storedRec = storedRecFresh {
             record = storedRec
             out += "\n--- op 01 enableVirtualkey（建记录） ---\n"
             out += "[复用落盘钥匙记录：keyId \(storedRec.keyId)，vckInfo 到期 \(fmtDate(storedRec.vckExpiry))，本链跳过 op 01]\n"
             summary.append("op 01: 复用落盘记录（跳过）")
         } else {
+            if let stale = storedRecord, stale.deviceId == id.deviceId, stale.vin == session.vin {
+                out += "\n[落盘钥匙记录已过期（vckInfo 到期 \(fmtDate(stale.vckExpiry))），本链重跑 op 01 续领]\n"
+            }
             let p01 = orderedJSON([
                 ("brand", "iPhone"), ("deviceId", id.deviceId), ("model", model),
                 ("system", system), ("taUUID", taUUID), ("teeUUID", id.teeUUID),
@@ -542,6 +566,18 @@ enum DkProbe {
             } else {
                 out += "\n[op 01 未解析出 keyId（见上方原始响应），op 64 将跳过]"
             }
+        }
+
+        // B7：encKey 解包（v240 新增，纯本地：不连车、不碰
+        // 配对、不发网络请求；规格 unwrap-probe-spec-2026-12-06.md）
+        out += "\n--- B7 encKey 解包（本地运算） ---\n"
+        if let record {
+            let b7 = runUnwrap(record: record, identity: id)
+            out += b7.text
+            summary.append("B7: \(b7.verdict)")
+        } else {
+            out += "[跳过：无可用钥匙记录（op 01 未建出且无落盘记录），无 encKey 可解]\n"
+            summary.append("B7: 跳过（无记录）")
         }
 
         // CSR（op 62/64 共用同一把 EC 密钥生成）
@@ -584,6 +620,288 @@ enum DkProbe {
         out += summary.joined(separator: " · ")
         out += "\nkeyId: \(record?.keyId ?? "-") · VCK 令牌到期: \(tokenExp) · vckInfo 到期: \(fmtDate(record?.vckExpiry))"
         return out
+    }
+
+    // MARK: - B7：encKey 解包（v240 新增；离线脚本 encKey-unwrap.mjs 的同构移植）
+
+    /// B7 结果：展示文本 + 小结用的一行结论
+    private struct UnwrapResult {
+        var text: String
+        var verdict: String
+    }
+
+    /// 解析出的 encKey 封装（与脚本 parseEnvelope 同构）
+    private struct EncEnvelope {
+        var total: Int
+        var header: Data        // 头 15B
+        var magic: String       // 头前 6B ASCII（期望 "INGEEK"）
+        var derStart: Int
+        var derEnd: Int         // DER SEQUENCE 结束偏移（= 尾起点）
+        var tail: Data          // DER 之后的全部字节（期望 16B）
+        var items: [(tag: UInt8, content: Data)]
+        var rsaBlock: Data?     // 首个 len=256 的 OCTET STRING(0x04)
+        var cmacMessage: Data   // 头 15B + DER 全体（= 封装去掉尾）
+    }
+
+    /// DER 长度字段读取（短/长格式），返回 (长度, 长度字段后偏移)
+    private static func derReadLen(_ bytes: [UInt8], _ off: Int) -> (len: Int, next: Int)? {
+        guard off < bytes.count else { return nil }
+        var len = Int(bytes[off])
+        var p = off + 1
+        if len & 0x80 != 0 {
+            let k = len & 0x7F
+            guard k > 0, k <= 4, p + k <= bytes.count else { return nil }
+            len = 0
+            for _ in 0..<k { len = (len << 8) | Int(bytes[p]); p += 1 }
+        }
+        return (len, p)
+    }
+
+    /// parseEnvelope 同构：头 15B 后找 DER SEQUENCE（先试偏移
+    /// 15，不是 0x30 或长度不自洽则在 15..<40 内扫描），逐个
+    /// 走 TLV，取首个 256B OCTET STRING 为 RSA 块
+    private static func parseEncEnvelope(_ data: Data) -> EncEnvelope? {
+        let bytes = [UInt8](data)
+        guard bytes.count > 15 + 2 + 16 else { return nil }
+        func tryAt(_ o: Int) -> (start: Int, bodyStart: Int, end: Int)? {
+            guard o < bytes.count, bytes[o] == 0x30,
+                  let (len, hdr) = derReadLen(bytes, o + 1),
+                  hdr + len <= bytes.count else { return nil }
+            return (o, hdr, hdr + len)
+        }
+        var found = tryAt(15)
+        if found == nil {
+            var o = 16
+            while o < min(bytes.count, 40) {
+                if let f = tryAt(o) { found = f; break }
+                o += 1
+            }
+        }
+        guard let d = found else { return nil }
+        var items: [(tag: UInt8, content: Data)] = []
+        var off = d.bodyStart
+        while off + 2 <= d.end {
+            let tag = bytes[off]
+            guard let (len, hdr) = derReadLen(bytes, off + 1), hdr + len <= d.end else { break }
+            items.append((tag, Data(bytes[hdr..<(hdr + len)])))
+            off = hdr + len
+        }
+        let rsa = items.first(where: { $0.tag == 0x04 && $0.content.count == 256 })?.content
+        return EncEnvelope(
+            total: bytes.count,
+            header: Data(bytes[0..<15]),
+            magic: String(bytes: bytes[0..<6], encoding: .ascii) ?? "<非 ASCII>",
+            derStart: d.start,
+            derEnd: d.end,
+            tail: Data(bytes[d.end...]),
+            items: items,
+            rsaBlock: rsa,
+            cmacMessage: Data(bytes[0..<d.end]))
+    }
+
+    /// keyCandidates 同构：整体（16/32B）→ SHA-256(明文) →
+    /// 44B 明文的四个 32B 切片
+    private static func unwrapKeyCandidates(_ pt: Data) -> [(name: String, key: Data)] {
+        var out: [(String, Data)] = []
+        if pt.count == 16 || pt.count == 32 { out.append(("整体(\(pt.count)B)", pt)) }
+        var digest = [UInt8](repeating: 0, count: Int(CC_SHA256_DIGEST_LENGTH))
+        pt.withUnsafeBytes { _ = CC_SHA256($0.baseAddress, CC_LONG(pt.count), &digest) }
+        out.append(("SHA-256(明文)", Data(digest)))
+        if pt.count == 44 {
+            out.append(("44B[12..44]", pt.subdata(in: 12..<44)))
+            out.append(("44B[8..40]", pt.subdata(in: 8..<40)))
+            out.append(("44B[4..36]", pt.subdata(in: 4..<36)))
+            out.append(("44B[0..32]", pt.subdata(in: 0..<32)))
+        }
+        return out
+    }
+
+    /// AES 单块 ECB 加密（CMAC 子运算用；无填充，输入恒 16B）
+    private static func aesECBBlock(key: Data, block: Data) -> Data? {
+        guard block.count == kCCBlockSizeAES128, key.count == 16 || key.count == 32 else { return nil }
+        var out = Data(count: kCCBlockSizeAES128)
+        var outLen = 0
+        let outCap = out.count
+        let status = out.withUnsafeMutableBytes { outPtr in
+            block.withUnsafeBytes { inPtr in
+                key.withUnsafeBytes { keyPtr in
+                    CCCrypt(CCOperation(kCCEncrypt), CCAlgorithm(kCCAlgorithmAES), 0,
+                            keyPtr.baseAddress, key.count, nil,
+                            inPtr.baseAddress, block.count,
+                            outPtr.baseAddress, outCap, &outLen)
+                }
+            }
+        }
+        guard status == kCCSuccess, outLen == kCCBlockSizeAES128 else { return nil }
+        return out
+    }
+
+    /// CMAC 子密钥倍增（GF(2^128) 左移 + 条件异或 0x87）
+    private static func cmacDbl(_ buf: Data) -> Data {
+        var out = [UInt8](repeating: 0, count: 16)
+        let b = [UInt8](buf)
+        var carry = 0
+        for i in stride(from: 15, through: 0, by: -1) {
+            out[i] = UInt8(((Int(b[i]) << 1) & 0xFF) | carry)
+            carry = Int(b[i]) >> 7
+        }
+        if carry != 0 { out[15] ^= 0x87 }
+        return Data(out)
+    }
+
+    /// AES-CMAC（与脚本 aesCMAC 同构，RFC 4493）
+    private static func aesCMAC(key: Data, message: Data) -> Data? {
+        guard let l = aesECBBlock(key: key, block: Data(repeating: 0, count: 16)) else { return nil }
+        let k1 = [UInt8](cmacDbl(l))
+        let k2 = [UInt8](cmacDbl(Data(k1)))
+        let msg = [UInt8](message)
+        let n = max(1, (msg.count + 15) / 16)
+        let complete = msg.count > 0 && msg.count % 16 == 0
+        var last = [UInt8](repeating: 0, count: 16)
+        let lastStart = (n - 1) * 16
+        let lastLen = msg.count - lastStart
+        if complete {
+            for i in 0..<16 { last[i] = msg[lastStart + i] ^ k1[i] }
+        } else {
+            for i in 0..<lastLen { last[i] = msg[lastStart + i] }
+            if lastLen < 16 { last[lastLen] = 0x80 }
+            for i in 0..<16 { last[i] ^= k2[i] }
+        }
+        var x = [UInt8](repeating: 0, count: 16)
+        for i in 0..<(n - 1) {
+            var xored = [UInt8](repeating: 0, count: 16)
+            for j in 0..<16 { xored[j] = x[j] ^ msg[i * 16 + j] }
+            guard let enc = aesECBBlock(key: key, block: Data(xored)) else { return nil }
+            x = [UInt8](enc)
+        }
+        var xored = [UInt8](repeating: 0, count: 16)
+        for j in 0..<16 { xored[j] = x[j] ^ last[j] }
+        return aesECBBlock(key: key, block: Data(xored))
+    }
+
+    /// classify 同构：对公钥 raw 运算结果判读块形态
+    private static func classifyRawBlock(_ m: Data) -> (scheme: String, detail: String, plaintext: Data?) {
+        let b = [UInt8](m)
+        guard b.count >= 2 else { return ("unknown", "块长异常", nil) }
+        if b[0] == 0x00 && b[1] == 0x02 {
+            if let idx = b[2...].firstIndex(of: 0x00), idx > 2 {
+                return ("pkcs1v15", "分隔符 00 @\(idx)", Data(b[(idx + 1)...]))
+            }
+            return ("pkcs1v15-bad", "00 02 之后缺分隔符", nil)
+        }
+        if b[0] == 0x00 && b[1] == 0x01 {
+            return ("signature-block", "00 01 FF… → 这 256B 是 RSA 签名（方向反了），对称材料应在 TLV 参数里", nil)
+        }
+        if b[0] == 0x00 {
+            return ("oaep-candidate", "00 打头且非 00 02/00 01，应按 OAEP 解（三种填充已全灭，形态存疑）", nil)
+        }
+        return ("raw-or-ta", "头部非零 → 裸封装/TA 直出，整块即材料", m)
+    }
+
+    /// B7 主体：解 record.encKey。只出结论性日志——填充判定、
+    /// 明文长度与头 16B、候选密钥名与 CMAC 命中；绝不输出
+    /// 私钥材料（本函数不读取私钥外部表示、更不导出 d）。
+    private static func runUnwrap(record: KeyRecord, identity id: Identity) -> UnwrapResult {
+        var out = ""
+        var verdict = "未解出"
+        guard !record.encKey.isEmpty else {
+            return UnwrapResult(text: "[跳过：钥匙记录里 encKey 为空]\n", verdict: "跳过（encKey 空）")
+        }
+        guard let encData = dataFromHex(record.encKey.lowercased()) else {
+            return UnwrapResult(text: "[失败：encKey 不是合法 hex（长 \(record.encKey.count) 字符）]\n",
+                                verdict: "失败（encKey 非 hex）")
+        }
+        guard let env = parseEncEnvelope(encData) else {
+            return UnwrapResult(text: "[失败：encKey 封装解析不出 DER SEQUENCE（总长 \(encData.count)B）]\n",
+                                verdict: "失败（封装解析）")
+        }
+        out += "封装: 总长 \(env.total)B · 魔数 \"\(env.magic)\" · 头15B=\(hexUpper(env.header))\n"
+        out += "DER: @\(env.derStart) end=\(env.derEnd) · 尾 \(env.tail.count)B=\(hexUpper(env.tail))\n"
+        for it in env.items {
+            let preview = it.content.count > 32 ? hexUpper(it.content.prefix(32)) + "…" : hexUpper(it.content)
+            out += "  TLV 0x\(String(format: "%02X", it.tag)) len=\(it.content.count) \(preview)\n"
+        }
+        guard let block = env.rsaBlock else {
+            out += "[失败：未找到 256B OCTET STRING（RSA 块）]\n"
+            return UnwrapResult(text: out, verdict: "失败（无 RSA 块）")
+        }
+        out += "RSA 块: 256B 已定位\n"
+
+        // 解出明文后的共用收尾：候选派生 + CMAC 判定
+        func reportPlaintext(_ pt: Data, via: String) {
+            out += "明文: \(pt.count)B · 头16B=\(hexUpper(pt.prefix(16)))\n"
+            let cands = unwrapKeyCandidates(pt)
+            out += "候选对称密钥（\(cands.count) 个）:\n"
+            for c in cands { out += "  \(c.name): \(hexUpper(c.key))\n" }
+            if env.tail.count == 16 {
+                out += "CMAC 判定（msg = 头15B + DER 体，\(env.cmacMessage.count)B）:\n"
+                var hit = false
+                for c in cands {
+                    if let t = aesCMAC(key: c.key, message: env.cmacMessage) {
+                        if t == env.tail { hit = true }
+                        out += "  \(c.name): \(hexUpper(t))\(t == env.tail ? " <<< 命中" : "")\n"
+                    } else {
+                        out += "  \(c.name): CMAC 计算失败\n"
+                    }
+                }
+                verdict = hit ? "\(via) 解出 + CMAC 命中" : "\(via) 解出（CMAC 未命中）"
+            } else {
+                out += "尾长 \(env.tail.count)B ≠ 16，跳过 CMAC 判定\n"
+                verdict = "\(via) 解出（无 CMAC 判定）"
+            }
+        }
+
+        // 三种填充依次试（SecKeyCreateDecryptedData + 落盘身份私钥）
+        let attempts: [(name: String, algo: SecKeyAlgorithm)] = [
+            ("PKCS#1 v1.5", .rsaEncryptionPKCS1),
+            ("OAEP-SHA1", .rsaEncryptionOAEPSHA1),
+            ("OAEP-SHA256", .rsaEncryptionOAEPSHA256),
+        ]
+        var solved: Data?
+        for att in attempts {
+            var err: Unmanaged<CFError>?
+            if let ptCF = SecKeyCreateDecryptedData(id.rsaPrivateKey, att.algo, block as CFData, &err) {
+                let pt = ptCF as Data
+                out += "[\(att.name)] 成功 → 明文 \(pt.count)B\n"
+                solved = pt
+                break
+            }
+            var why = "未知错误"
+            if let e = err?.takeRetainedValue() {
+                why = "\((e as Error).localizedDescription)（code \(CFErrorGetCode(e))）"
+            }
+            out += "[\(att.name)] 失败: \(why)\n"
+        }
+        if let solved {
+            reportPlaintext(solved, via: "私钥解密")
+            return UnwrapResult(text: out, verdict: verdict)
+        }
+
+        // 三填充全灭 → 公钥 raw 核对分支（classify 同构）：用
+        // 公钥做无填充 RSA 运算看块形态（签名块 / 裸封装等）
+        out += "[三填充全灭，走公钥 raw 核对分支判读块形态]\n"
+        guard let pub = SecKeyCopyPublicKey(id.rsaPrivateKey) else {
+            out += "[公钥提取失败，无法核对]\n"
+            return UnwrapResult(text: out, verdict: "三填充全灭（公钥不可用）")
+        }
+        var perr: Unmanaged<CFError>?
+        guard let mCF = SecKeyCreateEncryptedData(pub, .rsaEncryptionRaw, block as CFData, &perr) else {
+            var why = "未知错误"
+            if let e = perr?.takeRetainedValue() {
+                why = "\((e as Error).localizedDescription)（code \(CFErrorGetCode(e))）"
+            }
+            out += "[公钥 raw 运算失败: \(why)]\n"
+            return UnwrapResult(text: out, verdict: "三填充全灭（raw 核对失败）")
+        }
+        let m = mCF as Data
+        let cl = classifyRawBlock(m)
+        out += "raw 结果: 头16B=\(hexUpper(m.prefix(16))) 尾16B=\(hexUpper(m.suffix(16)))\n"
+        out += "判定: \(cl.scheme) — \(cl.detail)\n"
+        if let pt = cl.plaintext, !pt.isEmpty {
+            reportPlaintext(pt, via: "公钥核对(\(cl.scheme))")
+            return UnwrapResult(text: out, verdict: verdict)
+        }
+        return UnwrapResult(text: out, verdict: "三填充全灭（\(cl.scheme)）")
     }
 
     /// 每步请求口径一行（截图判读用，只出形态与长度）
