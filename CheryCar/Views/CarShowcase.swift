@@ -4098,7 +4098,7 @@ enum WidgetCarRender {
     /// 出图（导入后段）：建场 → 适配取景落相机 → 离屏渲染
     /// （先预热一帧丢弃再正式截，v138 稳态口径：冷截首帧
     /// 环境/纹理未就绪会更暗）
-    static func renderImage(imported carScene: SCNScene, params p: Params) -> UIImage? {
+    static func renderImage(imported carScene: SCNScene, params p: Params) -> (main: UIImage, side: UIImage)? {
         guard let built = buildScene(imported: carScene, modelURL: p.modelURL,
                                      paint: p.paint, plate: p.plate,
                                      appearance: p.appearance,
@@ -4112,8 +4112,15 @@ enum WidgetCarRender {
         renderer.pointOfView = built.cam
         _ = renderer.snapshot(atTime: 0, with: canvasSize,
                               antialiasingMode: .multisampling4X)
-        return renderer.snapshot(atTime: CACurrentMediaTime(), with: canvasSize,
-                                 antialiasingMode: .multisampling4X)
+        let main = renderer.snapshot(atTime: CACurrentMediaTime(), with: canvasSize,
+                                     antialiasingMode: .multisampling4X)
+        // 车头朝 +Z：沿 X 轴取略带俯角的侧视图，复用同一场景与车漆。
+        let sideCamera = fittedCamera(yawDeg: -45, pitchDeg: -12, bounds: built.bounds)
+        SceneCarView.Coordinator.setCamera(built.cam, position: sideCamera.pos,
+                                           target: sideCamera.target, up: SCNVector3(0, 1, 0))
+        let side = renderer.snapshot(atTime: CACurrentMediaTime(), with: CGSize(width: 480, height: 300),
+                                     antialiasingMode: .multisampling4X)
+        return (main, side)
     }
 
     /// 异步全程（v201）：导入经 ModelImportGate 按车型分流
@@ -4135,19 +4142,23 @@ enum WidgetCarRender {
                 completionQueue.async { completion(nil) }
                 return
             }
-            saveImage(img)
-            completionQueue.async { completion(img) }
+            saveImage(img.side, filename: "widget-car-side-v1.png",
+                      account: "widget.carImage.side.v1")
+            saveImage(img.main, filename: imageFilename,
+                      account: SharedKeychain.transparentCarImageAccount)
+            WidgetCenter.shared.reloadTimelines(ofKind: "CheryCarWidget")
+            completionQueue.async { completion(img.main) }
         }
     }
 
     /// 新缓存使用透明 PNG，避免升级时重新读到旧版白底图。
     static let imageFilename = "widget-car-transparent-v2.png"
 
-    private static func saveImage(_ img: UIImage) {
+    private static func saveImage(_ img: UIImage, filename: String, account: String) {
         if let dir = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: WidgetBridge.groupID),
            let data = img.pngData() {
-            try? data.write(to: dir.appendingPathComponent(imageFilename), options: .atomic)
+            try? data.write(to: dir.appendingPathComponent(filename), options: .atomic)
         }
 
         // 共享容器不可用时仍保留 alpha；兜底图限制在 480px 宽。
@@ -4159,11 +4170,9 @@ enum WidgetCarRender {
         let png = UIGraphicsImageRenderer(size: size, format: format).pngData { _ in
             img.draw(in: CGRect(origin: .zero, size: size))
         }
-        let account = SharedKeychain.transparentCarImageAccount
         if SharedKeychain.loadData(account: account) != png {
             SharedKeychain.saveData(png, account: account)
         }
-        WidgetCenter.shared.reloadTimelines(ofKind: "CheryCarWidget")
     }
 }
 

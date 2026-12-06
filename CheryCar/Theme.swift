@@ -436,17 +436,21 @@ private struct FrostedPanel<S: InsettableShape>: ViewModifier {
     let shape: S
 
     func body(content: Content) -> some View {
-        content.background {
-            if reduceTransparency {
-                shape.fill(Color.bg1)
-            } else {
-                shape.fill(.thinMaterial)
-                    .overlay { shape.fill(Color.tile.opacity(0.76)) }
+        if #available(iOS 26.0, *), !reduceTransparency {
+            content.glassEffect(.regular.tint(Color.tile.opacity(0.55)), in: shape)
+        } else {
+            content.background {
+                if reduceTransparency {
+                    shape.fill(Color.bg1)
+                } else {
+                    shape.fill(.thinMaterial)
+                        .overlay { shape.fill(Color.tile.opacity(0.76)) }
+                }
             }
-        }
-        .overlay {
-            shape.strokeBorder(Color.hairline, lineWidth: 1)
-                .allowsHitTesting(false)
+            .overlay {
+                shape.strokeBorder(Color.hairline, lineWidth: 1)
+                    .allowsHitTesting(false)
+            }
         }
     }
 }

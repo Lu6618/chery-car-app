@@ -192,6 +192,16 @@ struct Provider: TimelineProvider {
            let photo = UIImage(data: data) {
             return photo
         }
+        if family == .systemMedium {
+            if let dir, let image = UIImage(contentsOfFile:
+                dir.appendingPathComponent("widget-car-side-v1.png").path) {
+                return image
+            }
+            if let data = SharedKeychain.loadData(account: "widget.carImage.side.v1"),
+               let image = UIImage(data: data) {
+                return image
+            }
+        }
         if let dir,
            let img = UIImage(contentsOfFile:
                 dir.appendingPathComponent("widget-car-transparent-v2.png").path) {
@@ -383,7 +393,9 @@ struct WidgetView: View {
             }
         }
         .containerBackground(for: .widget) {
-            if reduceTransparency {
+            if family == .systemMedium {
+                Color.white
+            } else if reduceTransparency {
                 largeBg
             } else {
                 LinearGradient(
@@ -396,7 +408,7 @@ struct WidgetView: View {
         }
     }
 
-    private var largeDark: Bool { colorScheme == .dark }
+    private var largeDark: Bool { family != .systemMedium && colorScheme == .dark }
     private var largeBg: Color {
         largeDark ? Color(red: 0.07, green: 0.10, blue: 0.14)
                   : Color(red: 0.97, green: 0.98, blue: 1)
@@ -651,36 +663,62 @@ struct WidgetView: View {
     }
 
     private func mediumView(_ s: Snapshot) -> some View {
-        let dense = entry.dataIDs.count > 4
-        return VStack(spacing: dense ? 4 : 7) {
-            HStack(alignment: .top, spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 3) {
-                        Text(carName)
-                            .font(.system(size: 11, weight: .semibold))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.8)
-                            .foregroundStyle(ink)
-                        Spacer(minLength: 0)
-                        lockPill(s)
-                    }
+        VStack(spacing: 5) {
+            HStack(spacing: 6) {
+                Text(carName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                lockPill(s)
+            }
+            HStack(spacing: 12) {
+                Group {
                     if let photo = entry.car {
-                        carStage(photo)
-                            .frame(height: 57)
+                        Image(uiImage: photo)
+                            .resizable()
+                            .scaledToFit()
+                    } else {
+                        Image(systemName: "car.side.fill")
+                            .font(.system(size: 32, weight: .light))
+                            .foregroundStyle(sub)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityHidden(true)
+
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(["range", "oil", "fuel"], id: \.self) { id in
+                        let dv = s.dataValue(id)
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text(s.dataLabel(id))
+                                .font(.system(size: 8, weight: .medium))
+                                .foregroundStyle(sub)
+                            HStack(spacing: 5) {
+                                if id == "oil" {
+                                    fuelBar(s).frame(width: 26, height: 3)
+                                }
+                                metricValue(dv.value, unit: dv.unit, size: 12,
+                                            tint: ink, unitSize: 9)
+                            }
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
-                if !entry.dataIDs.isEmpty {
-                    dataGrid(s, ids: Array(entry.dataIDs.prefix(6)), maxPerRow: 2,
-                             valueSize: dense ? 12 : 14, rowSpacing: dense ? 2 : 4)
-                        .frame(maxWidth: .infinity)
+                .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 6) {
+                ForEach(Self.mediumActions, id: \.self) { id in
+                    actionCell(id, s, compact: true)
                 }
             }
-            if !entry.buttons.isEmpty { controlRow(s, compact: true) }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .widgetURL(URL(string: "cherycar://status"))
     }
+
+    private static let mediumActions = ["lock", "engine", "air", "find"]
 
     private func largeView(_ s: Snapshot) -> some View {
         let ids = Array(entry.dataIDs.prefix(4))
@@ -917,17 +955,17 @@ struct WidgetView: View {
     /// 常态完全一致（同内边距 / 圆角 / 底色深度只微调），不跳版。
     private func controlCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, compact: Bool = false, intent: I) -> some View {
         Button(intent: intent) {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 if busy {
                     ProgressView()
                         .controlSize(.small)
                         .tint(ink)
-                        .frame(height: 19)
+                        .frame(height: 13)
                     Text("执行中")
                         .font(.system(size: 10))
                 } else {
                     Image(systemName: icon)
-                        .font(.system(size: 16, weight: .light))
+                        .font(.system(size: 13, weight: .medium))
                     Text(label)
                         .font(.system(size: 10))
                 }
@@ -935,8 +973,12 @@ struct WidgetView: View {
             .foregroundStyle(ink)
             .opacity(busy ? 0.65 : 1)
             .frame(maxWidth: .infinity)
-            .padding(.vertical, compact ? 6 : 8)
-            .background { frostedTile() }
+            .frame(height: compact ? 31 : 39)
+            .background {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color(red: 0.94, green: 0.95, blue: 0.96))
+                    .shadow(color: .black.opacity(reduceTransparency ? 0 : 0.055), radius: 2, y: 1)
+            }
         }
         .buttonStyle(.plain)
     }
