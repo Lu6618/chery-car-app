@@ -33,7 +33,7 @@ struct PinSheet: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Color.softWhite)
                 .padding(.vertical, 14)
-                .background(Color.tile, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                .frostedPanel(radius: 16)
                 .focused($focused)
                 .onAppear { focused = true }
 

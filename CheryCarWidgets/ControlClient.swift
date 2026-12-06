@@ -131,6 +131,12 @@ enum WidgetCarClient {
         }
         // v165：ASC 车已接入 NTSP（见下方 NTSP 段）——A 线与
         // ASC 在各命令函数内按 creds.channel 分发，不再拦截
+        // v248：STSP 车在扩展进程暂未接入——命令入口统一拒绝，
+        // 绝不让 platform=2 的车落到 A 线命令体误发（状态快照
+        // 的只读路径在 getCondition 单独同口径拦截）
+        if creds.channel == "stsp" {
+            throw Failure(message: "STSP 车型暂不支持小组件控制，请在 App 内操作")
+        }
         return creds
     }
 
@@ -402,6 +408,8 @@ enum WidgetCarClient {
         // v165：按通道分发——ASC 走 NTSP 实时状态（映射后与
         // A 线同形，storeSnapshot / 开关判定无感知）
         if c.channel == "asc" { return try await ntspCondition(c) }
+        // v248：STSP 状态在扩展进程未接入——不拿 A 线接口硬打
+        if c.channel == "stsp" { throw Failure(message: "STSP 车型暂不支持小组件状态") }
         return try await cloudrive(c,
                             path: pCondition,
                             dataPairs: [(K.userId, c.dtspId), (K.vin, c.vin)])
@@ -484,7 +492,11 @@ enum WidgetCarClient {
             if k.contains("Seat"), stringify(v) == "65535" { continue }
             mapped[k] = v
         }
-        if let avg = body[K.avgFuel] { mapped[K.averageFuel] = avg }
+        let primary = Double(stringify(body[K.averageFuel]))
+        if primary == nil || primary?.isFinite == false || (primary ?? 0) <= 0,
+           let avg = Double(stringify(body[K.avgFuel])), avg.isFinite, avg > 0 {
+            mapped[K.averageFuel] = body[K.avgFuel]
+        }
         return mapped
     }
 

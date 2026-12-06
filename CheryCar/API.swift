@@ -15,9 +15,13 @@ import UIKit
 /// App 对它全程走 lioncloud。老会话 JSON 没有这批新字段，
 /// Codable 按默认值解码（channel 默认 A 线、platform 默认 1），
 /// 存量用户无感。
+/// v248 全系扩展一期：platform=2 = STSP 线（新一代混动 / 纯电
+/// 平台，独立 RSA SDKauth + AES 业务请求，见 StspAPI），与上
+/// 两线同口径在登录时按 platform 判定、一条统一分发路径
 enum ControlChannel: String, Codable {
     case cloudrive
     case asc
+    case stsp
 }
 
 struct Session: Codable, Equatable {
@@ -49,6 +53,13 @@ struct Session: Codable, Equatable {
     /// wakeup 载荷要用（车辆列表项同名字段）
     var iccid: String = ""
     var sn: String = ""
+    /// STSP SDKauth 用的用户标识（getTspSdkToken 响应同名字段，
+    /// v248；老会话为空，STSP 会话重新登录 / 续期派生后补齐）
+    var stspId: String = ""
+    /// NTSP 权限列表接口的入参（车辆列表项同名字段，v248）：
+    /// vehicleTypeId 与 autMethod（逗号分隔的角色码串）
+    var vehicleTypeId: String = ""
+    var autMethod: String = ""
 }
 
 struct APIError: LocalizedError {
@@ -379,6 +390,8 @@ enum CheryAPI {
         let sdkExpire: String
         let asdId: String
         let dtspId: String
+        /// STSP 用户标识（响应无此字段的老车型为空，不挡登录）
+        let stspId: String
     }
 
     private static func fetchSdkToken(accessToken: String) async throws -> SdkDerive {
@@ -397,7 +410,8 @@ enum CheryAPI {
         return SdkDerive(sdkToken: stringify(td[K.sdkTokenField]),
                          sdkExpire: stringify(td[K.sdkTokenExpire]),
                          asdId: stringify(td[K.userId]),
-                         dtspId: stringify(td[K.dtspUserId]))
+                         dtspId: stringify(td[K.dtspUserId]),
+                         stspId: stringify(td[K.stspUserId]))
     }
 
     /// 令牌到手后的组装（短信/密码两档共用，v195 自
@@ -411,6 +425,7 @@ enum CheryAPI {
         // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
         var vin = "", carName = "", plate = "", modelLine = ""
         var platform = 1, iccid = "", sn = ""
+        var vehicleTypeId = "", autMethod = ""
         var channel: ControlChannel = .cloudrive
         let l = try await http(
             "\(consumer)\(K.carListPath)\(accessToken.urlEncoded)\(K.terminalSuffix)",
@@ -443,8 +458,14 @@ enum CheryAPI {
             }
             iccid = stringify(v[K.iccid])
             sn = stringify(v[K.sn])
+            // v248：能力解析入参（NTSP 权限列表要用；缺失留空，
+            // 能力层按未知态处理，不挡登录）
+            vehicleTypeId = stringify(v[K.vehicleTypeId])
+            autMethod = stringify(v[K.autMethod])
             if platformSeen {
-                channel = (platform == 0) ? .asc : .cloudrive
+                // v248：platform=2 → STSP 线（统一按 platform 分发，
+                // 不按车型名特判）
+                channel = (platform == 0) ? .asc : (platform == 2 ? .stsp : .cloudrive)
             } else if let cd = Self.parseCustomerData(v[K.customerData]),
                       (cd[K.frameworkPlatform] as? NSNumber)?.intValue == 2,
                       stringify(cd[K.isNewControl]) == "1" {
@@ -464,7 +485,9 @@ enum CheryAPI {
                            vin: vin, carName: carName, plate: plate,
                            modelLine: modelLine.isEmpty ? nil : modelLine,
                            channel: channel, platform: platform,
-                           iccid: iccid, sn: sn)
+                           iccid: iccid, sn: sn,
+                           stspId: derived.stspId,
+                           vehicleTypeId: vehicleTypeId, autMethod: autMethod)
         if sess.vin.isEmpty { throw APIError(message: "车辆列表里没拿到 VIN") }
         if sess.dtspId.isEmpty { throw APIError(message: "SDK 令牌响应缺车控用户标识") }
         saveSession(sess)
@@ -649,6 +672,7 @@ enum CheryAPI {
         merged.sdkExpire = derived.sdkExpire
         if !derived.asdId.isEmpty { merged.asdId = derived.asdId }
         if !derived.dtspId.isEmpty { merged.dtspId = derived.dtspId }
+        if !derived.stspId.isEmpty { merged.stspId = derived.stspId }
         saveSession(merged)
         return merged
     }
@@ -963,6 +987,50 @@ enum CheryAPI {
         }
         guard r.status == 200, let sign = r.json?[K.signKey] as? String, !sign.isEmpty else {
             throw APIError(message: "授权服务异常 HTTP \(r.status): \(short(r.text))")
+        }
+        return sign
+    }
+
+    /// 向授权服务换一个 STSP 线签名（v248）：与 DTSP 信封签名
+    /// 同一防散播规矩——STSP 的签名密钥只存授权服务 Worker
+    /// secret，App 把待签的线字段（apiCode / appId / body 明文 /
+    /// randomstr / transationid / timestamp 六项，与 STSP 线协
+    /// 议的签名字段集一致）发去换签名，服务端按同一名单 + 设备
+    /// 绑定校验后以 STSP 密钥计算
+    /// UPPER(Base64(SHA-256(字段升序 k=v&… + secretKey=…)))。
+    /// 403 → UnauthorizedError（与 fetchSign 同口径）；服务端尚
+    /// 未开通此端点（404 等）→ APIError 明说签名服务未开通，
+    /// STSP 通道据此 fail-closed（状态与控制一律不发），不回退
+    /// 本地签名、包内不落 STSP 密钥
+    static func fetchStspSign(_ sess: Session, fields: [(String, String)]) async throws -> String {
+        guard RuntimeState.ok() else {
+            throw APIError(message: "授权服务连接失败，请检查网络后重试")
+        }
+        var fieldDict: [String: Any] = [:]
+        for (k, v) in fields { fieldDict[k] = v }
+        let payload: [String: Any] = [K.phone: sess.phone, K.sdkToken: sess.sdkToken,
+                                      K.userId: sess.dtspId, K.vin: sess.vin,
+                                      K.deviceId: deviceId,
+                                      K.envelope: fieldDict]
+        guard let bodyData = try? JSONSerialization.data(withJSONObject: payload),
+              let body = String(data: bodyData, encoding: .utf8) else {
+            throw APIError(message: "授权服务连接失败，请检查网络后重试")
+        }
+        let r: HTTPResult
+        do {
+            r = try await http("\(authService)\(K.authSignStspPath)", method: "POST",
+                               headers: ["Content-Type": "application/json"], body: body)
+        } catch {
+            throw APIError(message: "授权服务连接失败，请检查网络后重试")
+        }
+        if r.status == 403 {
+            let msg = stringify(r.json?[K.message])
+            let reason = stringify(r.json?[K.error])
+            throw UnauthorizedError(message: msg.isEmpty ? "该手机号未获得授权，请联系管理员" : msg,
+                                    reason: reason.isEmpty ? nil : reason)
+        }
+        guard r.status == 200, let sign = r.json?[K.signKey] as? String, !sign.isEmpty else {
+            throw APIError(message: "STSP 签名服务未开通（HTTP \(r.status)），STSP 车型暂不可用")
         }
         return sign
     }

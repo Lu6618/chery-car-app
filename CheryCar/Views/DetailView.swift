@@ -176,7 +176,7 @@ struct DetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, 14)
                     .padding(.vertical, 12)
-                    .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
+                    .frostedPanel(radius: 16)
                 }
             }
             .padding(.bottom, 16)
@@ -232,7 +232,7 @@ struct DetailView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+        .frostedPanel(radius: 14)
     }
 
     // MARK: 车身状态（v89：六模块网格一行三个；v90：九格等高 + 第三行并入）
@@ -368,7 +368,7 @@ struct DetailView: View {
                         .padding(.horizontal, 10)
                         .padding(.vertical, 10)
                         .frame(maxWidth: .infinity, minHeight: Self.stateModuleHeight, maxHeight: Self.stateModuleHeight, alignment: .topLeading)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+                        .frostedPanel(radius: 14)
                     }
                 }
                 // v151：状态签名作网格身份——字段一变整格重建（见 stateSignature）
@@ -489,7 +489,7 @@ struct DetailView: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+        .frostedPanel(radius: 14)
     }
 
     private var oilPicker: some View {

@@ -71,7 +71,7 @@ struct BleKeyProbeView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+        .frostedPanel(radius: 14)
         .padding(.top, 12)
     }
 
@@ -252,7 +252,7 @@ struct BleKeyProbeView: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+        .frostedPanel(radius: 14)
         .padding(.top, 26)
     }
 
@@ -345,7 +345,7 @@ struct BleKeyProbeView: View {
                 content()
             }
             .padding(.horizontal, 14)
-            .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+            .frostedPanel(radius: 14)
         }
         .padding(.top, 20)
     }

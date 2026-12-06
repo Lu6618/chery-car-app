@@ -136,8 +136,7 @@ struct TripsView: View {
             }
         }
         .padding(6)
-        .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 18)
     }
 
     private func weekCell(_ d: Date) -> some View {
@@ -244,8 +243,7 @@ struct TripsView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 20)
     }
 
     private func summaryGroup(value: String, unit: String, label: String) -> some View {
@@ -316,8 +314,7 @@ struct TripsView: View {
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 20)
     }
 
     /// 列表卡 2×2 模块单格（v196）：卡面内嵌模块，底用主色低透
@@ -498,7 +495,7 @@ struct TripDetailView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Color.tile))
+        .frostedPanel(radius: 14)
     }
 
     /// 起终点只显示地名（Lu 定，不显示坐标）；解析中/解析不到分开提示

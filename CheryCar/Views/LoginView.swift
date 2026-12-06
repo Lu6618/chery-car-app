@@ -156,6 +156,8 @@ struct LoginView: View {
                     .foregroundStyle(Color.redSoft)
             }
         }
+        .padding(14)
+        .frostedPanel(radius: 18)
     }
 
     private var loginButton: some View {

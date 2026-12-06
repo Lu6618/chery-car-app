@@ -120,7 +120,9 @@ struct Snapshot: Codable {
         case "oil":
             // v149：单位串带升数 → 渲染成「38 % · 20.9L」
             var unit = "%"
-            if let pct = Double(oilSurplus) { unit += " · " + FuelTank.litersText(percent: pct) }
+            if let pct = Double(oilSurplus), (0...100).contains(pct) {
+                unit += " · " + FuelTank.litersText(percent: pct)
+            }
             return (oilSurplus, unit)
         case "range": return (mileageSurplus, "km")
         case "fuel":
@@ -140,7 +142,7 @@ struct Snapshot: Codable {
 struct Entry: TimelineEntry {
     let date: Date
     let snap: Snapshot?
-    /// 主 App 渲好写进 App Group 的本车模型图（无则回退包内 HeroCar 占位图）
+    /// App 选定的自定义照片，或主 App 渲染的本车模型图。
     let car: UIImage?
     /// v111 忙碌动作标识集（扩展内 Intent 点下即写、Provider 读时校验
     /// 新鲜度）；集合内的动作对应格子渲染转圈执行中，其余格子不变。
@@ -153,11 +155,7 @@ struct Entry: TimelineEntry {
     /// v140 可配置数据：设置页「组件数据」选定的数据 ID 序
     /// （App Group 读，缺省 = 油量/续航/平均油耗/总里程）
     let dataIDs: [String]
-    /// v160：组容器与钥匙串两条通道都拿不到车图时为真——
-    /// 中 / 大号布局据此走无图降级（收起图位），而不是摆一张
-    /// 通用占位车图。兜底通道下主 App 另存了压缩车图副本进
-    /// 钥匙串（见 Provider.carImage），故自签装机一般不为真
-    let imageless: Bool
+
 }
 
 struct Provider: TimelineProvider {
@@ -181,29 +179,35 @@ struct Provider: TimelineProvider {
         return nil
     }
 
-    /// 组容器与钥匙串两条通道是否都拿不到车图：布局据此判
-    /// 无图降级（见 Entry.imageless）。任一来源有图即为假
-    static func carImageMissing() -> Bool {
-        if let dir = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: groupID),
-           FileManager.default.fileExists(
-            atPath: dir.appendingPathComponent("widget-car.png").path) {
-            return false
+    /// 自定义照片优先；未设置则使用现有车模图。每种图均先读组容器，
+    /// 再读各自的钥匙串副本，避免自动渲染覆盖用户照片。
+    static func carImage(in family: WidgetFamily) -> UIImage? {
+        guard family != .systemSmall else { return nil }
+        let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+        if let dir, let photo = UIImage(contentsOfFile:
+            dir.appendingPathComponent("widget-car-custom.jpg").path) {
+            return photo
         }
-        return SharedKeychain.loadData(account: SharedKeychain.carImageAccount) == nil
-    }
-
-    /// 本车模型图（Lu v42：用真模型，不用通用图）。取图顺序：
-    /// 主 App 渲好写进 App Group 的原图 → v160 钥匙串压缩副本
-    /// （自签证书下组容器不可达时的兜底）→ nil（视图回退占位）
-    static func carImage() -> UIImage? {
-        if let dir = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: groupID),
+        if let data = SharedKeychain.loadData(account: "widget.customCarPhoto.v1"),
+           let photo = UIImage(data: data) {
+            return photo
+        }
+        if family == .systemMedium {
+            if let dir, let image = UIImage(contentsOfFile:
+                dir.appendingPathComponent("widget-car-side-v1.png").path) {
+                return image
+            }
+            if let data = SharedKeychain.loadData(account: "widget.carImage.side.v1"),
+               let image = UIImage(data: data) {
+                return image
+            }
+        }
+        if let dir,
            let img = UIImage(contentsOfFile:
-                dir.appendingPathComponent("widget-car.png").path) {
+                dir.appendingPathComponent("widget-car-transparent-v2.png").path) {
             return img
         }
-        if let data = SharedKeychain.loadData(account: SharedKeychain.carImageAccount) {
+        if let data = SharedKeychain.loadData(account: SharedKeychain.transparentCarImageAccount) {
             return UIImage(data: data)
         }
         return nil
@@ -310,15 +314,13 @@ struct Provider: TimelineProvider {
 
     func placeholder(in context: Context) -> Entry {
         Entry(date: Date(), snap: nil, car: nil, busy: [],
-              buttons: Self.defaultButtons, dataIDs: Self.defaultDataIDs,
-              imageless: false)
+              buttons: Self.defaultButtons, dataIDs: Self.defaultDataIDs)
     }
 
     func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
-        completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
+        completion(Entry(date: Date(), snap: Self.load(), car: Self.carImage(in: context.family),
                          busy: Self.busyActions(), buttons: Self.loadButtons(),
-                         dataIDs: Self.loadDataIDs(),
-                         imageless: Self.carImageMissing()))
+                         dataIDs: Self.loadDataIDs()))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
@@ -355,10 +357,9 @@ struct Provider: TimelineProvider {
             }
             _ = sem.wait(timeout: .now() + 9)
         }
-        let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage(),
+        let entry = Entry(date: Date(), snap: Self.load(), car: Self.carImage(in: context.family),
                           busy: Self.busyActions(), buttons: Self.loadButtons(),
-                          dataIDs: Self.loadDataIDs(),
-                          imageless: Self.carImageMissing())
+                          dataIDs: Self.loadDataIDs())
         let next = Date().addingTimeInterval(1800) // 30 分钟兜底刷新
         completion(Timeline(entries: [entry], policy: .after(next)))
     }
@@ -369,13 +370,15 @@ struct Provider: TimelineProvider {
 struct WidgetView: View {
     @Environment(\.widgetFamily) private var family
     @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     let entry: Entry
 
-    // 组件配色（白底，与主 App 渲的车图白底一致）：墨色主字 / 灰次字 / 绿（正常）/ 琥珀（注意）
-    private let ink = Color(red: 0.09, green: 0.09, blue: 0.10)
-    private let sub = Color(white: 0.36)
-    private let mint = Color(red: 0.12, green: 0.62, blue: 0.35)
-    private let amber = Color(red: 0.69, green: 0.49, blue: 0.18)
+    private var ink: Color { largeDark ? Color(white: 0.96) : Color(red: 0.08, green: 0.12, blue: 0.17) }
+    private var sub: Color { largeDark ? Color(white: 0.73) : Color(red: 0.29, green: 0.35, blue: 0.42) }
+    private var mint: Color { largeDark ? Color(red: 0.42, green: 0.88, blue: 0.65)
+                                       : Color(red: 0.08, green: 0.44, blue: 0.27) }
+    private var amber: Color { largeDark ? Color(red: 1, green: 0.77, blue: 0.39)
+                                        : Color(red: 0.53, green: 0.32, blue: 0.08) }
 
     var body: some View {
         Group {
@@ -389,29 +392,42 @@ struct WidgetView: View {
                 emptyView
             }
         }
-        // v205：大号组件按参考图跟随系统外观出底色（浅近白 /
-        // 深深灰）；小 / 中号维持白底
         .containerBackground(for: .widget) {
-            family == .systemLarge ? largeBg : Color.white
+            if family == .systemMedium {
+                mediumBackdrop
+            } else if reduceTransparency {
+                largeBg
+            } else {
+                LinearGradient(
+                    colors: largeDark
+                        ? [Color(red: 0.16, green: 0.24, blue: 0.31), largeBg]
+                        : [Color(red: 0.86, green: 0.92, blue: 0.98), largeBg],
+                    startPoint: .topLeading, endPoint: .bottomTrailing
+                )
+            }
         }
     }
 
-    // MARK: 大号配色（v205 参考图：浅 = 近白底 + 白格 + 深字 +
-    // 蓝数值；深 = 深灰底 + 深格 + 白字 + 青蓝数值，跟随系统外观）
-
-    private var largeDark: Bool { colorScheme == .dark }
+    private var largeDark: Bool { family != .systemMedium && colorScheme == .dark }
     private var largeBg: Color {
-        largeDark ? Color(red: 0.075, green: 0.08, blue: 0.09)
-                  : Color(red: 0.945, green: 0.955, blue: 0.965)
+        largeDark ? Color(red: 0.07, green: 0.10, blue: 0.14)
+                  : Color(red: 0.97, green: 0.98, blue: 1)
     }
-    private var largeTile: Color {
-        largeDark ? Color(red: 0.135, green: 0.14, blue: 0.155) : Color.white
-    }
-    private var largeInk: Color { largeDark ? Color(white: 0.96) : ink }
-    private var largeSub: Color { largeDark ? Color(white: 0.55) : sub }
+    private var largeInk: Color { ink }
+    private var largeSub: Color { sub }
     private var largeAccent: Color {
-        largeDark ? Color(red: 0.25, green: 0.78, blue: 0.87)
-                  : Color(red: 0.13, green: 0.45, blue: 0.95)
+        largeDark ? Color(red: 0.48, green: 0.81, blue: 0.99)
+                  : Color(red: 0.10, green: 0.31, blue: 0.68)
+    }
+
+    private func frostedTile(_ radius: CGFloat = 12) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return shape.fill(largeDark ? Color.white.opacity(reduceTransparency ? 0.16 : 0.10)
+                                    : Color.white.opacity(reduceTransparency ? 1 : 0.50))
+            .overlay {
+                shape.strokeBorder(largeDark ? Color.white.opacity(0.13) : Color.white.opacity(0.85),
+                                   lineWidth: 1)
+            }
     }
 
     private var carName: String {
@@ -419,61 +435,65 @@ struct WidgetView: View {
         return n.isEmpty ? "瑞云智行" : n
     }
 
-    /// 大号车名两行展示（v143，Lu 定）：不截断、不缩字——完整车型名
-    /// 在车型名与版本后缀之间断行（「艾瑞泽8」/「高能版2.0T」，
-    /// 断点 = 「高能版」起始处）；无该后缀或短名（自定义车名等）
-    /// 保持单行
-    private var carNameLines: [String] {
-        let n = carName
-        if let r = n.range(of: "高能版"), r.lowerBound != n.startIndex {
-            return [String(n[..<r.lowerBound]), String(n[r.lowerBound...])]
-        }
-        return [n]
+    private func carStage(_ photo: UIImage) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
+        return Image(uiImage: photo)
+            .resizable()
+            .scaledToFit()
+            .padding(3)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                RadialGradient(
+                    colors: [largeAccent.opacity(largeDark ? 0.18 : 0.09), .clear],
+                    center: .center, startRadius: 4, endRadius: 116
+                )
+            }
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(largeAccent.opacity(0.20), lineWidth: 0.75))
+            .accessibilityHidden(true)
     }
 
-    /// 车图：优先主 App 渲的本车模型图，回退包内占位图
-    @ViewBuilder private var carPic: some View {
-        if let ui = entry.car {
-            Image(uiImage: ui).resizable().scaledToFit()
-        } else {
-            Image("HeroCar").resizable().scaledToFit()
-        }
+    private func lockPill(_ s: Snapshot?) -> some View {
+        let locked = s?.doorLock == "0"
+        let unlocked = s?.doorLock == "1"
+        let tint = locked ? mint : unlocked ? amber : sub
+        return Label(locked ? "已锁车" : unlocked ? "未锁车" : "锁车状态未知",
+                     systemImage: locked ? "lock.fill" : unlocked ? "lock.open.fill" : "lock.slash")
+            .font(.system(size: 10, weight: .semibold))
+            .lineLimit(1)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 4)
+            .foregroundStyle(tint)
+            .background(tint.opacity(0.14), in: Capsule())
+            .fixedSize(horizontal: true, vertical: false)
     }
 
-    /// v160：是否摆车图位——有真图（组原图或钥匙串副本）就摆；
-    /// 组通道缺图维持原口径回退占位图；两条通道都拿不到图
-    /// （imageless）就不摆位：摆一张通用占位车图只会误导，
-    /// 中 / 大号图位直接收起（见 mediumView / largeView）
-    private var showsCarPic: Bool { entry.car != nil || !entry.imageless }
-
-    /// 锁车状态徽章（v47 美化）：已锁=绿、未锁=琥珀，胶囊底 + 锁图标
-    private func lockPill(_ s: Snapshot) -> some View {
-        let locked = s.doorLock == "0"
-        let known = s.doorLock == "0" || s.doorLock == "1"
-        let tint = !known ? sub : (locked ? mint : amber)
-        return HStack(spacing: 3) {
-            Image(systemName: locked ? "lock.fill" : "lock.open.fill")
-                .font(.system(size: 8.5, weight: .semibold))
-            Text(s.statusText)
-                .font(.system(size: 10.5, weight: .semibold))
-        }
-        .foregroundStyle(tint)
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3.5)
-        .background(Capsule().fill(tint.opacity(0.13)))
+    private func metricValue(_ value: String, unit: String?, size: CGFloat,
+                             tint: Color, unitSize: CGFloat) -> some View {
+        let number = Text(value)
+            .font(.system(size: size, weight: .semibold, design: .rounded).monospacedDigit())
+            .foregroundColor(tint)
+        let suffix = Text(unit.map { " " + $0 } ?? "")
+            .font(.system(size: unitSize, weight: .medium))
+            .foregroundColor(sub)
+        return (number + suffix)
+            .lineLimit(1)
+            .minimumScaleFactor(0.62)
+            .allowsTightening(true)
     }
 
     /// 油量条（v47）：低于 20% 变琥珀色；调用方给高度与宽度。
     /// dark（v205 大号深色外观）：轨道改白色低透，深底上可辨
     private func fuelBar(_ s: Snapshot, dark: Bool = false) -> some View {
-        let pct = Double(s.oilSurplus) ?? 0
+        let rawPercent = Double(s.oilSurplus) ?? 0
+        let pct = rawPercent.isFinite ? min(max(rawPercent, 0), 100) : 0
         return GeometryReader { g in
             ZStack(alignment: .leading) {
                 Capsule().fill(dark ? Color.white.opacity(0.14)
                                     : Color.black.opacity(0.08))
                 Capsule()
                     .fill(pct < 20 ? amber : mint)
-                    .frame(width: g.size.width * CGFloat(min(max(pct, 0), 100)) / 100)
+                    .frame(width: g.size.width * CGFloat(pct) / 100)
             }
         }
     }
@@ -495,21 +515,10 @@ struct WidgetView: View {
                 .font(.system(size: 9.5))
                 .foregroundStyle(sub)
                 .lineLimit(1)
-            HStack(alignment: .firstTextBaseline, spacing: 2) {
-                Text(dv.value)
-                    .font(.system(size: valueSize, weight: .semibold))
-                    .foregroundStyle(ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.75)
-                if let unit = dv.unit {
-                    Text(unit)
-                        .font(.system(size: 9))
-                        .foregroundStyle(sub)
-                        .lineLimit(1)
-                }
-            }
+            metricValue(dv.value, unit: dv.unit, size: valueSize,
+                        tint: id == "range" ? largeAccent : ink, unitSize: 9)
             if id == "oil" {
-                fuelBar(s)
+                fuelBar(s, dark: largeDark)
                     .frame(height: 4)
                     .padding(.top, 2)
             }
@@ -556,6 +565,7 @@ struct WidgetView: View {
             Text("瑞云智行")
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(ink)
+            lockPill(nil)
             Text("打开 App 同步数据")
                 .font(.system(size: 12))
                 .foregroundStyle(sub)
@@ -568,29 +578,14 @@ struct WidgetView: View {
         .widgetURL(URL(string: "cherycar://status"))
     }
 
-    // 小号（v143 改版，Lu 10:55/10:56 定版式）：不再显示车模、不
-    // 显示车名——头部只留已锁车徽标（带顶部内边距、不贴顶）→
-    // 数据网格 2×2 撑满中部（选定前 4 项、每行至多 2 项、行距
-    // 拉开；车门状态选入网格时徽标照旧让位）→ 底部两个带文字
-    // 的宽格按钮（已选前 2 个，与中/大号同款灰底圆角格、横排
-    // 图标 + 文字、高 40、点按区给足）。纵向由两段 Spacer 把
-    // 余量摊给数据区与按钮区、整版填满。对齐口径（Lu 强迫症
-    // 标准）：三段同为整宽子视图，左缘共线（徽标左缘 = 网格
-    // 首列左缘 = 首个按钮左缘）、右缘共线、左右边距对称，
-    // 网格列等宽对齐成线、行距均匀
+    // 小号保留两列数据与两个车控键；锁车状态不受数据项配置影响。
     private func smallView(_ s: Snapshot) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 0) {
-                if !entry.dataIDs.prefix(4).contains("door") {
-                    lockPill(s)
-                }
-                Spacer()
-            }
-            .padding(.top, 5)
+            lockPill(s)
             Spacer(minLength: 6)
             if !entry.dataIDs.isEmpty {
                 dataGrid(s, ids: Array(entry.dataIDs.prefix(4)), maxPerRow: 2,
-                         valueSize: 15, rowSpacing: 11)
+                         valueSize: 15, rowSpacing: 7)
             }
             Spacer(minLength: 6)
             smallButtonRow(s)
@@ -667,88 +662,162 @@ struct WidgetView: View {
         }
     }
 
-    // 中号（v142 回退 v140 构图，Lu 定 v141 的同语言重排太丑）：
-    // 左列车图（高 64）+ 车名在车下（12 号）；右 = 数据网格（2 列、
-    // 选定前 6 项，均衡排布在 2 列内均分行）；下排可配置按钮行。
-    // 只是版式回退——渲染侧改进（fittedCamera 适配取景装满、
-    // 低趴 + 实时状态）与按钮开关合并都不随版式回去
-    private func mediumView(_ s: Snapshot) -> some View {
-        VStack(spacing: 10) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 5) {
-                    // v160 无图降级（兜底通道）：图位收起，左列
-                    // 只剩车名，数据网格顶到整行高度，不留空洞
-                    if showsCarPic {
-                        carPic
-                            .frame(height: 76)
-                    }
-                    Text(carName)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(ink)
-                        .lineLimit(1)
-                }
-                .frame(width: 132, alignment: .leading)
-                if !entry.dataIDs.isEmpty {
-                    dataGrid(s, ids: Array(entry.dataIDs.prefix(6)), maxPerRow: 2, valueSize: 15)
-                }
-                Spacer()
+    private let cockpitTeal = Color(red: 0.10, green: 0.39, blue: 0.38)
+
+    private var mediumBackdrop: some View {
+        let shape = ContainerRelativeShape()
+        return ZStack {
+            if reduceTransparency {
+                Color(red: 0.95, green: 0.97, blue: 0.98)
+            } else {
+                LinearGradient(colors: [
+                    Color(red: 0.86, green: 0.89, blue: 0.95),
+                    Color(red: 0.98, green: 0.99, blue: 1),
+                    Color(red: 0.89, green: 0.93, blue: 0.96)
+                ], startPoint: .topLeading, endPoint: .bottomTrailing)
+                RadialGradient(colors: [.white.opacity(0.65), .clear],
+                               center: .bottomLeading, startRadius: 8, endRadius: 220)
             }
-            controlRow(s)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlay {
+            shape.strokeBorder(.white.opacity(0.92), lineWidth: 1.2).padding(2)
+        }
     }
 
-    // 大号（v205 按 Lu 参考图 1:1 复刻，整替 v141–v143 版式）：
-    // 左列 = 车图（上，白色圆角展台面板——车图 PNG 是主 App
-    // 以白底渲的、两外观共用，深色外观下即一块白色展台）+
-    // 车名（下，两行断行沿用 v143）；右侧 = 2×2 数据格（选定
-    // 前 4 项，缺省 = 油量 / 续航 / 平均油耗 / 总里程：油量格
-    // 带绿色量条、续航值大号强调色）；底部一排 4 个圆角按钮
-    // （选定前 4 个，缺省 = 解锁 / 启动 / 开空调 / 寻车）。
-    // 数据与按钮仍走现有配置体系（用户自选顺序优先，缺省用
-    // 参考图组合）；按钮仍走 actionCell 的 Intent 分发（后
-    // 台执行、不跳 App）。旧版的头部锁车徽章 / 状态徽标行 /
-    // 更新时间行随版式整替（状态信息在数据格与按钮态里已
-    // 有呈现）。配色跟随系统外观，见 large* 色板
+    private func mediumView(_ s: Snapshot) -> some View {
+        GeometryReader { geo in
+            let compact = geo.size.height < 124
+            let gap: CGFloat = compact ? 4 : 6
+            let keysHeight: CGFloat = compact ? 31 : 35
+            let contentHeight = max(1, geo.size.height - keysHeight - gap)
+            VStack(spacing: gap) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(carName)
+                                .font(.system(size: 14, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
+                            lockPill(s)
+                        }
+                        .foregroundStyle(ink)
+                        .layoutPriority(1)
+                        GeometryReader { stage in
+                            ZStack {
+                                if let photo = entry.car {
+                                    if !reduceTransparency {
+                                        Ellipse()
+                                            .fill(ink.opacity(0.20))
+                                            .frame(width: stage.size.width * 0.76, height: 5)
+                                            .blur(radius: 3)
+                                            .offset(y: stage.size.height * 0.25)
+                                    }
+                                    Image(uiImage: photo).resizable().scaledToFit()
+                                } else {
+                                    Image(systemName: "car.side.fill")
+                                        .font(.system(size: 29, weight: .light))
+                                        .foregroundStyle(sub)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                    VStack(spacing: compact ? 2 : 3) {
+                        ForEach(["range", "oil", "fuel"], id: \.self) { id in
+                            mediumMetric(id, s, compact: compact)
+                        }
+                    }
+                    .frame(width: geo.size.width * 0.35)
+                    .frame(maxHeight: .infinity)
+                }
+                .frame(height: contentHeight)
+
+                HStack(spacing: 6) {
+                    ForEach(Self.mediumActions, id: \.self) { id in
+                        actionCell(id, s, compact: compact)
+                    }
+                }
+                .frame(height: keysHeight)
+            }
+        }
+        .widgetURL(URL(string: "cherycar://status"))
+    }
+
+    private func mediumMetric(_ id: String, _ snap: Snapshot, compact: Bool) -> some View {
+        let dv = snap.dataValue(id)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(snap.dataLabel(id))
+                .font(.system(size: compact ? 9 : 10, weight: .medium))
+                .foregroundStyle(sub)
+            metricValue(dv.value, unit: dv.unit, size: compact ? 13 : 15,
+                        tint: ink, unitSize: compact ? 9 : 10)
+            if id == "oil" {
+                fuelBar(snap).frame(height: 2)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background {
+            if !reduceTransparency {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.white.opacity(0.34))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.48), lineWidth: 0.7)
+                    }
+                    .shadow(color: ink.opacity(0.06), radius: 3, y: 1)
+            } else {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.white.opacity(0.78))
+            }
+        }
+    }
+
+    private static let mediumActions = ["lock", "engine", "air", "find"]
+
     private func largeView(_ s: Snapshot) -> some View {
         let ids = Array(entry.dataIDs.prefix(4))
-        return VStack(spacing: 12) {
-            HStack(alignment: .top, spacing: 12) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if showsCarPic {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.white)
-                            carPic
-                                .padding(8)
-                        }
-                        .frame(height: 108)
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.black.opacity(0.05), lineWidth: 1))
-                    }
-                    VStack(alignment: .leading, spacing: 1) {
-                        ForEach(carNameLines, id: \.self) { line in
-                            Text(line)
-                                .font(.system(size: 15, weight: .semibold))
-                                .foregroundStyle(largeInk)
-                                .lineLimit(1)
-                        }
-                    }
-                }
-                .frame(width: 140, alignment: .leading)
-                if !ids.isEmpty {
-                    largeDataGrid(s, ids: ids)
-                } else {
-                    Spacer()
-                }
+        return VStack(spacing: 8) {
+            HStack(spacing: 8) {
+                Text(carName)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                Spacer(minLength: 2)
+                lockPill(s)
             }
-            Spacer(minLength: 4)
+            .layoutPriority(1)
+            if let photo = entry.car {
+                carStage(photo)
+                    .frame(minHeight: 34)
+            }
+            if !ids.isEmpty {
+                largeDataGrid(s, ids: ids)
+                    .layoutPriority(1)
+            }
             if !entry.buttons.isEmpty {
-                HStack(spacing: 10) {
+                HStack(spacing: 7) {
                     ForEach(Array(entry.buttons.prefix(4)), id: \.self) { id in
                         actionCell(id, s, large: true)
                     }
                 }
+                .layoutPriority(1)
+            }
+            if entry.car == nil {
+                // 不造一张假车图，也不把车控推到远离数据的底边。
+                Label("车图待同步", systemImage: "photo")
+                    .font(.system(size: 10))
+                    .foregroundStyle(sub)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -781,35 +850,22 @@ struct WidgetView: View {
     /// 现，参考图口径）
     private func largeDataCell(_ id: String, _ s: Snapshot) -> some View {
         let dv = s.dataValue(id)
-        return VStack(alignment: .leading, spacing: 3) {
+        return VStack(alignment: .leading, spacing: 1) {
             Text(s.dataLabel(id))
-                .font(.system(size: 11))
+                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(largeSub)
                 .lineLimit(1)
-            HStack(alignment: .firstTextBaseline, spacing: 3) {
-                Text(dv.value)
-                    .font(.system(size: id == "range" ? 25 : 19, weight: .bold))
-                    .foregroundStyle(id == "range" ? largeAccent : largeInk)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.7)
-                if let unit = dv.unit {
-                    Text(unit)
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(largeSub)
-                        .lineLimit(1)
-                }
-            }
+            metricValue(dv.value, unit: dv.unit, size: id == "range" ? 21 : 18,
+                        tint: id == "range" ? largeAccent : largeInk, unitSize: 10)
             if id == "oil" {
                 fuelBar(s, dark: largeDark)
-                    .frame(height: 5)
-                    .padding(.top, 3)
+                    .frame(height: 3)
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
+        .padding(.horizontal, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 14, style: .continuous)
-            .fill(largeTile))
+        .frame(height: 49)
+        .background { frostedTile() }
     }
     /// v97 交互按钮行（v137 改可配置）：点按在扩展进程后台执行车控
     /// 命令、不打开 App（Button(intent:) 挂 ControlClient.swift 里的
@@ -892,16 +948,32 @@ struct WidgetView: View {
         }
     }
 
-    /// 小号宽格（v143）：与中/大号文字格同底同语言（灰底圆角 12），
-    /// 改横排图标 + 文字、高 40、整格可点；忙碌呈现与 controlCell
-    /// 同口径（转圈 + 「执行中」+ 降亮、几何不变）
+    private func actionTint(_ busy: Bool) -> Color {
+        guard busy else { return ink }
+        return largeDark ? Color(red: 0.49, green: 0.92, blue: 0.86) : cockpitTeal
+    }
+
+    private func actionSurface(busy: Bool) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return shape
+            .fill(largeDark ? Color.white.opacity(reduceTransparency ? 0.19 : 0.11)
+                            : Color.white.opacity(reduceTransparency ? 0.95 : 0.57))
+            .overlay {
+                if busy { shape.fill(cockpitTeal.opacity(largeDark ? 0.42 : 0.22)) }
+            }
+            .overlay {
+                shape.strokeBorder(busy ? actionTint(true).opacity(0.35)
+                                         : Color.white.opacity(largeDark ? 0.18 : 0.8), lineWidth: 0.8)
+            }
+    }
+
     private func wideCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, intent: I) -> some View {
         Button(intent: intent) {
             HStack(spacing: 6) {
                 if busy {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(ink)
+                        .tint(actionTint(busy))
                     Text("执行中")
                         .font(.system(size: 12, weight: .medium))
                 } else {
@@ -912,80 +984,81 @@ struct WidgetView: View {
                         .lineLimit(1)
                 }
             }
-            .foregroundStyle(ink)
-            .opacity(busy ? 0.65 : 1)
+            .foregroundStyle(actionTint(busy))
             .frame(maxWidth: .infinity)
             .frame(height: 40)
-            .background(Color.black.opacity(busy ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background { actionSurface(busy: busy) }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WidgetActionPressStyle())
     }
 
-    /// 大号按钮格（v205 参考图）：图标在上、文字在下，格底
-    /// 跟随大号外观（浅白格 / 深深格）；图标色 = 浅蓝 / 深
-    /// 白，文字恒主色。忙碌呈现与 controlCell 同口径（转圈
-    /// + 「执行中」+ 降亮、几何不变）
     private func largeCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, intent: I) -> some View {
         Button(intent: intent) {
             VStack(spacing: 5) {
                 if busy {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(largeInk)
+                        .tint(actionTint(busy))
                         .frame(height: 22)
                     Text("执行中")
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(largeInk)
                 } else {
                     Image(systemName: icon)
                         .font(.system(size: 21, weight: .light))
-                        .foregroundStyle(largeDark ? largeInk : largeAccent)
                         .frame(height: 22)
                     Text(label)
                         .font(.system(size: 12.5, weight: .medium))
-                        .foregroundStyle(largeInk)
                         .lineLimit(1)
                 }
             }
-            .opacity(busy ? 0.65 : 1)
+            .foregroundStyle(actionTint(busy))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 10)
-            .background(largeTile, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .padding(.vertical, 6)
+            .background { actionSurface(busy: busy) }
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WidgetActionPressStyle())
     }
 
-    /// 单格：busy 时图标位换不定式 ProgressView 转圈（小组件里能真正动起来
-    /// 的呈现）、文案换「执行中」、整体降亮——点没点到一眼可见；几何与
-    /// 常态完全一致（同内边距 / 圆角 / 底色深度只微调），不跳版。
     private func controlCell<I: AppIntent>(_ icon: String, _ label: String, busy: Bool, compact: Bool = false, intent: I) -> some View {
         Button(intent: intent) {
-            VStack(spacing: 3) {
+            VStack(spacing: 2) {
                 if busy {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(ink)
-                        .frame(height: 19)
+                        .tint(actionTint(busy))
+                        .frame(height: 13)
                     Text("执行中")
                         .font(.system(size: 10))
                 } else {
                     Image(systemName: icon)
-                        .font(.system(size: 16, weight: .light))
+                        .font(.system(size: 13, weight: .medium))
                     Text(label)
                         .font(.system(size: 10))
                 }
             }
-            .foregroundStyle(ink)
-            .opacity(busy ? 0.65 : 1)
+            .foregroundStyle(actionTint(busy))
             .frame(maxWidth: .infinity)
-            .padding(.vertical, compact ? 6 : 8)
-            .background(Color.black.opacity(busy ? 0.10 : 0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .frame(height: compact ? 31 : 35)
+            .background { actionSurface(busy: busy) }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(WidgetActionPressStyle())
     }
 
+}
+
+private struct WidgetActionPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .overlay {
+                if configuration.isPressed {
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(Color(red: 0.16, green: 0.58, blue: 0.53).opacity(0.20))
+                        .allowsHitTesting(false)
+                }
+            }
+    }
 }
 
 // MARK: - Widget 定义

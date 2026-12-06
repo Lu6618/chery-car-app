@@ -171,7 +171,11 @@ enum LionAPI {
             if k.contains("Seat"), stringify(v) == "65535" { continue }
             mapped[k] = v
         }
-        if let avg = body[K.avgFuel] { mapped[K.averageFuel] = avg }
+        let primary = Double(stringify(body[K.averageFuel]))
+        if primary == nil || primary?.isFinite == false || (primary ?? 0) <= 0,
+           let avg = Double(stringify(body[K.avgFuel])), avg.isFinite, avg > 0 {
+            mapped[K.averageFuel] = body[K.avgFuel]
+        }
         return mapped
     }
 
@@ -330,8 +334,58 @@ enum LionAPI {
     /// 座椅（加热/通风）：seatControl 独立接口，字段与 airControl
     /// 内的座椅字段同名（mSeatHeating 等）；取值按 A 线类推
     /// 开 "2" / 关 "0"。受理即成功口径
+    /// v248 目录加固（chery-cloud-sdk controls.json 序列化器级
+    /// 清单对照）：前两排座椅字段是 0–3 分级字符串枚举（本端
+    /// 的开 "2" 正是其中二级）、第三排 0–4；发送前逐字段按目
+    /// 录枚举本地校验，越界值直接拒绝、不发车端（未知字段名
+    /// 不拦——目录之外的联动字段由调用方负责）
     static func seat(_ sess: Session, fields: [(String, Any)], jtwToken: String?) async throws {
+        let frontRow: Set<String> = [K.mSeatHeating, K.pSeatHeating,
+                                     K.mSeatAiry, K.pSeatAiry,
+                                     K.blSeatHeating, K.brSeatHeating,
+                                     K.blSeatAiry, K.brSeatAiry,
+                                     K.bmSeatHeating, K.bmSeatAiry]
+        for (name, value) in fields {
+            let v = stringify(value)
+            if frontRow.contains(name) {
+                guard ["0", "1", "2", "3"].contains(v) else {
+                    throw APIError(message: "座椅档位超出目录范围")
+                }
+            } else if name.hasPrefix("thr"), name.contains("Seat") {
+                guard ["0", "1", "2", "3", "4"].contains(v) else {
+                    throw APIError(message: "座椅档位超出目录范围")
+                }
+            }
+        }
         try await vc(sess, path: K.ascSeatControlPath, jtwToken: jtwToken, fields: fields)
+    }
+
+    /// 权限列表（v248 能力解析）：/asd/v1/baseData/vehicle/
+    /// permissions——入参 vin + vehicleTypeId + authType（车辆
+    /// 列表 autMethod 逗号串转整数数组），返回权限 id 平面
+    /// 列表。会话缺 vehicleTypeId / autMethod（老会话）或响应
+    /// 形状异常 → 返回 nil（能力层按未知态处理，不猜不拦）；
+    /// 列表本身由 Store 按三态解析（出现=列出、有效列表里没
+    /// 出现=未列、拿不到=未知）
+    static func permissions(_ sess: Session) async -> [String]? {
+        guard !sess.vehicleTypeId.isEmpty, !sess.autMethod.isEmpty else { return nil }
+        let roles = sess.autMethod.split(separator: ",").map {
+            Int($0.trimmingCharacters(in: .whitespaces)) ?? -1
+        }
+        guard !roles.isEmpty, roles.allSatisfy({ $0 >= 0 }) else { return nil }
+        guard let json = try? await request(sess, path: K.ascPermissionsPath) { _ in
+            [(K.vin, sess.vin), (K.vehicleTypeId, sess.vehicleTypeId),
+             (K.authType, roles)]
+        }, stringify(json[K.code]) == "000000" else { return nil }
+        var items: [[String: Any]]?
+        if let arr = json[K.body] as? [[String: Any]] {
+            items = arr
+        } else if let s = json[K.body] as? String,
+                  let parsed = (try? JSONSerialization.jsonObject(with: Data(s.utf8))) as? [[String: Any]] {
+            items = parsed
+        }
+        guard let items else { return nil }
+        return items.map { stringify($0[K.id]) }
     }
 
     /// 寻车：findCar {controlType: 1（整数，目录标必填）}。

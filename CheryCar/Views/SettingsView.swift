@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import UIKit
 import UserNotifications
 
@@ -114,7 +115,7 @@ struct SettingsView: View {
     @State private var poseDragStart: (yaw: Double, pitch: Double)?
     /// v141 姿态成品图：松手直渲出的那张（与组件上同一张 PNG），
     /// 非拖动期间卡内展示它而非实时预览——所见即所得；进卡时先读
-    /// App Group 里现成的 widget-car.png 顶上
+    /// App Group 里现成的 的透明车图顶上
     @State private var poseProduct: UIImage?
     /// v141：拖动中切回实时预览，松手直渲完成后切回成品图
     @State private var poseDragging = false
@@ -129,7 +130,7 @@ struct SettingsView: View {
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, sceneLights, rotateSpeed
         case verifyMethod, background, notify, carName, shortcuts, widgetButtons
-        case widgetData, carPose, modelCache
+        case widgetData, carPose, widgetPhoto, modelCache
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -146,6 +147,7 @@ struct SettingsView: View {
             case .widgetButtons: return "组件按钮"
             case .widgetData: return "组件数据"
             case .carPose: return "组件车姿"
+            case .widgetPhoto: return "组件车图"
             case .modelCache: return "模型选择"
             }
         }
@@ -309,6 +311,9 @@ struct SettingsView: View {
                 modelTile("chart.bar.fill", "组件数据", kind: .widgetData)
                 modelTile("rotate.3d", "组件车姿", kind: .carPose)
             }
+            menuRow("photo.on.rectangle", "组件车图", value: "默认车模 / 自定义照片") {
+                activeSheet = .widgetPhoto
+            }
         }
     }
 
@@ -357,7 +362,7 @@ struct SettingsView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 14)
-            .background(RoundedRectangle(cornerRadius: 18).fill(Color.tile))
+            .frostedPanel(radius: 18)
             .overlay(RoundedRectangle(cornerRadius: 18)
                 .strokeBorder(active ? Color.mint : Color.hairline,
                               lineWidth: active ? 1.5 : 1))
@@ -525,8 +530,7 @@ struct SettingsView: View {
             .padding(.horizontal, 14)
             .padding(.vertical, 13)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 20).fill(Color.tile))
-            .overlay(RoundedRectangle(cornerRadius: 20).strokeBorder(Color.hairline, lineWidth: 1))
+            .frostedPanel(radius: 20)
             .contentShape(RoundedRectangle(cornerRadius: 20))
         }
         .buttonStyle(PressableButtonStyle())
@@ -566,6 +570,7 @@ struct SettingsView: View {
             case .widgetButtons: widgetButtonsCard
             case .widgetData: widgetDataCard
             case .carPose: carPoseCard
+            case .widgetPhoto: WidgetPhotoCard()
             case .modelCache: modelCacheCard
             }
             Spacer(minLength: 0)
@@ -621,7 +626,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            .frostedPanel(radius: 12)
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(selected ? Color.mint.opacity(0.55) : Color.hairline,
                               lineWidth: 1))
@@ -672,7 +677,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            .frostedPanel(radius: 12)
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(selected ? Color.mint.opacity(0.55) : Color.hairline,
                               lineWidth: 1))
@@ -851,8 +856,7 @@ struct SettingsView: View {
         .foregroundStyle(Color.softWhite)
         .padding(.horizontal, 14)
         .padding(.vertical, 12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 12)
     }
 
     private func dialogHint(_ kind: InputDialogKind) -> String {
@@ -1061,10 +1065,8 @@ struct SettingsView: View {
                 }
                 .aspectRatio(960.0 / 600.0, contentMode: .fit)
                 .frame(maxWidth: .infinity)
-                .background(Color.white)
+                .frostedPanel(radius: 16)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.hairline, lineWidth: 1))
                 .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .gesture(poseDragGesture)
                 Text("拖动车模选角度：左右拖转一圈、上下拖调俯仰。松手即保存，桌面小组件上的车图随之换成这个姿态；首页车模不受影响。")
@@ -1101,7 +1103,7 @@ struct SettingsView: View {
                let dir = FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: WidgetBridge.groupID),
                let img = UIImage(contentsOfFile: dir
-                .appendingPathComponent("widget-car.png").path) {
+                .appendingPathComponent(WidgetCarRender.imageFilename).path) {
                 poseProduct = img
             }
         }
@@ -1410,7 +1412,7 @@ struct SettingsView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.tile))
+            .frostedPanel(radius: 12)
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .strokeBorder(selected ? Color.mint.opacity(0.55) : Color.hairline,
                               lineWidth: 1))
@@ -1680,12 +1682,91 @@ struct SettingsView: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color.tile))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.hairline, lineWidth: 1))
+        .frostedPanel(radius: 16)
     }
 }
 
 // MARK: - 已选区整行拖拽（v140，Lu 定：拖动排序时整行跟手）
+
+private struct WidgetPhotoCard: View {
+    @State private var selection: PhotosPickerItem?
+    @State private var photo: UIImage?
+    @State private var importing = false
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(Color.tile)
+                    if let photo {
+                        Image(uiImage: photo)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(8)
+                            .accessibilityLabel("已选车图")
+                    } else {
+                        Label("正在使用默认车模", systemImage: "car.side.fill")
+                            .foregroundStyle(Color.softWhite)
+                    }
+                }
+                .frame(height: 116)
+
+                HStack {
+                    PhotosPicker(selection: $selection, matching: .images) {
+                        Label(photo == nil ? "从相册选择" : "更换照片", systemImage: "photo")
+                    }
+                    Spacer()
+                    if photo != nil {
+                        Button("恢复默认车模") {
+                            do {
+                                try WidgetCarPhoto.reset()
+                                photo = nil
+                                error = nil
+                            } catch {
+                                photo = WidgetCarPhoto.load()
+                                self.error = "未能恢复默认车模，请重试。"
+                            }
+                        }
+                    }
+                }
+                .foregroundStyle(Color.softWhite)
+                .disabled(importing)
+
+                if importing { ProgressView("正在读取照片…") }
+                if let error {
+                    Text(error).font(.footnote).foregroundStyle(Color.orange)
+                }
+                Text("照片仅显示在中号和大号桌面小组件中，不改变 App 内的车模。建议选择横图，照片会完整显示。")
+                    .font(.footnote)
+                    .foregroundStyle(Color.dimText)
+            }
+        }
+        .onAppear { photo = WidgetCarPhoto.load() }
+        .task(id: selection) {
+            guard let item = selection else { return }
+            importing = true
+            error = nil
+            defer {
+                importing = false
+                selection = nil
+            }
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    error = "无法读取这张照片，请选择另一张。"
+                    return
+                }
+                try Task.checkCancellation()
+                photo = try WidgetCarPhoto.save(data)
+            } catch is CancellationError {
+                // 退出设置页时不写入尚未完成的导入。
+            } catch {
+                self.error = "未能保存照片，请重试或选择另一张。"
+            }
+        }
+    }
+}
 
 /// 已选列表的整行跟手拖拽（「小组件按钮」「组件数据」两处共用）：
 /// 行右「≡」柄长按 0.18 秒激活拖拽——被拖的**整行**浮起（底色

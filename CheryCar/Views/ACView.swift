@@ -207,6 +207,16 @@ struct ACControlCard: View {
                             purifyOn.toggle()
                             store.requestAirPurify(on: purifyOn)
                         }
+                    } else if store.isSTSP {
+                        // v248：STSP 前除霜是独立原生指令（真钮，
+                        // 本地开关态、能力门控）；空气净化在本线
+                        // 常用控制里无对应项——不显示、不占位
+                        if store.controlVisible("frontDefrost") {
+                            ascToggleButton(icon: "windshield.front.and.heat.waves", label: "前除霜", isOn: defrostOn) {
+                                defrostOn.toggle()
+                                store.requestFrontDefrost(on: defrostOn)
+                            }
+                        }
                     } else {
                         placeholderButton(icon: "windshield.front.and.heat.waves", label: "前除霜")
                         placeholderButton(icon: "leaf", label: "空气净化")
@@ -216,19 +226,7 @@ struct ACControlCard: View {
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 12)
-            .background(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .fill(Color.bg0.opacity(0.88))
-                    .background(
-                        RoundedRectangle(cornerRadius: 22, style: .continuous)
-                            .fill(.ultraThinMaterial)
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 22, style: .continuous)
-                    .strokeBorder(Color.hairline, lineWidth: 1)
-            )
-            .shadow(color: .black.opacity(0.14), radius: 12, y: 5)
+            .frostedPanel(radius: 22)
             if let hint = placeholderHint {
                 PhaseFeedbackLine(kind: .note, text: hint)
                     .padding(.top, 10)

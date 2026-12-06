@@ -75,7 +75,19 @@ struct ControlPanelView: View {
         TileSpec(id: "seatVent", icon: "snowflake", label: "座椅通风"),
     ]
 
+    /// 瓷砖 id → 能力键（v248 门控映射；通风 / 开窗同属车窗族、
+    /// 天窗开 / 翘同属天窗族、座椅加热 / 通风同属座椅族）
+    private static let tileCapabilityKeys: [String: String] = [
+        "ac": "air", "find": "findCar", "trunk": "tailgate",
+        "vent": "window", "window": "window",
+        "sunroof": "sunroof", "sunroofTilt": "sunroof",
+        "seatHeat": "seat", "seatVent": "seat",
+    ]
+
     /// 当前顺序：持久化序优先（只收录仍存在的 ID），未收录的按默认序补尾
+    /// v248：末尾按 Store.controlVisible 过滤——STSP 未列出的
+    /// 功能整块不渲染（fail-closed）、NTSP 仅明确未列时隐藏、
+    /// A 线恒全显，过滤只影响渲染、持久化序原样保留
     private var orderedTiles: [TileSpec] {
         let byID = Dictionary(uniqueKeysWithValues: Self.tileSpecs.map { ($0.id, $0) })
         var seen = Set<String>()
@@ -85,7 +97,7 @@ struct ControlPanelView: View {
             if let spec = byID[key], seen.insert(key).inserted { out.append(spec) }
         }
         for spec in Self.tileSpecs where !seen.contains(spec.id) { out.append(spec) }
-        return out
+        return out.filter { store.controlVisible(Self.tileCapabilityKeys[$0.id] ?? $0.id) }
     }
 
     /// 拖放落位：把 draggedID 与 targetID 在当前序里交换并写回持久化

@@ -17,6 +17,8 @@ struct SecurityView: View {
                     StatusRow(label: "车辆在线", value: store.isOnline ? "在线" : "离线",
                               valueColor: store.isOnline ? .mint : .titanium)
                 }
+                .padding(.horizontal, 12)
+                .frostedPanel(radius: 16)
                 .entrance(0)
 
                 VStack(alignment: .leading, spacing: 12) {
@@ -27,7 +29,9 @@ struct SecurityView: View {
                     note("登录凭证",
                          "登录会话保存在系统钥匙串中；退出登录即清除。短信验证码与 PIN 都不会被记录。")
                 }
-                .padding(.top, 22)
+                .padding(14)
+                .frostedPanel(radius: 16)
+                .padding(.top, 12)
                 .entrance(1)
             }
             .padding(.horizontal, Space.pagePad)

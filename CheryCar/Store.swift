@@ -194,6 +194,10 @@ final class AppStore: ObservableObject {
         // v161：ASC wakeup 的「本进程已发」标记随会话清除，
         // 换账号/换车重新登录后按新 VIN 再发一次
         LionAPI.resetWakeup()
+        // v248：STSP 会话密钥与能力缓存随登出清除
+        StspAPI.resetAuth()
+        capabilityStates = [:]
+        capabilityVin = nil
         session = nil
         condition = nil
         unauthorizedMessage = nil
@@ -415,9 +419,15 @@ final class AppStore: ObservableObject {
             if sess.channel == .asc {
                 LionAPI.wakeupIfNeeded(sess)
                 condition = try await LionAPI.getCondition(sess)
+            } else if sess.channel == .stsp {
+                // v248：STSP 线车况（StspAPI 已规范化成 A 线同形）
+                condition = try await StspAPI.getCondition(sess)
             } else {
                 condition = try await CheryAPI.getCondition(sess)
             }
+            // v248：能力清单随首轮状态成功后加载一次（门控用，
+            // 失败不挡状态呈现，保持未知态、下轮重试）
+            await loadCapabilitiesIfNeeded(sess)
             // v196：刷新成功统一清错误（不分 silent）——此前只有非静默
             // 刷新开始时清，一次失败写下的红字会被后续每 3 秒成功的
             // 静默轮询一直留着，粘在首页不走（诊断实证）
@@ -530,6 +540,11 @@ final class AppStore: ObservableObject {
     private static func fetchTrips(sess: Session, date: String) async throws -> [[String: Any]] {
         if sess.channel == .asc {
             return try await LionAPI.getTrips(sess, date: date)
+        }
+        // v248：STSP 线暂无行程接口（SDK 行程只覆盖 DTSP），
+        // 诚实报错，不拿 A 线接口硬打 platform=2 的车
+        if sess.channel == .stsp {
+            throw APIError(message: "STSP 车型暂不支持行程记录")
         }
         return try await CheryAPI.getTrips(sess, date: date)
     }
@@ -750,6 +765,86 @@ final class AppStore: ObservableObject {
     /// 当前会话是否 ASC（platform=0）线（ACView 前除霜/空气净化
     /// 按钮按此决定真钮还是占位钮）
     var isASC: Bool { session?.channel == .asc }
+
+    /// 当前会话是否 STSP（platform=2）线（v248）
+    var isSTSP: Bool { session?.channel == .stsp }
+
+    // MARK: - 能力三态（v248 全系扩展一期）
+
+    /// 能力三态（借 chery-cloud-sdk 能力矩阵口径）：listed =
+    /// 能力清单明确列出、absent = 拿到有效清单且明确没列、
+    /// unknown = 清单没拿到 / 结构不明。「清单列出」只说明服
+    /// 务端登记了该功能，不等于有硬件、也不等于当前可执行，
+    /// 故本层只用它做显示 / 发送门控，不做执行承诺
+    enum CapabilityState { case listed, absent, unknown }
+
+    /// 控制键 → 能力态（键：lock / engine / window / sunroof /
+    /// findCar / tailgate / air / seat / frontDefrost）
+    @Published var capabilityStates: [String: CapabilityState] = [:]
+    private var capabilityVin: String?
+
+    /// 控件可见性（Lu 的 fail-closed 规矩按通道分级）：
+    /// - STSP（新线、无存量用户）：非 listed 一律不显示
+    /// - NTSP：仅 absent 隐藏；unknown 照旧显示——清单口径未
+    ///   逐车型实证前，不拿它拦存量可用功能（v185 教训）
+    /// - A 线：不门控，行为零改动
+    func controlVisible(_ key: String) -> Bool {
+        guard let sess = session else { return true }
+        switch sess.channel {
+        case .cloudrive: return true
+        case .asc: return capabilityStates[key] != .absent
+        case .stsp: return capabilityStates[key] == .listed
+        }
+    }
+
+    /// STSP 功能键 → funs cmdCode（SDK 目录已核实编号，保留
+    /// 前导零、不用 cmdId / 中文名猜）
+    private static let stspCmdCodes: [String: String] = [
+        "lock": "00623", "findCar": "00625", "frontDefrost": "00657",
+        "sunroof": "00714", "window": "00715", "tailgate": "00717",
+        "seat": "00719", "engine": "00779", "air": "1010",
+    ]
+
+    /// 能力清单加载（每 VIN 每进程一次，成功才缓存；失败保持
+    /// unknown、下轮刷新重试）。STSP 取 funs 全表映射；NTSP
+    /// 取权限 id 列表，只解析审计已钉死编号的天窗 / 尾门两族
+    /// （其余键保持 unknown，不臆测编号）
+    private func loadCapabilitiesIfNeeded(_ sess: Session) async {
+        guard sess.channel == .asc || sess.channel == .stsp else { return }
+        guard capabilityVin != sess.vin else { return }
+        if sess.channel == .stsp {
+            guard let codes = try? await StspAPI.getFuns(sess) else { return }
+            let listed = Set(codes)
+            var states: [String: CapabilityState] = [:]
+            for (key, code) in Self.stspCmdCodes {
+                states[key] = listed.contains(code) ? .listed : .absent
+            }
+            capabilityStates = states
+            capabilityVin = sess.vin
+        } else {
+            guard let ids = await LionAPI.permissions(sess) else { return }
+            // 有效清单 = 非空且 id 全为数字串（SDK 三态解析同
+            // 口径）；坏结构整表按未知处理，不拿坏数据藏按钮
+            let valid = !ids.isEmpty && ids.allSatisfy { !$0.isEmpty && $0.allSatisfy(\.isNumber) }
+            guard valid else { return }
+            let listed = Set(ids)
+            var states = capabilityStates
+            states["sunroof"] = ["209", "20901", "20902", "20903"]
+                .contains(where: listed.contains) ? .listed : .absent
+            states["tailgate"] = ["207", "20701", "20702", "20502"]
+                .contains(where: listed.contains) ? .listed : .absent
+            capabilityStates = states
+            capabilityVin = sess.vin
+        }
+    }
+
+    /// STSP 发送前门控（fail-closed）：能力未确认为 listed
+    /// → 直接拒绝，绝不凭猜测向车端发送
+    private func requireStspCapability(_ key: String) throws {
+        guard capabilityStates[key] == .listed else {
+            throw APIError(message: "该车未提供此功能（功能清单未列出）")
+        }
+    }
 
     /// A 线座椅字段名 → NTSP seatControl 字段名（v165）
     private func ascSeatField(_ aLineKey: String) -> String {
@@ -1226,6 +1321,19 @@ final class AppStore: ObservableObject {
             }
             return
         }
+        // v248：STSP 线锁车（能力门控 → 提交 + sendId 回执确认，
+        // 不走状态比对；jtwToken 本线不用，PIN 门在入口层同口径）
+        if sess.channel == .stsp {
+            do {
+                try requireStspCapability("lock")
+                try await StspAPI.lock(sess, lock: lock)
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+                await refresh()
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             let seq = try await CheryAPI.doorCommand(sess, lock: lock)
             var result = -1
@@ -1257,6 +1365,18 @@ final class AppStore: ObservableObject {
                 let cond = try await LionAPI.engine(sess, start: start, jtwToken: jtwToken)
                 condition = cond
                 setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
+        // v248：STSP 线发动机（回执确认口径同 executeDoor）
+        if sess.channel == .stsp {
+            do {
+                try requireStspCapability("engine")
+                try await StspAPI.engine(sess, start: start)
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+                await refresh()
             } catch {
                 failOrSilence(error)
             }
@@ -1312,6 +1432,25 @@ final class AppStore: ObservableObject {
             }
             return
         }
+        // v248：STSP 线车窗（原生 WINDOW_ALL / WinSkylight 映射
+        // 在 StspAPI 内，回执确认）
+        if sess.channel == .stsp {
+            let mode: StspAPI.WindowMode
+            switch action {
+            case .ventilate: mode = .ventilate
+            case .open: mode = .open
+            case .close: mode = .close
+            }
+            do {
+                try requireStspCapability("window")
+                try await StspAPI.window(sess, mode: mode)
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+                await refresh()
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             let seq = try await CheryAPI.windowCommand(sess, state: action.commandValue)
             var confirmed = false
@@ -1354,6 +1493,17 @@ final class AppStore: ObservableObject {
             }
             return
         }
+        // v248：STSP 线寻车（回执确认）
+        if sess.channel == .stsp {
+            do {
+                try requireStspCapability("findCar")
+                try await StspAPI.findCar(sess)
+                setTerminalPhase(.success("寻车成功"), clearAfter: 2.5)
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             _ = try await CheryAPI.findCarCommand(sess)
             setTerminalPhase(.success("寻车成功"), clearAfter: 2.5)
@@ -1380,6 +1530,18 @@ final class AppStore: ObservableObject {
             }
             return
         }
+        // v248：STSP 线尾门开（回执确认 + 刷车况）
+        if sess.channel == .stsp {
+            do {
+                try requireStspCapability("tailgate")
+                try await StspAPI.tailgate(sess, open: true)
+                setTerminalPhase(.success("后备箱已解锁"), clearAfter: 2.5)
+                await refresh()
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
         do {
             _ = try await CheryAPI.trunkCommand(sess)
             setTerminalPhase(.success("后备箱已解锁"), clearAfter: 2.5)
@@ -1399,6 +1561,18 @@ final class AppStore: ObservableObject {
                 let cond = try await LionAPI.sunroof(sess, op: op, jtwToken: jtwToken)
                 condition = cond
                 setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
+        // v248：STSP 线天窗（op 值域与 A 线同，映射在 StspAPI 内）
+        if sess.channel == .stsp {
+            do {
+                try requireStspCapability("sunroof")
+                try await StspAPI.sunroof(sess, op: op)
+                setTerminalPhase(.success("\(name)成功"), clearAfter: 2.5)
+                await refresh()
             } catch {
                 failOrSilence(error)
             }
@@ -1451,6 +1625,35 @@ final class AppStore: ObservableObject {
                         try await LionAPI.air(sess, on: order.on, temperature: order.temperature,
                                               extra: order.ascExtra.map { ($0.0, $0.1 as Any) },
                                               jtwToken: jtwToken)
+                    }
+                }
+                setTerminalPhase(.success("\(label)成功"), clearAfter: 2.5)
+                await refresh()
+            } catch {
+                failOrSilence(error)
+            }
+            return
+        }
+        // v248：STSP 线空调 / 座椅——座椅单走原生座椅指令；带
+        // 前除霜联动的单只发独立除霜指令（目录口径：除霜不得
+        // 混入空调开关 / 温度）；空气净化在本线常用控制里无
+        // 对应项，明确拒绝不臆造；纯空调单走 AutoAirConditioner
+        //（回执确认在 StspAPI 内逐单完成）
+        if sess.channel == .stsp {
+            do {
+                for order in orders {
+                    if let seatKey = order.seatKey {
+                        try requireStspCapability("seat")
+                        try await StspAPI.seat(sess, field: ascSeatField(seatKey),
+                                               value: order.seatValue ?? "0")
+                    } else if order.ascExtra.contains(where: { $0.0 == K.airPurControlType }) {
+                        throw APIError(message: "STSP 车型暂不支持空气净化")
+                    } else if let defrost = order.ascExtra.first(where: { $0.0 == K.frontDefrosting }) {
+                        try requireStspCapability("frontDefrost")
+                        try await StspAPI.frontDefrost(sess, on: defrost.1 == "1")
+                    } else {
+                        try requireStspCapability("air")
+                        try await StspAPI.air(sess, on: order.on, temperature: order.temperature)
                     }
                 }
                 setTerminalPhase(.success("\(label)成功"), clearAfter: 2.5)

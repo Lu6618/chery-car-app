@@ -97,6 +97,11 @@ enum CarControlExecutor {
     private static func run(asc: ((Session, String) async throws -> Void)? = nil,
                             _ body: (Session) async throws -> Void) async throws {
         let sess = try requireSession()
+        // v248：STSP 线在扩展进程暂未接入——明确拒绝，绝不让
+        // platform=2 的车落到下方 A 线命令体误发
+        if sess.channel == .stsp {
+            throw Failure(message: "STSP 车型暂不支持快捷指令，请在 App 内操作")
+        }
         if sess.channel == .asc {
             guard let asc else { throw Failure(message: "参数待抓包，暂不可用") }
             let token = try await authorize(sess)

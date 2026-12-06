@@ -3893,7 +3893,7 @@ enum WidgetCarRender {
                            state: CarModelState)
         -> (scene: SCNScene, cam: SCNNode, bounds: (min: SCNVector3, max: SCNVector3))? {
         let scene = SCNScene()
-        scene.background.contents = UIColor.white
+        scene.background.contents = UIColor.clear
         scene.lightingEnvironment.contents = SceneCarView.environmentImage()
         // v138：环境强度与首页深底口径一致的 0.7（银漆靠环境反射，
         // 写死 0.55 时组件车图发黑的根因，见 git 历史 v138 注）
@@ -3945,15 +3945,6 @@ enum WidgetCarRender {
         rim.position = SCNVector3(-2, 7, -8)
         rim.look(at: SCNVector3(0, 0, 0))
         scene.rootNode.addChildNode(rim)
-        let shadowMat = SCNMaterial()
-        shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
-        shadowMat.lightingModel = .constant
-        shadowMat.writesToDepthBuffer = false
-        let shadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
-        shadow.geometry?.materials = [shadowMat]
-        shadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-        shadow.position = SCNVector3(0, 0.01, 0)
-        scene.rootNode.addChildNode(shadow)
         // v153：按所载模型定车型——rig 门控与 stance 都按它分流
         let kind = CarModelKind.from(url: modelURL)
         let pivot = SceneCarView.Coordinator.prepareWidgetPivot(
@@ -4107,7 +4098,7 @@ enum WidgetCarRender {
     /// 出图（导入后段）：建场 → 适配取景落相机 → 离屏渲染
     /// （先预热一帧丢弃再正式截，v138 稳态口径：冷截首帧
     /// 环境/纹理未就绪会更暗）
-    static func renderImage(imported carScene: SCNScene, params p: Params) -> UIImage? {
+    static func renderImage(imported carScene: SCNScene, params p: Params) -> (main: UIImage, side: UIImage)? {
         guard let built = buildScene(imported: carScene, modelURL: p.modelURL,
                                      paint: p.paint, plate: p.plate,
                                      appearance: p.appearance,
@@ -4121,8 +4112,15 @@ enum WidgetCarRender {
         renderer.pointOfView = built.cam
         _ = renderer.snapshot(atTime: 0, with: canvasSize,
                               antialiasingMode: .multisampling4X)
-        return renderer.snapshot(atTime: CACurrentMediaTime(), with: canvasSize,
-                                 antialiasingMode: .multisampling4X)
+        let main = renderer.snapshot(atTime: CACurrentMediaTime(), with: canvasSize,
+                                     antialiasingMode: .multisampling4X)
+        // 车头朝 +Z：沿 X 轴取略带俯角的侧视图，复用同一场景与车漆。
+        let sideCamera = fittedCamera(yawDeg: -45, pitchDeg: -12, bounds: built.bounds)
+        SceneCarView.Coordinator.setCamera(built.cam, position: sideCamera.pos,
+                                           target: sideCamera.target, up: SCNVector3(0, 1, 0))
+        let side = renderer.snapshot(atTime: CACurrentMediaTime(), with: CGSize(width: 480, height: 300),
+                                     antialiasingMode: .multisampling4X)
+        return (main, side)
     }
 
     /// 异步全程（v201）：导入经 ModelImportGate 按车型分流
@@ -4144,52 +4142,37 @@ enum WidgetCarRender {
                 completionQueue.async { completion(nil) }
                 return
             }
-            saveImage(img)
-            completionQueue.async { completion(img) }
+            saveImage(img.side, filename: "widget-car-side-v1.png",
+                      account: "widget.carImage.side.v1")
+            saveImage(img.main, filename: imageFilename,
+                      account: SharedKeychain.transparentCarImageAccount)
+            WidgetCenter.shared.reloadTimelines(ofKind: "CheryCarWidget")
+            completionQueue.async { completion(img.main) }
         }
     }
 
-    /// 写盘段（旧同步版 renderAndSave 的后半）：成品图写进
-    /// App Group + 钥匙串兜底 + 重载组件时间线
-    private static func saveImage(_ img: UIImage) {
-        // 组容器写图（原通道，行为不变）：组在描述文件里才有容器；
-        // 自签证书下取不到容器时不能整段放弃——下面的钥匙串兜底
-        // 正是为那种情况准备的，故这里改为尽力写、不作守卫
-        if let data = img.pngData(),
-           let dir = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: WidgetBridge.groupID) {
-            try? data.write(to: dir.appendingPathComponent("widget-car.png"),
-                            options: Data.WritingOptions.atomic)
-        }
-        // v160 兜底车图：另存一份压缩副本进钥匙串，扩展读图时
-        // 组文件 → 钥匙串 → 占位。渲染图是纯白不透明底（buildScene
-        // 把 scene.background 钉成 UIColor.white、无 alpha），JPEG
-        // 不存在透明变黑底的问题；下采样到宽 ≤768、质量 0.72 后
-        // 约几十 KB。仅内容变化时才写，避免每次快照重写大条目
-        if let jpeg = Self.keychainCarJPEG(img),
-           SharedKeychain.loadData(account: SharedKeychain.carImageAccount) != jpeg {
-            SharedKeychain.saveData(jpeg, account: SharedKeychain.carImageAccount)
-        }
-        WidgetCenter.shared.reloadAllTimelines()
-    }
+    /// 新缓存使用透明 PNG，避免升级时重新读到旧版白底图。
+    static let imageFilename = "widget-car-transparent-v2.png"
 
-    /// 钥匙串兜底车图的压缩：宽超过 768 等比下采样（画布 960×600
-    /// → 768×480），再以 JPEG 0.72 编码。原图白底不透明，
-    /// 重绘时 format.opaque 钉死，无 alpha 丢失问题
-    private static func keychainCarJPEG(_ img: UIImage) -> Data? {
-        var target = img
-        let maxWidth: CGFloat = 768
-        if img.size.width > maxWidth {
-            let size = CGSize(width: maxWidth,
-                              height: (img.size.height
-                                * maxWidth / img.size.width).rounded())
-            let format = UIGraphicsImageRendererFormat()
-            format.scale = 1
-            format.opaque = true
-            target = UIGraphicsImageRenderer(size: size, format: format)
-                .image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
+    private static func saveImage(_ img: UIImage, filename: String, account: String) {
+        if let dir = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: WidgetBridge.groupID),
+           let data = img.pngData() {
+            try? data.write(to: dir.appendingPathComponent(filename), options: .atomic)
         }
-        return target.jpegData(compressionQuality: 0.72)
+
+        // 共享容器不可用时仍保留 alpha；兜底图限制在 480px 宽。
+        let width = min(img.size.width, 480)
+        let size = CGSize(width: width, height: (img.size.height * width / img.size.width).rounded())
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        let png = UIGraphicsImageRenderer(size: size, format: format).pngData { _ in
+            img.draw(in: CGRect(origin: .zero, size: size))
+        }
+        if SharedKeychain.loadData(account: account) != png {
+            SharedKeychain.saveData(png, account: account)
+        }
     }
 }
 
@@ -4225,7 +4208,8 @@ struct WidgetCarPosePreview: UIViewRepresentable {
 
     func makeUIView(context: Context) -> SCNView {
         let view = SCNView()
-        view.backgroundColor = .white
+        view.backgroundColor = .clear
+        view.isOpaque = false
         view.antialiasingMode = .multisampling4X
         view.allowsCameraControl = false
         view.autoenablesDefaultLighting = false
