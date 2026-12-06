@@ -194,10 +194,10 @@ struct Provider: TimelineProvider {
         }
         if let dir,
            let img = UIImage(contentsOfFile:
-                dir.appendingPathComponent("widget-car.png").path) {
+                dir.appendingPathComponent("widget-car-transparent-v2.png").path) {
             return img
         }
-        if let data = SharedKeychain.loadData(account: SharedKeychain.carImageAccount) {
+        if let data = SharedKeychain.loadData(account: SharedKeychain.transparentCarImageAccount) {
             return UIImage(data: data)
         }
         return nil
@@ -430,9 +430,14 @@ struct WidgetView: View {
             .scaledToFit()
             .padding(3)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color.white.opacity(0.96), in: shape)
+            .background {
+                RadialGradient(
+                    colors: [largeAccent.opacity(largeDark ? 0.18 : 0.09), .clear],
+                    center: .center, startRadius: 4, endRadius: 116
+                )
+            }
             .clipShape(shape)
-            .overlay(shape.strokeBorder(largeAccent.opacity(0.15), lineWidth: 1))
+            .overlay(shape.strokeBorder(largeAccent.opacity(0.20), lineWidth: 0.75))
             .accessibilityHidden(true)
     }
 

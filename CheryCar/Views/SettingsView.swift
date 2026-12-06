@@ -115,7 +115,7 @@ struct SettingsView: View {
     @State private var poseDragStart: (yaw: Double, pitch: Double)?
     /// v141 姿态成品图：松手直渲出的那张（与组件上同一张 PNG），
     /// 非拖动期间卡内展示它而非实时预览——所见即所得；进卡时先读
-    /// App Group 里现成的 widget-car.png 顶上
+    /// App Group 里现成的 的透明车图顶上
     @State private var poseProduct: UIImage?
     /// v141：拖动中切回实时预览，松手直渲完成后切回成品图
     @State private var poseDragging = false
@@ -1065,10 +1065,8 @@ struct SettingsView: View {
                 }
                 .aspectRatio(960.0 / 600.0, contentMode: .fit)
                 .frame(maxWidth: .infinity)
-                .background(Color.white)
+                .frostedPanel(radius: 16)
                 .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                    .strokeBorder(Color.hairline, lineWidth: 1))
                 .contentShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
                 .gesture(poseDragGesture)
                 Text("拖动车模选角度：左右拖转一圈、上下拖调俯仰。松手即保存，桌面小组件上的车图随之换成这个姿态；首页车模不受影响。")
@@ -1105,7 +1103,7 @@ struct SettingsView: View {
                let dir = FileManager.default.containerURL(
                 forSecurityApplicationGroupIdentifier: WidgetBridge.groupID),
                let img = UIImage(contentsOfFile: dir
-                .appendingPathComponent("widget-car.png").path) {
+                .appendingPathComponent(WidgetCarRender.imageFilename).path) {
                 poseProduct = img
             }
         }
@@ -1701,7 +1699,7 @@ private struct WidgetPhotoCard: View {
             VStack(alignment: .leading, spacing: 12) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 16)
-                        .fill(photo == nil ? Color.tile : Color.white)
+                        .fill(Color.tile)
                     if let photo {
                         Image(uiImage: photo)
                             .resizable()

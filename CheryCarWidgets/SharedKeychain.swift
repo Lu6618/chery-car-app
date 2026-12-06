@@ -26,8 +26,8 @@ enum SharedKeychain {
     static let notifyAccount = "notify.enabled.v1"
     static let busyAccount = "widgetBusy.v2"
     static let lastActionAccount = "widgetLastAction.v1"
-    /// 组件车图的压缩副本（Data 版存取；组容器 PNG 的兜底通道）
-    static let carImageAccount = "widget.carImage.v1"
+    /// 组件透明车图的 PNG 副本（共享容器不可用时的兜底）。
+    static let transparentCarImageAccount = "widget.carImage.transparent.v2"
 
     static func save(_ string: String, account: String) {
         guard let data = string.data(using: .utf8) else { return }
