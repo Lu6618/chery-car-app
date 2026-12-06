@@ -140,7 +140,7 @@ struct Snapshot: Codable {
 struct Entry: TimelineEntry {
     let date: Date
     let snap: Snapshot?
-    /// 主 App 渲好写进 App Group 的本车模型图（无则回退包内 HeroCar 占位图）
+    /// App 选定的自定义照片，或主 App 渲染的本车模型图。
     let car: UIImage?
     /// v111 忙碌动作标识集（扩展内 Intent 点下即写、Provider 读时校验
     /// 新鲜度）；集合内的动作对应格子渲染转圈执行中，其余格子不变。
@@ -193,12 +193,19 @@ struct Provider: TimelineProvider {
         return SharedKeychain.loadData(account: SharedKeychain.carImageAccount) == nil
     }
 
-    /// 本车模型图（Lu v42：用真模型，不用通用图）。取图顺序：
-    /// 主 App 渲好写进 App Group 的原图 → v160 钥匙串压缩副本
-    /// （自签证书下组容器不可达时的兜底）→ nil（视图回退占位）
+    /// 自定义照片优先；未设置则使用现有车模图。每种图均先读组容器，
+    /// 再读各自的钥匙串副本，避免自动渲染覆盖用户照片。
     static func carImage() -> UIImage? {
-        if let dir = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: groupID),
+        let dir = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)
+        if let dir, let photo = UIImage(contentsOfFile:
+            dir.appendingPathComponent("widget-car-custom.jpg").path) {
+            return photo
+        }
+        if let data = SharedKeychain.loadData(account: "widget.customCarPhoto.v1"),
+           let photo = UIImage(data: data) {
+            return photo
+        }
+        if let dir,
            let img = UIImage(contentsOfFile:
                 dir.appendingPathComponent("widget-car.png").path) {
             return img
@@ -389,10 +396,13 @@ struct WidgetView: View {
                 emptyView
             }
         }
-        // v205：大号组件按参考图跟随系统外观出底色（浅近白 /
-        // 深深灰）；小 / 中号维持白底
         .containerBackground(for: .widget) {
-            family == .systemLarge ? largeBg : Color.white
+            LinearGradient(
+                colors: family == .systemLarge && largeDark
+                    ? [Color(red: 0.11, green: 0.17, blue: 0.22), largeBg]
+                    : [Color(red: 0.90, green: 0.95, blue: 1.0), Color.white],
+                startPoint: .topLeading, endPoint: .bottomTrailing
+            )
         }
     }
 
@@ -431,13 +441,25 @@ struct WidgetView: View {
         return [n]
     }
 
-    /// 车图：优先主 App 渲的本车模型图，回退包内占位图
+    /// 统一图片比例和留白：照片完整显示，横图和竖图均不拉伸、不裁切。
     @ViewBuilder private var carPic: some View {
         if let ui = entry.car {
             Image(uiImage: ui).resizable().scaledToFit()
         } else {
             Image("HeroCar").resizable().scaledToFit()
         }
+    }
+
+    private func carStage(height: CGFloat) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        return carPic
+            .padding(6)
+            .frame(maxWidth: .infinity)
+            .frame(height: height)
+            .background(Color.white, in: shape)
+            .clipShape(shape)
+            .overlay(shape.strokeBorder(largeAccent.opacity(0.18), lineWidth: 1))
+            .accessibilityHidden(true)
     }
 
     /// v160：是否摆车图位——有真图（组原图或钥匙串副本）就摆；
@@ -498,6 +520,7 @@ struct WidgetView: View {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
                 Text(dv.value)
                     .font(.system(size: valueSize, weight: .semibold))
+                    .monospacedDigit()
                     .foregroundStyle(ink)
                     .lineLimit(1)
                     .minimumScaleFactor(0.75)
@@ -679,8 +702,7 @@ struct WidgetView: View {
                     // v160 无图降级（兜底通道）：图位收起，左列
                     // 只剩车名，数据网格顶到整行高度，不留空洞
                     if showsCarPic {
-                        carPic
-                            .frame(height: 76)
+                        carStage(height: 76)
                     }
                     Text(carName)
                         .font(.system(size: 12, weight: .semibold))
@@ -716,15 +738,7 @@ struct WidgetView: View {
             HStack(alignment: .top, spacing: 12) {
                 VStack(alignment: .leading, spacing: 8) {
                     if showsCarPic {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 16, style: .continuous)
-                                .fill(Color.white)
-                            carPic
-                                .padding(8)
-                        }
-                        .frame(height: 108)
-                        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous)
-                            .strokeBorder(Color.black.opacity(0.05), lineWidth: 1))
+                        carStage(height: 108)
                     }
                     VStack(alignment: .leading, spacing: 1) {
                         ForEach(carNameLines, id: \.self) { line in
@@ -789,6 +803,7 @@ struct WidgetView: View {
             HStack(alignment: .firstTextBaseline, spacing: 3) {
                 Text(dv.value)
                     .font(.system(size: id == "range" ? 25 : 19, weight: .bold))
+                    .monospacedDigit()
                     .foregroundStyle(id == "range" ? largeAccent : largeInk)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)

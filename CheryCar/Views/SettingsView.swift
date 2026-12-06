@@ -1,4 +1,5 @@
 import SwiftUI
+import PhotosUI
 import UIKit
 import UserNotifications
 
@@ -129,7 +130,7 @@ struct SettingsView: View {
     private enum SheetKind: String, Identifiable {
         case modelScale, paint, interior, sceneLights, rotateSpeed
         case verifyMethod, background, notify, carName, shortcuts, widgetButtons
-        case widgetData, carPose, modelCache
+        case widgetData, carPose, widgetPhoto, modelCache
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -146,6 +147,7 @@ struct SettingsView: View {
             case .widgetButtons: return "组件按钮"
             case .widgetData: return "组件数据"
             case .carPose: return "组件车姿"
+            case .widgetPhoto: return "组件车图"
             case .modelCache: return "模型选择"
             }
         }
@@ -308,6 +310,9 @@ struct SettingsView: View {
                 modelTile("square.grid.2x2.fill", "组件按钮", kind: .widgetButtons)
                 modelTile("chart.bar.fill", "组件数据", kind: .widgetData)
                 modelTile("rotate.3d", "组件车姿", kind: .carPose)
+            }
+            menuRow("photo.on.rectangle", "组件车图", value: "默认车模 / 自定义照片") {
+                activeSheet = .widgetPhoto
             }
         }
     }
@@ -566,6 +571,7 @@ struct SettingsView: View {
             case .widgetButtons: widgetButtonsCard
             case .widgetData: widgetDataCard
             case .carPose: carPoseCard
+            case .widgetPhoto: WidgetPhotoCard()
             case .modelCache: modelCacheCard
             }
             Spacer(minLength: 0)
@@ -1686,6 +1692,86 @@ struct SettingsView: View {
 }
 
 // MARK: - 已选区整行拖拽（v140，Lu 定：拖动排序时整行跟手）
+
+private struct WidgetPhotoCard: View {
+    @State private var selection: PhotosPickerItem?
+    @State private var photo: UIImage?
+    @State private var importing = false
+    @State private var error: String?
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 16)
+                        .fill(photo == nil ? Color.tile : Color.white)
+                    if let photo {
+                        Image(uiImage: photo)
+                            .resizable()
+                            .scaledToFit()
+                            .padding(8)
+                            .accessibilityLabel("已选车图")
+                    } else {
+                        Label("正在使用默认车模", systemImage: "car.side.fill")
+                            .foregroundStyle(Color.softWhite)
+                    }
+                }
+                .frame(height: 116)
+
+                HStack {
+                    PhotosPicker(selection: $selection, matching: .images) {
+                        Label(photo == nil ? "从相册选择" : "更换照片", systemImage: "photo")
+                    }
+                    Spacer()
+                    if photo != nil {
+                        Button("恢复默认车模") {
+                            do {
+                                try WidgetCarPhoto.reset()
+                                photo = nil
+                                error = nil
+                            } catch {
+                                photo = WidgetCarPhoto.load()
+                                self.error = "未能恢复默认车模，请重试。"
+                            }
+                        }
+                    }
+                }
+                .foregroundStyle(Color.softWhite)
+                .disabled(importing)
+
+                if importing { ProgressView("正在读取照片…") }
+                if let error {
+                    Text(error).font(.footnote).foregroundStyle(Color.orange)
+                }
+                Text("照片仅显示在中号和大号桌面小组件中，不改变 App 内的车模。建议选择横图，照片会完整显示。")
+                    .font(.footnote)
+                    .foregroundStyle(Color.dimText)
+            }
+        }
+        .onAppear { photo = WidgetCarPhoto.load() }
+        .task(id: selection) {
+            guard let item = selection else { return }
+            importing = true
+            error = nil
+            defer {
+                importing = false
+                selection = nil
+            }
+            do {
+                guard let data = try await item.loadTransferable(type: Data.self) else {
+                    error = "无法读取这张照片，请选择另一张。"
+                    return
+                }
+                try Task.checkCancellation()
+                photo = try WidgetCarPhoto.save(data)
+            } catch is CancellationError {
+                // 退出设置页时不写入尚未完成的导入。
+            } catch {
+                self.error = "未能保存照片，请重试或选择另一张。"
+            }
+        }
+    }
+}
 
 /// 已选列表的整行跟手拖拽（「小组件按钮」「组件数据」两处共用）：
 /// 行右「≡」柄长按 0.18 秒激活拖拽——被拖的**整行**浮起（底色

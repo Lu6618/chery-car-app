@@ -1,5 +1,71 @@
 import Foundation
+import ImageIO
+import UIKit
 import WidgetKit
+
+/// 用户照片独立存储，不会被车辆状态刷新或 3D 车模重新渲染覆盖。
+enum WidgetCarPhoto {
+    private static let filename = "widget-car-custom.jpg"
+    private static let account = "widget.customCarPhoto.v1"
+
+    private static var fileURL: URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: WidgetBridge.groupID)?
+            .appendingPathComponent(filename)
+    }
+
+    static func load() -> UIImage? {
+        if let url = fileURL, let image = UIImage(contentsOfFile: url.path) { return image }
+        return SharedKeychain.loadData(account: account).flatMap { UIImage(data: $0) }
+    }
+
+    @MainActor
+    static func save(_ original: Data) throws -> UIImage {
+        guard let source = CGImageSourceCreateWithData(original as CFData, nil),
+              let thumbnail = CGImageSourceCreateThumbnailAtIndex(source, 0, [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: 640
+              ] as CFDictionary) else { throw PhotoError.invalidImage }
+
+        let image = UIImage(cgImage: thumbnail)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = true
+        let flattened = UIGraphicsImageRenderer(size: image.size, format: format).image { context in
+            let bounds = CGRect(origin: .zero, size: image.size)
+            UIColor.white.setFill()
+            context.fill(bounds)
+            image.draw(in: bounds)
+        }
+        guard let data = flattened.jpegData(compressionQuality: 0.8) else {
+            throw PhotoError.invalidImage
+        }
+        if let url = fileURL {
+            try data.write(to: url, options: .atomic)
+        }
+        SharedKeychain.saveData(data, account: account)
+        if fileURL == nil, SharedKeychain.loadData(account: account) != data {
+            throw PhotoError.storageUnavailable
+        }
+        WidgetCenter.shared.reloadTimelines(ofKind: "CheryCarWidget")
+        return flattened
+    }
+
+    static func reset() throws {
+        if let url = fileURL, FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        SharedKeychain.delete(account: account)
+        guard SharedKeychain.loadData(account: account) == nil else {
+            throw PhotoError.storageUnavailable
+        }
+        WidgetCenter.shared.reloadTimelines(ofKind: "CheryCarWidget")
+    }
+
+    private enum PhotoError: Error {
+        case invalidImage, storageUnavailable
+    }
+}
 
 /// 桌面小组件数据桥（展示层行为，不改数据模型 / API）：
 /// 主 App 每次状态刷新后，把展示快照 JSON 写进 App Group 的 UserDefaults，
