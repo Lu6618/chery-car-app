@@ -523,6 +523,7 @@ enum DkProbe {
         // op 01 新建并落盘（v240 补过期判定：已过期的记录
         // 不复用，本链重跑 op 01 续领，B7 解的才是有效记录）
         var record: KeyRecord?
+        var op01Bound = false
         let storedRecFresh = storedRecord.flatMap { rec -> KeyRecord? in
             guard rec.deviceId == id.deviceId, rec.vin == session.vin,
                   let exp = rec.vckExpiry, exp.timeIntervalSinceNow > 60 else { return nil }
@@ -544,7 +545,7 @@ enum DkProbe {
             ])
             out += "\n--- op 01 enableVirtualkey（建记录） ---\n"
             let r01 = await healedSend(op: "01", plainParams: p01)
-            let op01Bound = r01.code == 1020
+            op01Bound = r01.code == 1020
             summary.append(op01Bound
                 ? "op 01: code 1020（VIN 已绑定，无新记录）"
                 : "op 01: code \(r01.code.map(String.init) ?? "-")")
