@@ -394,7 +394,7 @@ struct WidgetView: View {
         }
         .containerBackground(for: .widget) {
             if family == .systemMedium {
-                Color.white
+                mediumBackdrop
             } else if reduceTransparency {
                 largeBg
             } else {
@@ -662,60 +662,123 @@ struct WidgetView: View {
         }
     }
 
-    private func mediumView(_ s: Snapshot) -> some View {
-        VStack(spacing: 5) {
-            HStack(spacing: 6) {
-                Text(carName)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(ink)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-                Spacer(minLength: 0)
-                lockPill(s)
-            }
-            HStack(spacing: 12) {
-                Group {
-                    if let photo = entry.car {
-                        Image(uiImage: photo)
-                            .resizable()
-                            .scaledToFit()
-                    } else {
-                        Image(systemName: "car.side.fill")
-                            .font(.system(size: 32, weight: .light))
-                            .foregroundStyle(sub)
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .accessibilityHidden(true)
+    private let cockpitTeal = Color(red: 0.10, green: 0.39, blue: 0.38)
 
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(["range", "oil", "fuel"], id: \.self) { id in
-                        let dv = s.dataValue(id)
-                        VStack(alignment: .leading, spacing: 0) {
-                            Text(s.dataLabel(id))
-                                .font(.system(size: 8, weight: .medium))
-                                .foregroundStyle(sub)
-                            HStack(spacing: 5) {
-                                if id == "oil" {
-                                    fuelBar(s).frame(width: 26, height: 3)
-                                }
-                                metricValue(dv.value, unit: dv.unit, size: 12,
-                                            tint: ink, unitSize: 9)
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            HStack(spacing: 6) {
-                ForEach(Self.mediumActions, id: \.self) { id in
-                    actionCell(id, s, compact: true)
-                }
+    private var mediumBackdrop: some View {
+        let shape = ContainerRelativeShape()
+        return ZStack {
+            if reduceTransparency {
+                Color(red: 0.95, green: 0.97, blue: 0.98)
+            } else {
+                LinearGradient(colors: [
+                    Color(red: 0.86, green: 0.89, blue: 0.95),
+                    Color(red: 0.98, green: 0.99, blue: 1),
+                    Color(red: 0.89, green: 0.93, blue: 0.96)
+                ], startPoint: .topLeading, endPoint: .bottomTrailing)
+                RadialGradient(colors: [.white.opacity(0.65), .clear],
+                               center: .bottomLeading, startRadius: 8, endRadius: 220)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay {
+            shape.strokeBorder(.white.opacity(0.92), lineWidth: 1.2).padding(2)
+        }
+    }
+
+    private func mediumView(_ s: Snapshot) -> some View {
+        GeometryReader { geo in
+            let compact = geo.size.height < 124
+            let gap: CGFloat = compact ? 4 : 6
+            let keysHeight: CGFloat = compact ? 31 : 35
+            let contentHeight = max(1, geo.size.height - keysHeight - gap)
+            VStack(spacing: gap) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 5) {
+                            Text(carName)
+                                .font(.system(size: 14, weight: .semibold))
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.65)
+                            lockPill(s)
+                        }
+                        .foregroundStyle(ink)
+                        .layoutPriority(1)
+                        GeometryReader { stage in
+                            ZStack {
+                                if let photo = entry.car {
+                                    if !reduceTransparency {
+                                        Ellipse()
+                                            .fill(ink.opacity(0.20))
+                                            .frame(width: stage.size.width * 0.76, height: 5)
+                                            .blur(radius: 3)
+                                            .offset(y: stage.size.height * 0.25)
+                                    }
+                                    Image(uiImage: photo).resizable().scaledToFit()
+                                } else {
+                                    Image(systemName: "car.side.fill")
+                                        .font(.system(size: 29, weight: .light))
+                                        .foregroundStyle(sub)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        }
+                        .accessibilityHidden(true)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+
+                    VStack(spacing: compact ? 2 : 3) {
+                        ForEach(["range", "oil", "fuel"], id: \.self) { id in
+                            mediumMetric(id, s, compact: compact)
+                        }
+                    }
+                    .frame(width: geo.size.width * 0.35)
+                    .frame(maxHeight: .infinity)
+                }
+                .frame(height: contentHeight)
+
+                HStack(spacing: 6) {
+                    ForEach(Self.mediumActions, id: \.self) { id in
+                        actionCell(id, s, compact: compact)
+                    }
+                }
+                .frame(height: keysHeight)
+            }
+        }
         .widgetURL(URL(string: "cherycar://status"))
+    }
+
+    private func mediumMetric(_ id: String, _ snap: Snapshot, compact: Bool) -> some View {
+        let dv = snap.dataValue(id)
+        return VStack(alignment: .leading, spacing: 0) {
+            Text(snap.dataLabel(id))
+                .font(.system(size: compact ? 9 : 10, weight: .medium))
+                .foregroundStyle(sub)
+            metricValue(dv.value, unit: dv.unit, size: compact ? 13 : 15,
+                        tint: ink, unitSize: compact ? 9 : 10)
+            if id == "oil" {
+                fuelBar(snap).frame(height: 2)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background {
+            if !reduceTransparency {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(.ultraThinMaterial)
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .fill(Color.white.opacity(0.34))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 9, style: .continuous)
+                            .strokeBorder(Color.white.opacity(0.48), lineWidth: 0.7)
+                    }
+                    .shadow(color: ink.opacity(0.06), radius: 3, y: 1)
+            } else {
+                RoundedRectangle(cornerRadius: 9, style: .continuous)
+                    .fill(Color.white.opacity(0.78))
+            }
+        }
     }
 
     private static let mediumActions = ["lock", "engine", "air", "find"]
@@ -959,7 +1022,7 @@ struct WidgetView: View {
                 if busy {
                     ProgressView()
                         .controlSize(.small)
-                        .tint(ink)
+                        .tint(cockpitTeal)
                         .frame(height: 13)
                     Text("执行中")
                         .font(.system(size: 10))
@@ -970,13 +1033,13 @@ struct WidgetView: View {
                         .font(.system(size: 10))
                 }
             }
-            .foregroundStyle(ink)
+            .foregroundStyle(cockpitTeal)
             .opacity(busy ? 0.65 : 1)
             .frame(maxWidth: .infinity)
-            .frame(height: compact ? 31 : 39)
+            .frame(height: compact ? 31 : 35)
             .background {
-                RoundedRectangle(cornerRadius: 9, style: .continuous)
-                    .fill(Color(red: 0.94, green: 0.95, blue: 0.96))
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Color(red: 0.69, green: 0.85, blue: 0.84))
                     .shadow(color: .black.opacity(reduceTransparency ? 0 : 0.055), radius: 2, y: 1)
             }
         }
