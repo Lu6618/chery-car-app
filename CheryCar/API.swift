@@ -119,23 +119,108 @@ enum CheryAPI {
     private static let pMqtt = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7C, 0x29, 0x3D, 0x2D, 0xDD, 0xF6, 0x4D, 0x2C, 0x5D, 0x0C, 0x28, 0x38, 0x93, 0xBB, 0x41, 0x2E, 0x4C, 0x3C, 0x0D, 0x2D, 0x86, 0xF5])
     private static let sessionAccount = "chery.session.v1"
 
-    // MARK: - CheryLinker-iOS 口径（v252 全面采用其 A 线实现）
+    // MARK: - CheryLinker-iOS 口径（v252 采用其 A 线实现；保留）
 
-    /// UAA / 消费端会话头（CheryLinker-iOS UaaApi 的会话级头 +
-    /// 逐请求头合并）：Content-Type 带 charset（无空格）、
-    /// okhttp UA、Accept。其实现今天仍可正常登录，我方旧口径
-    /// （Dart UA / query 传令牌）在换票步吃 401 未认证，故登录
-    /// 链与 cloudrive 层全部改用这套构造（授权体系与滑块除外）
+    /// v252 的会话头：仅密码登录链继续使用（其构造今天仍可
+    /// 完成登录本体，失败点只在换票段，已在 v253 换掉）
     private static let linkerHeaders: [String: String] = [
         "Content-Type": "application/json;charset=UTF-8",
         "User-Agent": "okhttp/4.9.0",
         "Accept": "application/json",
     ]
 
-    private static func linkerHeadersAuth(_ accessToken: String) -> [String: String] {
-        var h = linkerHeaders
-        h["Authorization"] = "Bearer \(accessToken)"
-        return h
+    // MARK: - Xigua SDK 口径（v253：登录链全面换用西瓜 SDK 实现）
+
+    /// v253 定版：v252 的 CheryLinker Bearer 头换票仍被回
+    /// 401——Lu 抓包（官方 App 2026-12-07）与西瓜 SDK 1.6.0
+    /// 字节码双证：能通的换票是「加密通道优先、明文 + Bearer
+    /// 兜底」的两段式，且 UAA 三步（发码/登录/续期）与 BFF
+    /// 调用各有专属头组。此处逐项移植西瓜 NtspProtocol 的
+    /// 构造（agent 在 iOS 上按抓包取 ios；appVersion/Code 取
+    /// 抓包中官方 iOS 现行值 3.8.7 / 26112601；UA 随其传输层
+    /// okhttp/4.12.0）。授权体系与滑块两条例外不变。
+
+    /// UAA 明文三步（发码 / 短信登录）的头组（西瓜
+    /// NtspProtocol.sendSms / loginSms 逐字口径）
+    private static let uaaHeaders: [String: String] = [
+        "Content-Type": "application/json; charset=UTF-8",
+        "Accept-Language": "zh-CN,zh",
+        "User-Agent": "okhttp/4.12.0",
+    ]
+
+    /// 续期（oauth/refresh-token）的头组（西瓜 refreshAppToken
+    /// 口径：多 Accept / agent / request-channel / appVersion）
+    private static let uaaRefreshHeaders: [String: String] = [
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json; charset=UTF-8",
+        "agent": "ios",
+        "request-channel": "app",
+        "appVersion": "3.8.7",
+        "appVersionCode": "26112601",
+        "User-Agent": "okhttp/4.12.0",
+    ]
+
+    /// BFF 加密通道（bffEncrypted）的头组（西瓜逐字口径 +
+    /// agent 按 iOS 抓包取 ios）
+    private static let bffEncHeaders: [String: String] = [
+        "Accept": "application/json, text/plain, */*",
+        "Content-Type": "application/json; charset=UTF-8",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "agent": "ios",
+        "request-channel": "app",
+        "appVersion": "3.8.7",
+        "appVersionCode": "26112601",
+        "encryptFlag": "true",
+        "User-Agent": "okhttp/4.12.0",
+    ]
+
+    /// BFF 明文兜底（换票第二段）的头组（西瓜 exchangeSdkToken
+    /// 后备段逐字口径 + agent 取 ios）
+    private static func bffPlainHeaders(_ accessToken: String) -> [String: String] {
+        [
+            "Content-Type": "application/json; charset=UTF-8",
+            "Authorization": "Bearer \(accessToken)",
+            "agent": "ios",
+            "request-channel": "app",
+            "appVersion": "3.8.7",
+            "appVersionCode": "26112601",
+            "User-Agent": "okhttp/4.12.0",
+        ]
+    }
+
+    /// BFF 加密通道（西瓜 NtspProtocol.bffEncrypted 的等价
+    /// 移植）：明文查询串 = access_token（非空才带）+
+    /// terminal=3 + params 依次拼接，整体经消费端 AES 加密
+    /// 作 encryptParam；POST 时体 = params 紧凑 JSON 同法
+    /// 加密，GET 无体。加密原语与消费端签到通道同一套
+    /// （consumerAESEncrypt：AES-256-CBC、随机 IV 前置、
+    /// base64 后 '+' 换 '-'——与西瓜 CheryCrypto.appEncrypt
+    /// 逐项一致，且已实测可解开官方 App 抓包密文）。返回
+    /// 响应信封的 data 原始形态（字典或数组由调用方取）
+    private static func bffEncrypted(path: String, accessToken: String,
+                                     params: [(String, Any)],
+                                     method: String = "POST") async throws -> Any? {
+        var q = ""
+        if !accessToken.isEmpty { q += K.accessTokenEq + accessToken }
+        q += q.isEmpty ? "terminal=3" : K.terminalSuffix
+        for (k, v) in params { q += "&\(k)=\(stringify(v))" }
+        guard let encParam = consumerAESEncrypt(q).map(consumerQuote) else {
+            throw APIError(message: "请求加密失败")
+        }
+        var body: String? = nil
+        if method == "POST" {
+            guard let encBody = consumerAESEncrypt(orderedJSON(params)) else {
+                throw APIError(message: "请求加密失败")
+            }
+            body = encBody
+        }
+        let r = try await http("\(consumer)\(path)?\(K.encryptParam)=\(encParam)",
+                               method: method, headers: bffEncHeaders, body: body)
+        guard let json = r.json, is200(json[K.status]) else {
+            throw APIError(message: serverMessage(r.json,
+                                                  fallback: "请求失败 HTTP \(r.status)"))
+        }
+        return json[K.dataKey]
     }
 
     /// 从 sdkToken（"NTSP"+JWT）解析 user_name 里的
@@ -265,6 +350,16 @@ enum CheryAPI {
         return ""
     }
 
+    /// 令牌字段多候选读取（v253 西瓜口径）：驼峰名优先、
+    /// 蛇形名兜底（accessToken|access_token、
+    /// refreshToken|refresh_token——UAA 不同端点两种都出）
+    private static func tokenField(_ data: [String: Any], _ camel: String) -> String {
+        let v = stringify(data[camel])
+        if !v.isEmpty { return v }
+        let snake = camel == K.accessToken ? "access_token" : "refresh_token"
+        return stringify(data[snake])
+    }
+
     private static func is200(_ v: Any?) -> Bool {
         if let n = v as? NSNumber { return n.intValue == 200 }
         if let s = v as? String { return s == "200" }
@@ -355,7 +450,7 @@ enum CheryAPI {
                                       (K.scene, K.slideScene)]
         let r = try await http("\(uaa)\(K.smsPath)",
                                method: "POST",
-                               headers: linkerHeaders,
+                               headers: uaaHeaders,
                                body: orderedJSON([(K.mobile, phone),
                                                   (K.template, K.smsTemplate),
                                                   (K.slideVerifyParam, slide),
@@ -374,17 +469,17 @@ enum CheryAPI {
         // 适配（我方续期要用）保留
         let r = try await http("\(uaa)\(K.loginPath)",
                                method: "POST",
-                               headers: linkerHeaders,
+                               headers: uaaHeaders,
                                body: orderedJSON([(K.mobile, phone),
                                                   (K.verificationCode, code)]))
         guard let json = r.json, is200(json[K.status]),
               let data = json[K.dataKey] as? [String: Any],
-              !stringify(data[K.accessToken]).isEmpty else {
+              !tokenField(data, K.accessToken).isEmpty else {
             throw APIError(message: serverMessage(r.json, fallback: "登录失败"))
         }
         return try await bootstrapSession(phone: phone,
-                                          accessToken: stringify(data[K.accessToken]),
-                                          refreshToken: stringify(data[K.refreshToken]),
+                                          accessToken: tokenField(data, K.accessToken),
+                                          refreshToken: tokenField(data, K.refreshToken),
                                           accessExpireAt: resolveAccessExpiry(data),
                                           refreshExpireAt: stringify(data[K.refreshExpireAt]))
     }
@@ -395,8 +490,11 @@ enum CheryAPI {
     private static func resolveAccessExpiry(_ data: [String: Any]) -> String {
         let raw = stringify(data[K.expireAt])
         if !raw.isEmpty { return raw }
-        if let secs = (data[K.expireIn] as? NSNumber)?.doubleValue, secs > 0 {
-            return String(Int((Date().timeIntervalSince1970 + secs) * 1000))
+        // v253：续期响应（抓包实证）用蛇形 expire_in，一并认
+        for key in [K.expireIn, "expire_in"] {
+            if let secs = (data[key] as? NSNumber)?.doubleValue, secs > 0 {
+                return String(Int((Date().timeIntervalSince1970 + secs) * 1000))
+            }
         }
         return ""
     }
@@ -458,39 +556,56 @@ enum CheryAPI {
         let stspId: String
     }
 
-    private static func fetchSdkToken(accessToken: String) async throws -> SdkDerive {
-        // 换车控 SDK token（v252 改用 CheryLinker-iOS 的构造，
-        // 与其 UaaApi.tspToken 逐项一致）：POST 纯路径、无任何
-        // query；令牌走 Authorization: Bearer 头；会话头 =
-        // linkerHeaders（charset CT / okhttp UA / Accept）；
-        // 体为 "{}"。我方旧构造两代都被服务端回 401 未认证：
-        // v250 及以前的 ?access_token= 明文 query、v251 的
-        // encryptParam 加密通道——而其 Bearer 头构造今天仍可
-        // 正常换票，故全量换用。响应除 sdk_token 外我方还要
-        // 到期与三侧 id（会话/续期要用），同响应一并解析；
-        // 令牌字段按其口径多候选 sdk_token / tspSdkToken /
-        // tspToken
-        let tspPlainPath = K.tspPath.components(separatedBy: "?").first ?? ""
-        let t = try await http(
-            "\(consumer)\(tspPlainPath)",
-            method: "POST",
-            headers: linkerHeadersAuth(accessToken),
-            body: "{}")
-        guard let tjson = t.json, is200(tjson[K.status]),
-              let td = tjson[K.dataKey] as? [String: Any] else {
-            throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
-        }
+    /// 换票响应 → SdkDerive（两段共用同一解析：sdk_token
+    /// 多候选 + 到期 + 三侧 id）
+    private static func derive(from td: [String: Any]) -> SdkDerive? {
         var token = stringify(td[K.sdkTokenField])
         if token.isEmpty { token = stringify(td["tspSdkToken"]) }
         if token.isEmpty { token = stringify(td["tspToken"]) }
-        guard !token.isEmpty else {
-            throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
-        }
+        guard !token.isEmpty else { return nil }
         return SdkDerive(sdkToken: token,
                          sdkExpire: stringify(td[K.sdkTokenExpire]),
                          asdId: stringify(td[K.userId]),
                          dtspId: stringify(td[K.dtspUserId]),
                          stspId: stringify(td[K.stspUserId]))
+    }
+
+    private static func fetchSdkToken(accessToken: String, phone: String) async throws -> SdkDerive {
+        // 换车控 SDK token（v253 改用西瓜 SDK 的两段式构造，
+        // 其 NtspProtocol.exchangeSdkToken 字节码定版）：
+        // 我方此前三代构造全吃 401 未认证——v250 明文 query
+        // （只带 CT + UA 两头）、v251 加密通道（查询串只有
+        // access_token&terminal、头组是签到口径）、v252
+        // CheryLinker 的 Bearer 头纯路径。Lu 抓包（官方 App）
+        // 实证能通的两种形状与西瓜的两段一一对应：
+        // 【一段·加密】POST getTspSdkToken?encryptParam=
+        // AES("access_token=…&terminal=3&phone=…")，体 =
+        // AES({"phone": …})，头 = bffEncHeaders（含 agent /
+        // request-channel / appVersion / encryptFlag）；
+        // 【二段·明文兜底】POST …?access_token=…&terminal=3，
+        // 头带 Authorization: Bearer + agent / request-channel
+        // / appVersion，体 "{}"。一段响应无 sdk_token 或抛错
+        // 都落二段（西瓜同款 try-catch 回落）。
+        let tspPlainPath = K.tspPath.components(separatedBy: "?").first ?? ""
+        if !phone.isEmpty,
+           let raw = try? await bffEncrypted(path: tspPlainPath,
+                                             accessToken: accessToken,
+                                             params: [(K.phone, phone)]),
+           let td = raw as? [String: Any],
+           let d = derive(from: td) {
+            return d
+        }
+        let t = try await http(
+            "\(consumer)\(tspPlainPath)?\(K.accessTokenEq)\(consumerQuote(accessToken))\(K.terminalSuffix)",
+            method: "POST",
+            headers: bffPlainHeaders(accessToken),
+            body: "{}")
+        guard let tjson = t.json, is200(tjson[K.status]),
+              let td = tjson[K.dataKey] as? [String: Any],
+              let d = derive(from: td) else {
+            throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
+        }
+        return d
     }
 
     /// 令牌到手后的组装（短信/密码两档共用，v195 自
@@ -500,24 +615,35 @@ enum CheryAPI {
                                  accessExpireAt: String = "",
                                  refreshExpireAt: String = "") async throws -> Session {
         // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
-        // v252：顺序改用 CheryLinker-iOS 口径——登录后先拉
-        // 车辆列表、再换 sdkToken（其 bindVehicles 的实测
-        // 顺序）；列表构造同步换用其口径（见下方请求）
         var vin = "", carName = "", plate = "", modelLine = ""
         var platform = 1, iccid = "", sn = ""
         var vehicleTypeId = "", autMethod = ""
         var channel: ControlChannel = .cloudrive
-        // v252：列表请求改用 CheryLinker-iOS 构造——GET 纯
-        // 路径（无 ?access_token= query、无 terminal 参数）、
-        // Authorization: Bearer 头 + linkerHeaders 会话头；
+        // v253：列表与换票改走西瓜口径并行（其
+        // completeNtspLogin 的 sdkDeferred / vehDeferred
+        // 双飞）：列表 = bffEncrypted GET（encryptParam 通道、
+        // params {mergeAuthFlag: 1}、无体），换票 =
+        // fetchSdkToken 两段式。列表响应 data 直出数组，也
+        // 兼容 {vehicles|vehicleList|carList|list|rows|
+        // records} 包裹形态（西瓜 fetchVehicles 同款多候选）；
         // 响应字段解析（VIN/车型/platform/能力字段）保持我方
         let carListPlainPath = K.carListPath.components(separatedBy: "?").first ?? ""
-        let l = try await http(
-            "\(consumer)\(carListPlainPath)",
-            method: "GET",
-            headers: linkerHeadersAuth(accessToken),
-            body: nil)
-        if let ljson = l.json, let arr = ljson[K.dataKey] as? [[String: Any]], !arr.isEmpty {
+        async let listRaw = bffEncrypted(path: carListPlainPath,
+                                         accessToken: accessToken,
+                                         params: [("mergeAuthFlag", "1")],
+                                         method: "GET")
+        async let derivedF = fetchSdkToken(accessToken: accessToken, phone: phone)
+        let derived = try await derivedF
+        let listData = try await listRaw
+        var arr: [[String: Any]] = []
+        if let a = listData as? [[String: Any]] {
+            arr = a
+        } else if let d = listData as? [String: Any] {
+            for key in ["vehicles", "vehicleList", "carList", "list", "rows", "records"] {
+                if let a = d[key] as? [[String: Any]] { arr = a; break }
+            }
+        }
+        if !arr.isEmpty {
             let v = arr.first(where: { ($0[K.isDefault] as? NSNumber)?.intValue == 1 }) ?? arr[0]
             vin = stringify(v[K.vin])
             carName = stringify(v[K.standardName]).isEmpty ? stringify(v[K.vehicleName]) : stringify(v[K.standardName])
@@ -557,9 +683,6 @@ enum CheryAPI {
                 channel = .asc
             }
         }
-
-        // 列表之后再换 sdkToken（CheryLinker-iOS 顺序）
-        let derived = try await fetchSdkToken(accessToken: accessToken)
 
         let sess = Session(phone: phone,
                            accessToken: accessToken,
@@ -715,11 +838,17 @@ enum CheryAPI {
         guard !sess.refreshToken.isEmpty else {
             throw SessionExpiredError(message: "登录已过期，请重新登录")
         }
+        // v253：续期请求改走西瓜 refreshAppToken 口径——头组
+        // 换 uaaRefreshHeaders（Accept / agent / request-
+        // channel / appVersion 齐全），体补 client_id=bigapp
+        // （此前缺此字段）；响应令牌解析改多候选（抓包实证
+        // 续期响应是蛇形 access_token / refresh_token /
+        // expire_in，此前只认驼峰名会把成功续期误判失败）
         let r = try await http("\(uaa)\(K.refreshPath)",
                                method: "POST",
-                               headers: ["Content-Type": "application/json",
-                                         "accept-language": "zh-CN,zh"],
-                               body: orderedJSON([(K.grantType, K.refreshTokenSnake),
+                               headers: uaaRefreshHeaders,
+                               body: orderedJSON([(K.clientIdField, K.bigapp),
+                                                  (K.grantType, K.refreshTokenSnake),
                                                   (K.refreshTokenSnake, sess.refreshToken)]))
         // 判死分类（FULL-DIG §5.4）：HTTP 401 / 信封 status
         // 401 / 消息命中过期关键词族 → 会话判死；其余失败
@@ -739,13 +868,13 @@ enum CheryAPI {
         }
         guard let json = r.json, is200(json[K.status]),
               let data = json[K.dataKey] as? [String: Any],
-              !stringify(data[K.accessToken]).isEmpty else {
+              !tokenField(data, K.accessToken).isEmpty else {
             throw APIError(message: serverMessage(r.json, fallback: "会话续期失败"))
         }
         var merged = sess
-        merged.accessToken = stringify(data[K.accessToken])
+        merged.accessToken = tokenField(data, K.accessToken)
         // 新 RT 非空才换（服务端轮换口径，FULL-DIG §5.4）
-        let newRT = stringify(data[K.refreshToken])
+        let newRT = tokenField(data, K.refreshToken)
         if !newRT.isEmpty { merged.refreshToken = newRT }
         let exp = resolveAccessExpiry(data)
         if !exp.isEmpty { merged.accessExpireAt = exp }
@@ -755,7 +884,8 @@ enum CheryAPI {
         // RT 不至于丢（旧 RT 可能已被服务端作废），下轮主动
         // 续期直接补派生；成功路径的最终落盘与单次合并一致
         saveSession(merged)
-        let derived = try await fetchSdkToken(accessToken: merged.accessToken)
+        let derived = try await fetchSdkToken(accessToken: merged.accessToken,
+                                              phone: merged.phone)
         merged.sdkToken = derived.sdkToken
         merged.sdkExpire = derived.sdkExpire
         if !derived.asdId.isEmpty { merged.asdId = derived.asdId }
