@@ -141,7 +141,7 @@ struct BleKeyKeyCard: View {
         building = true
         builderNotes = []
         Task {
-            let vin = API.loadSession()?.vin ?? loadedVIN
+            let vin = CheryAPI.loadSession()?.vin ?? loadedVIN
             guard !vin.isEmpty else {
                 await MainActor.run { building = false; builderNotes = ["还没有登录会话，先登录再试"] }
                 return

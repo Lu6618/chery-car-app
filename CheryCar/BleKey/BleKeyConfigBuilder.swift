@@ -125,12 +125,12 @@ enum BleKeyConfigBuilder {
     /// 走一次车辆列表接口，自动挑出当前 VIN 的条目。
     /// 复用 `API` 里已与抓包对齐的两段实现（明文段 / 加密段）。
     static func auto(vin: String, advertisedName: String? = nil) async -> Draft {
-        guard let sess = API.loadSession(), !sess.vin.isEmpty else {
+        guard let sess = CheryAPI.loadSession(), !sess.vin.isEmpty else {
             var c = BleKeyConfig(); c.vin = vin.uppercased()
             return Draft(config: c, notes: [], problems: ["还没有登录会话，先登录再试"], rawEntryFound: false)
         }
         do {
-            let list = try await API.vehicleListRaw(sess)
+            let list = try await CheryAPI.vehicleListRaw(sess)
             let hit = list.first { entry in
                 let v = (entry["vin"] as? String) ?? ""
                 return v.uppercased() == vin.uppercased()
