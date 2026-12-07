@@ -11,6 +11,8 @@ struct BleKeyKeyCard: View {
     @State private var saved = false
     @State private var loadedVIN = ""
 
+    private var bridge: BleKeyMaterialBridge { BleKeyMaterialBridge(rootKeyProvider: DkProbe.materialRootKey) }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             statusLine
@@ -43,6 +45,7 @@ struct BleKeyKeyCard: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
         }
+        .onAppear { service.bind(material: bridge) }
     }
 
     private var statusLine: some View {

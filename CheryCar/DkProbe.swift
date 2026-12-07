@@ -298,6 +298,37 @@ enum DkProbe {
     /// 落盘钥匙记录（身份卡与探针链复用判定用）
     static var storedRecord: KeyRecord? { kcLoad(KeyRecord.self, account: kcRecord) }
 
+    /// 蓝牙钥匙用：把落盘钥匙记录解成**经 CMAC 自证**的对称材料。
+    ///
+    /// 复用本文件已有的封装解析 / 三填充试解 / 候选派生，不另写 RSA 逻辑。
+    /// 只有 `CMAC(候选, 头15B+DER) == 尾16B` 的那一条才会被返回；
+    /// 没有自证的候选一律丢弃——"可能是"的密钥不许流出这一层。
+    /// 不写盘、不打日志、不缓存。
+    static func materialRootKey(for record: KeyRecord) -> Data? {
+        guard let id = identity, !record.encKey.isEmpty,
+              let enc = dataFromHex(record.encKey.lowercased()),
+              let env = parseEncEnvelope(enc),
+              let block = env.rsaBlock,
+              env.tail.count == 16 else { return nil }
+
+        let attempts: [SecKeyAlgorithm] = [
+            .rsaEncryptionPKCS1, .rsaEncryptionOAEPSHA1, .rsaEncryptionOAEPSHA256,
+        ]
+        for algo in attempts {
+            var err: Unmanaged<CFError>?
+            guard let ptCF = SecKeyCreateDecryptedData(id.rsaPrivateKey, algo, block as CFData, &err) else {
+                continue
+            }
+            for candidate in unwrapKeyCandidates(ptCF as Data) {
+                guard candidate.key.count == 16 || candidate.key.count == 32 else { continue }
+                guard let tag = aesCMAC(key: candidate.key, message: env.cmacMessage),
+                      tag == env.tail else { continue }
+                return candidate.key
+            }
+        }
+        return nil
+    }
+
     private static var storedToken: StoredToken? { kcLoad(StoredToken.self, account: kcToken) }
 
     /// 「重置身份」：清三份落盘 + 清进程内缓存，下一链用全新身份
