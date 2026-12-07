@@ -430,52 +430,219 @@ enum CheryAPI {
         return msg.isEmpty ? fallback : msg
     }
 
-    /// 发码 body 的 version 字段（抓包形状：官方填其自身版号，
-    /// 我方填我方营销版号）
-    private static var appVersion: String {
-        Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+    // MARK: - 官方登录序列复刻（v254）
+
+    /// 官方 App 现行版本标识（2026-12-07 抓包，官方 3.8.7 /
+    /// 26112601）：v250–v253 四代换票构造（明文 query、加密
+    /// 通道、Bearer 头、西瓜两段式）全部在 getTspSdkToken 吃
+    /// 401，而官方同日同账号全链 200——差异只剩换票周边的
+    /// 整个登录序列：验证码登录是 encryptParam 加密形态
+    /// （带 source/deviceModel/deviceType/deviceId 四字段，
+    /// 明文签发的令牌疑似 scope 不同）、登录与换票之间还有
+    /// 当前用户详情、getTSPUserinfoV2（car-service 域前置）、
+    /// refresh-token 三组中间步。故 v254 起登录组装按抓包
+    /// 逐步复刻：顺序、形态、头组、查询串明文一律照抓包，
+    /// 不再自选构造。任一步失败按步名报错，真机测试能直接
+    /// 定位序列断点
+    private static let officialVersion = "3.8.7"
+    private static let officialVersionCode = "26112601"
+
+    /// 官方加密段头组（抓包逐字，带 encryptflag；UA 为官方
+    /// Flutter 的 Dart/3.10，accept-encoding 由 URLSession
+    /// 自动带，不手写）
+    private static let officialEncHeaders: [String: String] = [
+        "user-agent": "Dart/3.10 (dart:io)",
+        "appversion": officialVersion,
+        "content-type": "application/json; charset=UTF-8",
+        "encryptflag": "true",
+        "appversioncode": officialVersionCode,
+        "accept": "application/json, text/plain, */*",
+        "accept-language": "zh-CN,zh;q=0.9",
+        "agent": "ios",
+        "x-sermant-group": "",
+        "request-channel": "app",
+    ]
+
+    /// 官方明文段头组（抓包逐字）：与加密段同族但无
+    /// encryptflag（换票明文段、车辆列表明文段用）
+    private static let officialPlainHeaders: [String: String] = [
+        "user-agent": "Dart/3.10 (dart:io)",
+        "appversion": officialVersion,
+        "content-type": "application/json; charset=UTF-8",
+        "appversioncode": officialVersionCode,
+        "accept": "application/json, text/plain, */*",
+        "accept-language": "zh-CN,zh;q=0.9",
+        "agent": "ios",
+        "x-sermant-group": "",
+        "request-channel": "app",
+    ]
+
+    /// 官方 encryptParam 通道（v254 抓包复刻）：查询串明文
+    /// 整体经消费端 AES 加密作 encryptParam（consumerQuote
+    /// 编码）；POST 体 = bodyPairs 紧凑 JSON 同法加密，GET
+    /// 无体。返回响应信封 JSON。失败按 step 命名抛出：
+    /// HTTP 非 200 → 「<步骤>失败 HTTP …：<响应原文>」；
+    /// 信封 status 非 200 → 服务端 message 原文（滑块失败
+    /// 等既有映射照走 serverMessage）
+    private static func officialEncCall(_ base: String, _ path: String,
+                                        method: String = "POST",
+                                        queryPlain: String,
+                                        bodyPairs: [(String, Any)]?,
+                                        step: String) async throws -> [String: Any] {
+        guard let encParam = consumerAESEncrypt(queryPlain).map(consumerQuote) else {
+            throw APIError(message: "\(step)失败：请求加密失败")
+        }
+        var body: String? = nil
+        if let bodyPairs {
+            guard let encBody = consumerAESEncrypt(orderedJSON(bodyPairs)) else {
+                throw APIError(message: "\(step)失败：请求加密失败")
+            }
+            body = encBody
+        }
+        let r = try await http("\(base)\(path)?\(K.encryptParam)=\(encParam)",
+                               method: method, headers: officialEncHeaders, body: body)
+        guard r.status == 200, let json = r.json else {
+            throw APIError(message: "\(step)失败 HTTP \(r.status): \(short(r.text))")
+        }
+        guard is200(json[K.status]) else {
+            throw APIError(message: serverMessage(json, fallback: "\(step)失败"))
+        }
+        return json
     }
 
-    /// 发码（v195 自 v194 移植）：服务端已收紧为滑块硬门——
-    /// 无有效票据回 status 400 / error slide.verify.failed。
-    /// body 按官方抓包形状：{mobile, template:
+    /// 加密段 GET（查询串明文恒为 access_token=<令牌>）：
+    /// 当前用户详情与 getTSPUserinfoV2 共用
+    private static func officialEncGet(_ path: String, accessToken: String,
+                                       step: String) async throws -> [String: Any] {
+        try await officialEncCall(consumer, path, method: "GET",
+                                  queryPlain: K.accessTokenEq + accessToken,
+                                  bodyPairs: nil, step: step)
+    }
+
+    /// 换票明文段（抓包序列第 6 步）：POST getTspSdkToken?
+    /// access_token=…&terminal=3，体 "{}"，明文头组、无
+    /// Authorization 头——与 v250 的差别只在头组补全（官方
+    /// 全套 appversion/agent/request-channel/x-sermant-group）
+    /// 与它在序列中的位置（登录加密形态 + 三组中间步之后）
+    private static func fetchSdkTokenOfficialPlain(_ accessToken: String) async throws -> SdkDerive {
+        let tspPlainPath = K.tspPath.components(separatedBy: "?").first ?? ""
+        let t = try await http(
+            "\(consumer)\(tspPlainPath)?\(K.accessTokenEq)\(consumerQuote(accessToken))\(K.terminalSuffix)",
+            method: "POST", headers: officialPlainHeaders, body: "{}")
+        guard let tjson = t.json, is200(tjson[K.status]),
+              let td = tjson[K.dataKey] as? [String: Any],
+              let d = derive(from: td) else {
+            throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
+        }
+        return d
+    }
+
+    /// 换票加密段（抓包序列第 8 步）：POST getTspSdkToken?
+    /// encryptParam=AES("access_token=…")——查询串明文只有
+    /// access_token 一项（无 &terminal=3、无 &phone，与
+    /// v251/v253 加密段的关键差别），体 = AES({"phone": …})
+    /// （抓包原文是美化排版 JSON，解密后语义与紧凑拼装一致）
+    private static func fetchSdkTokenOfficialEnc(_ accessToken: String,
+                                                   phone: String) async throws -> SdkDerive {
+        let tspPlainPath = K.tspPath.components(separatedBy: "?").first ?? ""
+        let json = try await officialEncCall(consumer, tspPlainPath,
+                                             queryPlain: K.accessTokenEq + accessToken,
+                                             bodyPairs: [(K.phone, phone)],
+                                             step: "SDK 令牌获取（加密段）")
+        guard let td = json[K.dataKey] as? [String: Any],
+              let d = derive(from: td) else {
+            throw APIError(message: "SDK 令牌获取失败（加密段）：响应无 sdk_token")
+        }
+        return d
+    }
+
+    /// 车辆列表响应 data → 车辆数组（直出数组 / 包裹键两形态，
+    /// 与 v253 fetchVehicles 的多候选口径一致）
+    private static func vehicleArray(from data: Any?) -> [[String: Any]] {
+        if let a = data as? [[String: Any]] { return a }
+        if let d = data as? [String: Any] {
+            for key in ["vehicles", "vehicleList", "carList", "list", "rows", "records"] {
+                if let a = d[key] as? [[String: Any]] { return a }
+            }
+        }
+        return []
+    }
+
+    /// 车辆列表明文段（抓包序列第 7 步）：GET list?
+    /// mergeAuthFlag=1&ntspUrlFlag=1&access_token=…&
+    /// terminal=3（K.carListPath 已含前三段），明文头组
+    private static func fetchVehicleListOfficialPlain(_ accessToken: String) async throws -> [[String: Any]] {
+        let r = try await http("\(consumer)\(K.carListPath)\(consumerQuote(accessToken))\(K.terminalSuffix)",
+                               method: "GET", headers: officialPlainHeaders, body: nil)
+        guard r.status == 200, let json = r.json, is200(json[K.status]) else {
+            throw APIError(message: "车辆列表获取失败 HTTP \(r.status): \(short(r.text))")
+        }
+        return vehicleArray(from: json[K.dataKey])
+    }
+
+    /// 车辆列表加密段（抓包序列第 9 步）：查询串明文与明文
+    /// 段逐字相同，整体加密作 encryptParam，加密头组
+    private static func fetchVehicleListOfficialEnc(_ accessToken: String) async throws -> [[String: Any]] {
+        let carListPlainPath = K.carListPath.components(separatedBy: "?").first ?? ""
+        let q = "mergeAuthFlag=1&ntspUrlFlag=1&\(K.accessTokenEq)\(accessToken)\(K.terminalSuffix)"
+        let json = try await officialEncCall(consumer, carListPlainPath, method: "GET",
+                                             queryPlain: q, bodyPairs: nil,
+                                             step: "车辆列表获取（加密段）")
+        return vehicleArray(from: json[K.dataKey])
+    }
+
+    /// 发码（v195 自 v194 移植；v254 传输形态按官方抓包
+    /// 复刻）：服务端已收紧为滑块硬门——无有效票据回
+    /// status 400 / error slide.verify.failed。body 明文与
+    /// 此前一致：{mobile, template:
     /// register_verification_code, slideVerifyParam{platform:4,
-    /// ticket, randstr, appkey, scene}, version}；票据由登录页
-    /// WKWebView 拉起腾讯云验证码现拿现用（一次性）
+    /// ticket, randstr, appkey, scene}, version:"3.8.7"}（版号
+    /// 按抓包取官方值）；票据由登录页 WKWebView 拉起腾讯云
+    /// 验证码现拿现用（一次性）。传输改走官方 encryptParam
+    /// 形态：POST sms?encryptParam=AES("terminal=3")、体 =
+    /// AES(body 明文)、官方加密头组——2026-12-07 抓包解密
+    /// 实证官方发码体与我方明文逐字段同构
     static func sendSms(phone: String, ticket: String, randstr: String) async throws -> String {
         let slide: [(String, Any)] = [(K.platform, 4),
                                       (K.ticket, ticket),
                                       (K.randstr, randstr),
                                       (K.appkey, K.slideAppkey),
                                       (K.scene, K.slideScene)]
-        let r = try await http("\(uaa)\(K.smsPath)",
-                               method: "POST",
-                               headers: uaaHeaders,
-                               body: orderedJSON([(K.mobile, phone),
+        let smsPlainPath = K.smsPath.components(separatedBy: "?").first ?? ""
+        _ = try await officialEncCall(uaa, smsPlainPath,
+                                      queryPlain: K.terminal3,
+                                      bodyPairs: [(K.mobile, phone),
                                                   (K.template, K.smsTemplate),
                                                   (K.slideVerifyParam, slide),
-                                                  (K.versionKey, appVersion)]))
-        if let json = r.json, is200(json[K.status]) { return "验证码已发送" }
-        throw APIError(message: serverMessage(r.json, fallback: "发送验证码失败"))
+                                                  (K.versionKey, officialVersion)],
+                                      step: "发送验证码")
+        return "验证码已发送"
     }
 
     static func loginAndBootstrap(phone: String, code: String) async throws -> Session {
-        // 登录 body（v252 改用 CheryLinker-iOS 口径）：只发
-        // {mobile, verificationCode} 两字段——字段名必须是
-        // verificationCode（其文档实测：写成 code 回「请输入
-        // 验证码」）。v195 起我方按官方抓包补的 source /
-        // deviceModel / deviceType / deviceId 四字段一并去掉，
-        // 与其今天可用的实现逐字一致；响应解析与到期字段
-        // 适配（我方续期要用）保留
-        let r = try await http("\(uaa)\(K.loginPath)",
-                               method: "POST",
-                               headers: uaaHeaders,
-                               body: orderedJSON([(K.mobile, phone),
-                                                  (K.verificationCode, code)]))
-        guard let json = r.json, is200(json[K.status]),
-              let data = json[K.dataKey] as? [String: Any],
+        // 验证码登录（v254 改走官方抓包的 encryptParam 加密
+        // 形态，序列第 2 步）：POST mobile-code-login?
+        // encryptParam=AES("terminal=3")，体 = AES({mobile,
+        // verificationCode, source:20, deviceModel:"iPhone",
+        // deviceType:"ios", deviceId})。v252/v253 的明文 JSON
+        // 登录本体虽能过，但其签发的令牌在后续换票段四代
+        // 构造全吃 401——疑似明文通道签发的令牌 scope 与
+        // 加密通道不同，故登录本体也按抓包复刻；deviceId 用
+        // 本机既有值（identifierForVendor）。响应为驼峰形态
+        // （accessToken / expireAt / refreshToken /
+        // refreshExpireAt），解析沿用既有多候选口径
+        let json = try await officialEncCall(uaa, K.loginPath,
+                                             queryPlain: K.terminal3,
+                                             bodyPairs: [(K.mobile, phone),
+                                                         (K.verificationCode, code),
+                                                         (K.source, 20),
+                                                         (K.deviceModel, K.iphoneValue),
+                                                         (K.deviceType, K.iosValue),
+                                                         (K.deviceId, deviceId)],
+                                             step: "验证码登录")
+        guard let data = json[K.dataKey] as? [String: Any],
               !tokenField(data, K.accessToken).isEmpty else {
-            throw APIError(message: serverMessage(r.json, fallback: "登录失败"))
+            throw APIError(message: "验证码登录失败：响应形状异常")
         }
         return try await bootstrapSession(phone: phone,
                                           accessToken: tokenField(data, K.accessToken),
@@ -609,40 +776,69 @@ enum CheryAPI {
     }
 
     /// 令牌到手后的组装（短信/密码两档共用，v195 自
-    /// loginAndBootstrap 拆出，内部步骤与 v174 原实现一字不动；
-    /// v198 起派生段走 fetchSdkToken、会话补存双到期字段）
+    /// loginAndBootstrap 拆出；v198 起会话补存双到期字段；
+    /// v254 起内部序列按官方抓包复刻，见下）
     static func bootstrapSession(phone: String, accessToken: String, refreshToken: String,
                                  accessExpireAt: String = "",
                                  refreshExpireAt: String = "") async throws -> Session {
-        // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
+        // v254：登录后序列按 2026-12-07 官方 App 抓包逐步
+        // 复刻（官方同账号全链 200 的实测顺序，解密定版）：
+        // ③ 当前用户详情（encryptParam GET，查询串明文
+        //    access_token=…；结果不入会话，只走完这一步）
+        // ④ getTSPUserinfoV2 ×2（encryptParam GET，同上；
+        //    car-service 域在换票之前的前置调用，响应 data
+        //    是 cloudrive 基址，疑似换票前置条件——抓包里
+        //    连发两次，照发两次）
+        // ⑤ refresh-token（encryptParam POST：查询串明文
+        //    access_token=…，体 {client_id:"bigapp",
+        //    grant_type:"refresh_token", refresh_token}；
+        //    抓包返回与登录同一 access_token（蛇形字段），
+        //    以刷新后令牌对继续后续步骤并入会话）
+        // ⑥ 换票明文段 → ⑦ 车辆列表明文段
+        // ⑧ 换票加密段 → ⑨ 车辆列表加密段（以末次结果组装）
+        // 任一步失败按步名报错、不静默跳过（失败透明性）；
+        // 抓包同点位还有 BLE 侧 updateAccountIdByPhone 调用，
+        // 其在官方侧本身回 401、属数字钥匙域，不在登录链内，
+        // 未复刻；owner/list、消息未读数等首页数据调用同理
+        _ = try await officialEncGet(K.detailsPath, accessToken: accessToken,
+                                     step: "当前用户信息获取")
+        _ = try await officialEncGet(K.tspUserinfoPath, accessToken: accessToken,
+                                     step: "TSP 用户信息获取")
+        _ = try await officialEncGet(K.tspUserinfoPath, accessToken: accessToken,
+                                     step: "TSP 用户信息获取")
+        var liveToken = accessToken
+        var liveRefresh = refreshToken
+        var liveAccessExpireAt = accessExpireAt
+        var liveRefreshExpireAt = refreshExpireAt
+        if !refreshToken.isEmpty {
+            let rjson = try await officialEncCall(uaa, K.refreshPath,
+                                                  queryPlain: K.accessTokenEq + accessToken,
+                                                  bodyPairs: [(K.clientIdField, K.bigapp),
+                                                              (K.grantType, K.refreshTokenSnake),
+                                                              (K.refreshTokenSnake, refreshToken)],
+                                                  step: "令牌刷新")
+            guard let rdata = rjson[K.dataKey] as? [String: Any] else {
+                throw APIError(message: "令牌刷新失败：响应形状异常")
+            }
+            let nt = tokenField(rdata, K.accessToken)
+            if !nt.isEmpty { liveToken = nt }
+            let nrt = tokenField(rdata, K.refreshToken)
+            if !nrt.isEmpty { liveRefresh = nrt }
+            let nexp = resolveAccessExpiry(rdata)
+            if !nexp.isEmpty { liveAccessExpireAt = nexp }
+            let nrexp = stringify(rdata[K.refreshExpireAt])
+            if !nrexp.isEmpty { liveRefreshExpireAt = nrexp }
+        }
+        _ = try await fetchSdkTokenOfficialPlain(liveToken)
+        let arrPlain = try await fetchVehicleListOfficialPlain(liveToken)
+        let derived = try await fetchSdkTokenOfficialEnc(liveToken, phone: phone)
+        let arrEnc = try await fetchVehicleListOfficialEnc(liveToken)
+        let arr = arrEnc.isEmpty ? arrPlain : arrEnc
+        // 车辆字段解析（取 VIN / 车型 / 车牌 + 通道判定字段）
         var vin = "", carName = "", plate = "", modelLine = ""
         var platform = 1, iccid = "", sn = ""
         var vehicleTypeId = "", autMethod = ""
         var channel: ControlChannel = .cloudrive
-        // v253：列表与换票改走西瓜口径并行（其
-        // completeNtspLogin 的 sdkDeferred / vehDeferred
-        // 双飞）：列表 = bffEncrypted GET（encryptParam 通道、
-        // params {mergeAuthFlag: 1}、无体），换票 =
-        // fetchSdkToken 两段式。列表响应 data 直出数组，也
-        // 兼容 {vehicles|vehicleList|carList|list|rows|
-        // records} 包裹形态（西瓜 fetchVehicles 同款多候选）；
-        // 响应字段解析（VIN/车型/platform/能力字段）保持我方
-        let carListPlainPath = K.carListPath.components(separatedBy: "?").first ?? ""
-        async let listRaw = bffEncrypted(path: carListPlainPath,
-                                         accessToken: accessToken,
-                                         params: [("mergeAuthFlag", "1")],
-                                         method: "GET")
-        async let derivedF = fetchSdkToken(accessToken: accessToken, phone: phone)
-        let derived = try await derivedF
-        let listData = try await listRaw
-        var arr: [[String: Any]] = []
-        if let a = listData as? [[String: Any]] {
-            arr = a
-        } else if let d = listData as? [String: Any] {
-            for key in ["vehicles", "vehicleList", "carList", "list", "rows", "records"] {
-                if let a = d[key] as? [[String: Any]] { arr = a; break }
-            }
-        }
         if !arr.isEmpty {
             let v = arr.first(where: { ($0[K.isDefault] as? NSNumber)?.intValue == 1 }) ?? arr[0]
             vin = stringify(v[K.vin])
@@ -685,10 +881,10 @@ enum CheryAPI {
         }
 
         let sess = Session(phone: phone,
-                           accessToken: accessToken,
-                           refreshToken: refreshToken,
-                           accessExpireAt: accessExpireAt,
-                           refreshExpireAt: refreshExpireAt,
+                           accessToken: liveToken,
+                           refreshToken: liveRefresh,
+                           accessExpireAt: liveAccessExpireAt,
+                           refreshExpireAt: liveRefreshExpireAt,
                            sdkToken: derived.sdkToken,
                            sdkExpire: derived.sdkExpire,
                            asdId: derived.asdId,
