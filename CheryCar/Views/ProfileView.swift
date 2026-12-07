@@ -15,8 +15,6 @@ import SwiftUI
 /// 这里是状态展示 + 手动签到/重试的兜底入口。积分与连续签
 /// 到天数显示在胶囊下方的页头副行里。
 struct ProfileView: View {
-    /// 子页跳转（壳层注入；v211 蓝牙钥匙探针入口要用）
-    var go: (ShellPage) -> Void = { _ in }
     @EnvironmentObject private var store: AppStore
     @ObservedObject private var updater = UpdateChecker.shared
     @Environment(\.openURL) private var openURL
@@ -65,11 +63,6 @@ struct ProfileView: View {
                     StatusRow(label: "服务", value: "雄狮智云 Lion Cloud")
                 }
                 .entrance(3)
-                groupCard("实验") {
-                    bleKeyRow
-                }
-                .entrance(4)
-
                 Button {
                     confirmLogout = true
                 } label: {
@@ -81,7 +74,7 @@ struct ProfileView: View {
                 }
                 .buttonStyle(PressableButtonStyle())
                 .padding(.top, 22)
-                .entrance(5)
+                .entrance(4)
                 .confirmationDialog("退出登录？", isPresented: $confirmLogout, titleVisibility: .visible) {
                     Button("退出登录", role: .destructive) { store.logout() }
                     Button("取消", role: .cancel) {}
@@ -231,34 +224,6 @@ struct ProfileView: View {
             try? await Task.sleep(nanoseconds: 2_200_000_000)
             if updateToastTick == tick { updateToast = nil }
         }
-    }
-
-    // MARK: - 蓝牙钥匙探针入口（v211）
-
-    /// 「蓝牙钥匙」行：与检测更新行同版式，右侧标注「领证探针」
-    /// + 箭头，点按进探针页（壳层 .blekey 子页）
-    private var bleKeyRow: some View {
-        Button {
-            go(.blekey)
-        } label: {
-            HStack(alignment: .firstTextBaseline) {
-                Text("蓝牙钥匙")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.softWhite)
-                Spacer(minLength: 16)
-                HStack(spacing: 6) {
-                    Text("领证探针")
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Color.titanium)
-                    Image(systemName: "chevron.right")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Color.dimText)
-                }
-            }
-            .padding(.vertical, 13)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(PressableButtonStyle())
     }
 
     // MARK: - 页头（主人信息 + 签到入口）
