@@ -371,18 +371,69 @@ enum WidgetCarClient {
         return sign
     }
 
+    /// 从 sdkToken（"NTSP"+JWT）解析 user_name 里的
+    /// dtspUserId（v252，与主 App API.swift 同步改用
+    /// CheryLinker-iOS 口径：cloudrive 的 userId 头与 data
+    /// 内 userId 以令牌解析值为准，解析不出回落镜像 dtspId）
+    private static func jwtDtspUserId(_ token: String) -> String? {
+        var jwt = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if jwt.hasPrefix("NTSP") { jwt.removeFirst(4) }
+        let parts = jwt.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var b64 = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let payloadData = Data(base64Encoded: b64),
+              let payload = (try? JSONSerialization.jsonObject(with: payloadData)) as? [String: Any]
+        else { return nil }
+        if let userName = payload["user_name"] as? String,
+           let inner = (try? JSONSerialization.jsonObject(with: Data(userName.utf8))) as? [String: Any] {
+            let a = stringify(inner["dtspUserId"])
+            if !a.isEmpty { return a }
+            let b = stringify(inner[K.userId])
+            if !b.isEmpty { return b }
+        }
+        for key in ["dtspUserId", K.userId, "sub"] {
+            let v = stringify(payload[key])
+            if !v.isEmpty { return v }
+        }
+        return nil
+    }
+
+    /// cloudrive 业务 data 序列化（v252，与主 App 同步
+    /// CheryLinker-iOS jsonString 口径）：.sortedKeys 紧凑
+    /// 输出，userId 替换为令牌解析值
+    private static func sortedDataJSON(_ pairs: [(String, Any)], userId: String) -> String {
+        var dict: [String: Any] = [:]
+        for (k, v) in pairs { dict[k] = (k == K.userId) ? userId : v }
+        if let d = try? JSONSerialization.data(withJSONObject: dict,
+                                               options: [.sortedKeys, .withoutEscapingSlashes]),
+           let s = String(data: d, encoding: .utf8) {
+            return s
+        }
+        return orderedJSON(pairs)
+    }
+
     private static func cloudriveEnvelope(_ c: Creds, path: String,
                                           dataPairs: [(String, Any)]) async throws -> [String: Any] {
-        let data = orderedJSON(dataPairs)
+        // v252：与主 App 同步 CheryLinker-iOS 构造——data
+        // sortedKeys 序列化、userId 令牌解析值、access_token
+        // NTSP 前缀自动补齐、补 okhttp UA 与 Accept；签名仍
+        // 走授权服务（fetchSign 契约不变）
+        let uid = jwtDtspUserId(c.sdkToken) ?? c.dtspId
+        let data = sortedDataJSON(dataPairs, userId: uid)
         let requestId = randomHex(32)
         let sign = try await fetchSign(c, data: data, requestId: requestId)
         let env = orderedJSON([(K.appIdKey, appId), (K.dataKey, data), (K.requestIdKey, requestId),
                                (K.versionKey, K.versionValue), (K.signKey, sign)])
         let headers: [String: String] = [
             "Content-Type": "application/json",
-            K.userId: c.dtspId,
+            "User-Agent": "okhttp/4.9.0",
+            "Accept": "application/json",
+            K.userId: uid,
             K.timestamp: String(Int(Date().timeIntervalSince1970 * 1000)),
-            K.accessTokenParam: c.sdkToken,
+            K.accessTokenParam: c.sdkToken.hasPrefix("NTSP") ? c.sdkToken : "NTSP" + c.sdkToken,
         ]
         let r = try await http("\(cloudriveBase)\(path)", method: "POST", headers: headers, body: env)
         guard let json = r.json else {

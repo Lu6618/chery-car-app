@@ -115,6 +115,75 @@ enum CheryAPI {
     private static let pResult = Obf.s([0x70, 0x5B, 0x20, 0x2C, 0x3E, 0x8B, 0xD5, 0x5C, 0x2F, 0x7B, 0x27, 0x27, 0x38, 0x80, 0xFB, 0x40, 0x70, 0x4A, 0x2D, 0x24, 0x23, 0x86, 0xF1, 0x7E, 0x3A, 0x4B, 0x3D, 0x25, 0x38, 0xDD, 0xF2, 0x45, 0x31, 0x5C])
     private static let sessionAccount = "chery.session.v1"
 
+    // MARK: - CheryLinker-iOS 口径（v252 全面采用其 A 线实现）
+
+    /// UAA / 消费端会话头（CheryLinker-iOS UaaApi 的会话级头 +
+    /// 逐请求头合并）：Content-Type 带 charset（无空格）、
+    /// okhttp UA、Accept。其实现今天仍可正常登录，我方旧口径
+    /// （Dart UA / query 传令牌）在换票步吃 401 未认证，故登录
+    /// 链与 cloudrive 层全部改用这套构造（授权体系与滑块除外）
+    private static let linkerHeaders: [String: String] = [
+        "Content-Type": "application/json;charset=UTF-8",
+        "User-Agent": "okhttp/4.9.0",
+        "Accept": "application/json",
+    ]
+
+    private static func linkerHeadersAuth(_ accessToken: String) -> [String: String] {
+        var h = linkerHeaders
+        h["Authorization"] = "Bearer \(accessToken)"
+        return h
+    }
+
+    /// 从 sdkToken（"NTSP"+JWT）解析 user_name 里的
+    /// dtspUserId（CheryLinker-iOS dtspUserId(from:) 的等价
+    /// 移植）：cloudrive 的 userId 头与业务 data 里的 userId
+    /// 一律以令牌内解析值为准——官方口径头与令牌不匹配回
+    /// resultCode 999；解析不出回落会话里存的 dtspId
+    private static func jwtDtspUserId(_ token: String) -> String? {
+        var jwt = token.trimmingCharacters(in: .whitespacesAndNewlines)
+        if jwt.hasPrefix("NTSP") { jwt.removeFirst(4) }
+        let parts = jwt.split(separator: ".")
+        guard parts.count >= 2 else { return nil }
+        var b64 = String(parts[1])
+            .replacingOccurrences(of: "-", with: "+")
+            .replacingOccurrences(of: "_", with: "/")
+        while b64.count % 4 != 0 { b64 += "=" }
+        guard let payloadData = Data(base64Encoded: b64),
+              let payload = (try? JSONSerialization.jsonObject(with: payloadData)) as? [String: Any]
+        else { return nil }
+        if let userName = payload["user_name"] as? String,
+           let inner = (try? JSONSerialization.jsonObject(with: Data(userName.utf8))) as? [String: Any] {
+            let a = stringify(inner["dtspUserId"])
+            if !a.isEmpty { return a }
+            let b = stringify(inner[K.userId])
+            if !b.isEmpty { return b }
+        }
+        for key in ["dtspUserId", K.userId, "sub"] {
+            let v = stringify(payload[key])
+            if !v.isEmpty { return v }
+        }
+        return nil
+    }
+
+    private static func cloudriveUserId(_ sess: Session) -> String {
+        jwtDtspUserId(sess.sdkToken) ?? sess.dtspId
+    }
+
+    /// cloudrive 业务 data 序列化（CheryLinker-iOS jsonString
+    /// 口径）：字典化后 .sortedKeys + .withoutEscapingSlashes
+    /// 紧凑输出，保证签名覆盖的 data 与实际发送逐字节一致；
+    /// 其中 userId 一律替换为令牌解析值（见 jwtDtspUserId）
+    private static func sortedDataJSON(_ pairs: [(String, Any)], userId: String) -> String {
+        var dict: [String: Any] = [:]
+        for (k, v) in pairs { dict[k] = (k == K.userId) ? userId : v }
+        if let d = try? JSONSerialization.data(withJSONObject: dict,
+                                               options: [.sortedKeys, .withoutEscapingSlashes]),
+           let s = String(data: d, encoding: .utf8) {
+            return s
+        }
+        return orderedJSON(pairs)
+    }
+
     // MARK: - 会话持久化（Keychain；PIN 永不落盘）
 
     static func loadSession() -> Session? {
@@ -282,8 +351,7 @@ enum CheryAPI {
                                       (K.scene, K.slideScene)]
         let r = try await http("\(uaa)\(K.smsPath)",
                                method: "POST",
-                               headers: ["Content-Type": "application/json",
-                                         "accept-language": "zh-CN,zh"],
+                               headers: linkerHeaders,
                                body: orderedJSON([(K.mobile, phone),
                                                   (K.template, K.smsTemplate),
                                                   (K.slideVerifyParam, slide),
@@ -293,24 +361,18 @@ enum CheryAPI {
     }
 
     static func loginAndBootstrap(phone: String, code: String) async throws -> Session {
-        // 登录 body 按官方抓包补全（v195 自 v194 移植）：
-        // {mobile, verificationCode, source:20,
-        // deviceModel:"iPhone", deviceType:"ios",
-        // deviceId:<32 位大写 hex>}——deviceId 由本机
-        // identifierForVendor UUID 去横线大写派生（形状与官方
-        // App 的设备标识逐字同构）
-        let rawDeviceId = UIDevice.current.identifierForVendor?.uuidString ?? ""
-        let loginDeviceId = rawDeviceId.replacingOccurrences(of: "-", with: "").uppercased()
+        // 登录 body（v252 改用 CheryLinker-iOS 口径）：只发
+        // {mobile, verificationCode} 两字段——字段名必须是
+        // verificationCode（其文档实测：写成 code 回「请输入
+        // 验证码」）。v195 起我方按官方抓包补的 source /
+        // deviceModel / deviceType / deviceId 四字段一并去掉，
+        // 与其今天可用的实现逐字一致；响应解析与到期字段
+        // 适配（我方续期要用）保留
         let r = try await http("\(uaa)\(K.loginPath)",
                                method: "POST",
-                               headers: ["Content-Type": "application/json",
-                                         "accept-language": "zh-CN,zh"],
+                               headers: linkerHeaders,
                                body: orderedJSON([(K.mobile, phone),
-                                                  (K.verificationCode, code),
-                                                  (K.source, 20),
-                                                  (K.deviceModel, K.iphoneValue),
-                                                  (K.deviceType, K.iosValue),
-                                                  (K.deviceId, loginDeviceId)]))
+                                                  (K.verificationCode, code)]))
         guard let json = r.json, is200(json[K.status]),
               let data = json[K.dataKey] as? [String: Any],
               !stringify(data[K.accessToken]).isEmpty else {
@@ -344,8 +406,7 @@ enum CheryAPI {
     static func loginWithPassword(phone: String, password: String) async throws -> Session {
         let sr = try await http("\(uaa)\(K.passwordSecretPath)",
                                 method: "POST",
-                                headers: ["Content-Type": "application/json",
-                                          "accept-language": "zh-CN,zh"],
+                                headers: linkerHeaders,
                                 body: orderedJSON([(K.algorithm, K.aesAlg),
                                                    (K.username, phone)]))
         guard let sjson = sr.json, is200(sjson[K.status]) else {
@@ -364,8 +425,7 @@ enum CheryAPI {
         }
         let r = try await http("\(uaa)\(K.passwordLoginPath)",
                                method: "POST",
-                               headers: ["Content-Type": "application/json",
-                                          "accept-language": "zh-CN,zh"],
+                               headers: linkerHeaders,
                                body: orderedJSON([(K.username, phone),
                                                   (K.password, cipher),
                                                   (K.clientIdField, K.bigapp)]))
@@ -394,31 +454,35 @@ enum CheryAPI {
         let stspId: String
     }
 
-    private static func fetchSdkToken(accessToken: String, phone: String) async throws -> SdkDerive {
-        // 换车控 SDK token（v251 起改走 encryptParam 加密通道：
-        // 明文 ?access_token= 通道已被服务端 401「未认证」拒绝。
-        // 构造与 Lu 2026-11-28 抓包 #111 及 SDK 的 app() 口径
-        // 一致——查询串 "access_token=<token>&terminal=3" 整串
-        // AES 加密后作 encryptParam，体为加密的紧凑 JSON
-        // {"phone":…}，头走消费端 App 头（encryptflag=true /
-        // request-channel=app / agent=android 与抓包、SDK 相同；
-        // 共享头未动，仅此调用改用它））
-        guard let param = consumerAESEncrypt(K.accessTokenEq + accessToken + K.terminalSuffix).map(consumerQuote),
-              let body = consumerAESEncrypt(orderedJSON([(K.phone, phone)])) else {
-            throw APIError(message: "SDK 令牌请求加密失败")
-        }
+    private static func fetchSdkToken(accessToken: String) async throws -> SdkDerive {
+        // 换车控 SDK token（v252 改用 CheryLinker-iOS 的构造，
+        // 与其 UaaApi.tspToken 逐项一致）：POST 纯路径、无任何
+        // query；令牌走 Authorization: Bearer 头；会话头 =
+        // linkerHeaders（charset CT / okhttp UA / Accept）；
+        // 体为 "{}"。我方旧构造两代都被服务端回 401 未认证：
+        // v250 及以前的 ?access_token= 明文 query、v251 的
+        // encryptParam 加密通道——而其 Bearer 头构造今天仍可
+        // 正常换票，故全量换用。响应除 sdk_token 外我方还要
+        // 到期与三侧 id（会话/续期要用），同响应一并解析；
+        // 令牌字段按其口径多候选 sdk_token / tspSdkToken /
+        // tspToken
         let tspPlainPath = K.tspPath.components(separatedBy: "?").first ?? ""
         let t = try await http(
-            "\(consumer)\(tspPlainPath)?\(K.encryptParam)=\(param)",
+            "\(consumer)\(tspPlainPath)",
             method: "POST",
-            headers: consumerAppHeaders,
-            body: body)
+            headers: linkerHeadersAuth(accessToken),
+            body: "{}")
         guard let tjson = t.json, is200(tjson[K.status]),
-              let td = tjson[K.dataKey] as? [String: Any],
-              !stringify(td[K.sdkTokenField]).isEmpty else {
+              let td = tjson[K.dataKey] as? [String: Any] else {
             throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
         }
-        return SdkDerive(sdkToken: stringify(td[K.sdkTokenField]),
+        var token = stringify(td[K.sdkTokenField])
+        if token.isEmpty { token = stringify(td["tspSdkToken"]) }
+        if token.isEmpty { token = stringify(td["tspToken"]) }
+        guard !token.isEmpty else {
+            throw APIError(message: "SDK 令牌获取失败 HTTP \(t.status): \(short(t.text))")
+        }
+        return SdkDerive(sdkToken: token,
                          sdkExpire: stringify(td[K.sdkTokenExpire]),
                          asdId: stringify(td[K.userId]),
                          dtspId: stringify(td[K.dtspUserId]),
@@ -431,17 +495,23 @@ enum CheryAPI {
     static func bootstrapSession(phone: String, accessToken: String, refreshToken: String,
                                  accessExpireAt: String = "",
                                  refreshExpireAt: String = "") async throws -> Session {
-        let derived = try await fetchSdkToken(accessToken: accessToken, phone: phone)
-
         // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
+        // v252：顺序改用 CheryLinker-iOS 口径——登录后先拉
+        // 车辆列表、再换 sdkToken（其 bindVehicles 的实测
+        // 顺序）；列表构造同步换用其口径（见下方请求）
         var vin = "", carName = "", plate = "", modelLine = ""
         var platform = 1, iccid = "", sn = ""
         var vehicleTypeId = "", autMethod = ""
         var channel: ControlChannel = .cloudrive
+        // v252：列表请求改用 CheryLinker-iOS 构造——GET 纯
+        // 路径（无 ?access_token= query、无 terminal 参数）、
+        // Authorization: Bearer 头 + linkerHeaders 会话头；
+        // 响应字段解析（VIN/车型/platform/能力字段）保持我方
+        let carListPlainPath = K.carListPath.components(separatedBy: "?").first ?? ""
         let l = try await http(
-            "\(consumer)\(K.carListPath)\(accessToken.urlEncoded)\(K.terminalSuffix)",
+            "\(consumer)\(carListPlainPath)",
             method: "GET",
-            headers: ["User-Agent": "Dart/3.10 (dart:io)"],
+            headers: linkerHeadersAuth(accessToken),
             body: nil)
         if let ljson = l.json, let arr = ljson[K.dataKey] as? [[String: Any]], !arr.isEmpty {
             let v = arr.first(where: { ($0[K.isDefault] as? NSNumber)?.intValue == 1 }) ?? arr[0]
@@ -483,6 +553,9 @@ enum CheryAPI {
                 channel = .asc
             }
         }
+
+        // 列表之后再换 sdkToken（CheryLinker-iOS 顺序）
+        let derived = try await fetchSdkToken(accessToken: accessToken)
 
         let sess = Session(phone: phone,
                            accessToken: accessToken,
@@ -678,7 +751,7 @@ enum CheryAPI {
         // RT 不至于丢（旧 RT 可能已被服务端作废），下轮主动
         // 续期直接补派生；成功路径的最终落盘与单次合并一致
         saveSession(merged)
-        let derived = try await fetchSdkToken(accessToken: merged.accessToken, phone: merged.phone)
+        let derived = try await fetchSdkToken(accessToken: merged.accessToken)
         merged.sdkToken = derived.sdkToken
         merged.sdkExpire = derived.sdkExpire
         if !derived.asdId.isEmpty { merged.asdId = derived.asdId }
@@ -1075,16 +1148,26 @@ enum CheryAPI {
     private static func sendEnvelope(_ sess: Session, path: String,
                                      dataPairs: [(String, Any)],
                                      extraRetry: Bool = false) async throws -> [String: Any] {
-        let data = orderedJSON(dataPairs)
+        // v252：data 与请求头改用 CheryLinker-iOS 构造——
+        // data 改 sortedKeys 紧凑序列化、userId 取令牌内解析
+        // 值（cloudriveUserId，与头严格一致）；access_token
+        // 缺 NTSP 前缀时自动补齐（其 CheryApi.request 口径）；
+        // 补 okhttp UA 与 Accept。信封拼装与签名换取不变：
+        // 签名仍走授权服务 /v1/sign（同一公式对新 data 串签，
+        // 线上字节与本地签等价——Lu 定例密钥不进包）
+        let uid = cloudriveUserId(sess)
+        let data = sortedDataJSON(dataPairs, userId: uid)
         let requestId = Crypto.randomHex(32)
         let sign = try await fetchSign(sess, data: data, requestId: requestId, extraRetry: extraRetry)
         let env = orderedJSON([(K.appIdKey, appId), (K.dataKey, data), (K.requestIdKey, requestId),
                                (K.versionKey, K.versionValue), (K.signKey, sign)])
         let headers: [String: String] = [
             "Content-Type": "application/json",
-            K.userId: sess.dtspId,
+            "User-Agent": "okhttp/4.9.0",
+            "Accept": "application/json",
+            K.userId: uid,
             K.timestamp: String(Int(Date().timeIntervalSince1970 * 1000)),
-            K.accessTokenParam: sess.sdkToken,
+            K.accessTokenParam: sess.sdkToken.hasPrefix("NTSP") ? sess.sdkToken : "NTSP" + sess.sdkToken,
         ]
         let r = try await http("\(cloudrive)\(path)", method: "POST", headers: headers, body: env)
         guard let json = r.json else {
