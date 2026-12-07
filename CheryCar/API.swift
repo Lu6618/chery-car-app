@@ -510,12 +510,13 @@ enum CheryAPI {
         return json
     }
 
-    /// 加密段 GET（查询串明文恒为 access_token=<令牌>）：
+    /// 加密段 GET（查询串明文恒为 access_token=<令牌>&terminal=3，
+    /// 抓包 75 个样本解密实证：凡带令牌的加密查询必带 terminal）：
     /// 当前用户详情与 getTSPUserinfoV2 共用
     private static func officialEncGet(_ path: String, accessToken: String,
                                        step: String) async throws -> [String: Any] {
         try await officialEncCall(consumer, path, method: "GET",
-                                  queryPlain: K.accessTokenEq + accessToken,
+                                  queryPlain: K.accessTokenEq + accessToken + K.terminalSuffix,
                                   bodyPairs: nil, step: step)
     }
 
@@ -538,15 +539,15 @@ enum CheryAPI {
     }
 
     /// 换票加密段（抓包序列第 8 步）：POST getTspSdkToken?
-    /// encryptParam=AES("access_token=…")——查询串明文只有
-    /// access_token 一项（无 &terminal=3、无 &phone，与
-    /// v251/v253 加密段的关键差别），体 = AES({"phone": …})
+    /// encryptParam=AES("access_token=…&terminal=3")——查询串
+    /// 明文带 terminal（抓包样本解密实证；明文 URL 里则只有
+    /// access_token 一项），体 = AES({"phone": …})
     /// （抓包原文是美化排版 JSON，解密后语义与紧凑拼装一致）
     private static func fetchSdkTokenOfficialEnc(_ accessToken: String,
                                                    phone: String) async throws -> SdkDerive {
         let tspPlainPath = K.tspPath.components(separatedBy: "?").first ?? ""
         let json = try await officialEncCall(consumer, tspPlainPath,
-                                             queryPlain: K.accessTokenEq + accessToken,
+                                             queryPlain: K.accessTokenEq + accessToken + K.terminalSuffix,
                                              bodyPairs: [(K.phone, phone)],
                                              step: "SDK 令牌获取（加密段）")
         guard let td = json[K.dataKey] as? [String: Any],
@@ -784,13 +785,13 @@ enum CheryAPI {
         // v254：登录后序列按 2026-12-07 官方 App 抓包逐步
         // 复刻（官方同账号全链 200 的实测顺序，解密定版）：
         // ③ 当前用户详情（encryptParam GET，查询串明文
-        //    access_token=…；结果不入会话，只走完这一步）
+        //    access_token=…&terminal=3；结果不入会话，只走完这一步）
         // ④ getTSPUserinfoV2 ×2（encryptParam GET，同上；
         //    car-service 域在换票之前的前置调用，响应 data
         //    是 cloudrive 基址，疑似换票前置条件——抓包里
         //    连发两次，照发两次）
         // ⑤ refresh-token（encryptParam POST：查询串明文
-        //    access_token=…，体 {client_id:"bigapp",
+        //    access_token=…&terminal=3，体 {client_id:"bigapp",
         //    grant_type:"refresh_token", refresh_token}；
         //    抓包返回与登录同一 access_token（蛇形字段），
         //    以刷新后令牌对继续后续步骤并入会话）
@@ -812,7 +813,7 @@ enum CheryAPI {
         var liveRefreshExpireAt = refreshExpireAt
         if !refreshToken.isEmpty {
             let rjson = try await officialEncCall(uaa, K.refreshPath,
-                                                  queryPlain: K.accessTokenEq + accessToken,
+                                                  queryPlain: K.accessTokenEq + accessToken + K.terminalSuffix,
                                                   bodyPairs: [(K.clientIdField, K.bigapp),
                                                               (K.grantType, K.refreshTokenSnake),
                                                               (K.refreshTokenSnake, refreshToken)],
