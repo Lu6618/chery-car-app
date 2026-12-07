@@ -277,12 +277,22 @@ final class BleProbe: NSObject, ObservableObject {
         pairCandADefault = aDefault
         pairCandBRolling = bRolling
         pairCandBDefault = bDefault
-        pairingCandidates = [
-            PairingCandidate(id: 1, title: "A · 动态广播值", code: pad6(aRolling)),
-            PairingCandidate(id: 2, title: "A · 默认值", code: pad6(aDefault)),
-            PairingCandidate(id: 3, title: "B · 动态广播值", code: pad6(bRolling)),
-            PairingCandidate(id: 4, title: "B · 默认值", code: pad6(bDefault)),
-        ]
+        var uniqueCandidates: [(title: String, code: String)] = []
+        for (title, code) in [
+            ("A · 动态广播值", pad6(aRolling)),
+            ("A · 默认值", pad6(aDefault)),
+            ("B · 动态广播值", pad6(bRolling)),
+            ("B · 默认值", pad6(bDefault)),
+        ] {
+            if let index = uniqueCandidates.firstIndex(where: { $0.code == code }) {
+                uniqueCandidates[index].title += " / " + title
+            } else {
+                uniqueCandidates.append((title, code))
+            }
+        }
+        pairingCandidates = uniqueCandidates.enumerated().map {
+            PairingCandidate(id: $0.offset + 1, title: $0.element.title, code: $0.element.code)
+        }
         pairCandidatesPrinted = true
         log("--- 配对候选码（弹窗出现时按顺序试） ---")
         log("候选1 A-rolling: \(pad6(aRolling))")
@@ -504,6 +514,9 @@ extension BleProbe: CBPeripheralDelegate {
             // B5 段：读值与 FFE1 通知变化都带 B5 锚点回显（原始 hex + 长度，语义不解读）
             if characteristic.uuid == Self.chrPair {
                 log("B5 FFE1 值（\(data.count)B）: \(hex(data))")
+                if step == .b5PairWait {
+                    log("B5 诊断：FFE1 读取成功且未返回认证错误；此次 GATT 读取没有要求配对，因此 iOS 不会因这次读取弹配对框。")
+                }
             } else if characteristic.uuid == Self.chrNotify {
                 log("B5 FFF2 值（\(data.count)B）: \(hex(data))")
             } else {
@@ -878,8 +891,7 @@ extension BleProbe {
 
     private func beginB5Pairing() {
         step = .b5PairWait
-        log("B5 诱导系统配对：再次读 FFE1（访问可能要求加密的特征会触发 iOS 系统配对对话框）。")
-        log("B5 提示：若系统弹出配对对话框，请点「配对」；若对话框要求输入配对码——不要猜码、不要输入，记下提示原话回报。")
+        log("B5 只读检查：再次读取 FFE1。CoreBluetooth 没有主动弹配对框的 API；只有车端要求加密/认证的 GATT 操作才可能触发系统配对。")
         guard let peripheral = target else {
             log("B5 无连接目标，结束。")
             finish()
@@ -887,7 +899,7 @@ extension BleProbe {
         }
         if let ffe1 = charsByUUID[Self.chrPair] {
             peripheral.readValue(for: ffe1)
-            log("B5 已发起配对诱导读 FFE1，等待 15 秒（期间连接/订阅状态变化全量回显）…")
+            log("B5 已读取 FFE1，等待 15 秒观察车端状态变化；此操作本身不会强制发起配对。")
         } else {
             log("B5 FFE1 不存在，无法诱导配对，直接进入重试。")
         }
@@ -903,9 +915,9 @@ extension BleProbe {
         guard step == .b5Reads else { return }
         step = .b5Ready
         pairingReady = true
-        log("B5 配对已暂停：先在页面查看/复制候选码，再点「触发系统配对」。iOS 配对弹窗由系统管理，App 无法读取或自动填写 PIN。")
+        log("B5 检查已暂停：先查看本次广播推导出的候选码，再点「继续只读检查」。本步骤不会主动发配对请求。")
         if pairingCandidates.isEmpty {
-            log("当前广播未生成候选码；不要猜码。可继续触发配对观察系统提示，或停止并重新扫描车辆广播。")
+            log("当前广播未生成候选码；不要猜码。可继续只读检查，或停止并重新扫描车辆广播。")
         }
         publish()
     }

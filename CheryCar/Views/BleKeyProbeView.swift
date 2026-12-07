@@ -307,7 +307,7 @@ struct BleKeyProbeView: View {
     private var blePairingCard: some View {
         groupCard("配对码候选") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("候选码由本次车辆广播数据计算，尚未实车验证。先复制并记录，再触发系统配对；iOS 弹窗需要你手动输入，App 不能读取或代填。")
+                Text("候选码由本次车辆广播数据计算，尚未实车验证。当前特征读取成功且未要求认证，因此不会弹系统配对框；iOS 只会在车端要求加密/认证的 GATT 操作时自动配对。")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.dimText)
                     .fixedSize(horizontal: false, vertical: true)
@@ -352,7 +352,7 @@ struct BleKeyProbeView: View {
                         copiedPairCode = nil
                         bleProbe.continuePairing()
                     } label: {
-                        Label("触发 iOS 系统配对", systemImage: "lock.iphone")
+                        Label("继续只读检查", systemImage: "arrow.right.circle")
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white)
                             .frame(maxWidth: .infinity)
