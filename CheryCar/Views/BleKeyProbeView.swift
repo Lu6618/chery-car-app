@@ -295,7 +295,7 @@ struct BleKeyProbeView: View {
             .buttonStyle(PressableButtonStyle())
             .disabled(bleProbe.running || bleMissingPrecondition != nil)
             .opacity(bleMissingPrecondition != nil ? 0.45 : 1)
-            Text("近车探针完成扫描、服务发现和只读对照后，会先暂停在配对步骤。确认并复制候选码后，再手动触发 iOS 系统配对。")
+            Text("近车探针完成扫描、服务发现和只读对照后会暂停。iOS 没有由 App 直接弹出系统配对框的 API；需要车端对加密特征操作发起配对。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(3)
@@ -307,13 +307,13 @@ struct BleKeyProbeView: View {
     private var blePairingCard: some View {
         groupCard("配对码候选") {
             VStack(alignment: .leading, spacing: 10) {
-                Text("候选码由本次车辆广播数据计算，尚未实车验证。当前特征读取成功且未要求认证，因此不会弹系统配对框；iOS 只会在车端要求加密/认证的 GATT 操作时自动配对。")
+                Text("候选按 Ingeek SDK 3.6.1 计算，但 MAC / 常量分支取决于安卓 SDK 的 bleNameType。只有 iOS 广播字段能无歧义还原 SDK 所需的 4 字节 random 时才显示候选；仍需安卓 pairKey 日志确认正确分支。当前特征读取成功且未要求认证，因此不会弹系统配对框；iOS 只会在车端要求加密/认证的 GATT 操作时自动配对。")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.dimText)
                     .fixedSize(horizontal: false, vertical: true)
 
                 if bleProbe.pairingCandidates.isEmpty {
-                    Text("本次广播未生成候选码。不要猜码；可重新扫描并确认探针命中了车辆广播。")
+                    Text("本次广播不足以可靠计算配对码，未显示猜测值。请用安卓官方 App 采集 nameType、random、pairKey 日志，确认分支和广播随机字段。")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundStyle(Color.amberSoft)
                 } else {

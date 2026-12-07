@@ -19,13 +19,9 @@ import CryptoKit
 /// B5（v225 新增，保留不动）读 FFE1 / FFF2 值、诱导系统
 /// 配对后以 serial=2 重试 B4，判别「未绑定不理」与
 /// 「RTC 需认证上下文」两嫌疑。
-/// v227 新增配对候选码：真车会主动发起 Passkey 配对
-/// （iOS 弹窗要 6 位码，车机不显示），PIN 派生已定版
-/// （pairing_pin_derivation.md）——B1 首次记录到目标车
-/// （CHR 名）广播时，用当次 manufacturerData 按定版公式
-/// 现算四组候选（分支A/B × 缺省/rolling random）醒目
-/// 回显，B2 连接后与 B6 / B5 各段开始前再出简版回顾行，
-/// 弹窗出现时供按顺序人工输入。
+/// v251 按 Android Ingeek SDK 3.6.1 修正 PIN 推导：只有
+/// iOS manufacturerData 可无歧义对应 06 FF 后 4B 时才显示
+/// MAC / 常量分支候选；nameType 需从 Android 日志确认。
 /// 止步于认证前：S1 认证包（msgId 0x02）由英吉斯 native TA
 /// 铸造，算法待解（已知阻塞，非失败）。本类绝不发任何
 /// 认证 / 会话 / 绑定帧（0x02 / 0x03 / 1355 / 1356 一律不碰）。
@@ -126,10 +122,9 @@ final class BleProbe: NSObject, ObservableObject {
     // MARK: - 配对候选码状态（v227 新增）
     /// 候选块在同一次运行内只输出一次（用首次扫到的目标车广播）。
     private var pairCandidatesPrinted = false
+    private var pairCandidateInputWarned = false
     private var pairCandARolling: Int?
-    private var pairCandADefault: Int?
     private var pairCandBRolling: Int?
-    private var pairCandBDefault: Int?
 
     private var lines: [String] = []
     private var timers: [DispatchWorkItem] = []
@@ -161,16 +156,15 @@ final class BleProbe: NSObject, ObservableObject {
         frameSerial = 1
         probeLabel = "B4"
         pairCandidatesPrinted = false
+        pairCandidateInputWarned = false
         pairCandARolling = nil
-        pairCandADefault = nil
         pairCandBRolling = nil
-        pairCandBDefault = nil
         pairingCandidates = []
         pairingReady = false
         running = true
         log("==== 近车探针（BLE）B1–B6 ====")
         log("VIN: \(vin)")
-        log("范围：扫描 → 连接发现 → 订阅观察 → FFF2 对照实验（基线读 → 发 RTC 帧 serial=1 → 轮询读 → 换 serial=7 对照）→ 配对判别（读 FFE1/FFF2 + 诱导系统配对后重试 RTC 请求）。不发认证/会话/绑定帧；止步于认证前（S1 认证包由英吉斯 native TA 铸造，算法待解，已知阻塞）。")
+        log("范围：扫描 → 连接发现 → 订阅观察 → FFF2 对照实验 → 配对判别。PIN 依 SDK 3.6.1 推导；CoreBluetooth 若未暴露完整随机字段则不猜码。不发认证/会话/绑定帧；止步于认证前（S1 认证包由英吉斯 native TA 铸造，仍需官方 SDK/TA 或安卓运行证据）。")
         log("正在初始化蓝牙…")
         publish()
         central = CBCentralManager(delegate: self, queue: .main)
@@ -217,7 +211,7 @@ final class BleProbe: NSObject, ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: item)
     }
 
-    // MARK: - 配对候选码（v227 新增，pairing_pin_derivation.md 定版）
+    // MARK: - 配对候选码（Ingeek SDK 3.6.1）
 
     private func pad6(_ pin: Int) -> String {
         String(format: "%06d", pin)
@@ -248,41 +242,40 @@ final class BleProbe: NSObject, ObservableObject {
         return pin
     }
 
-    /// B1 首次记录到目标车（CHR 名）广播时，按定版公式现算四组候选码
-    /// 并醒目回显（同一次运行只出一次，用首次扫到的广播）。
-    /// 分支A：key = SHA-256(SHA-256(MAC 6B))，MAC 取自广播名 CHR 后缀；
-    /// 分支B：key 前 4B = 常量 AA C7 1E EB。
-    /// random 在 iOS 上不可确知，两组候选：缺省 00000000；
-    /// rolling = manufacturerData 前 4B（分支B 先字节反序再代入）。
+    /// 只在 iOS 广播数据能无歧义映射到 SDK 的 06 FF 后 4 字节时计算。
+    /// CoreBluetooth 的 manufacturerData 不是完整 ScanRecord；不截断较长数据。
     private func maybePrintPairCandidates(name: String, advertisementData: [String: Any]) {
         guard !pairCandidatesPrinted else { return }
         guard name.hasPrefix("CHR") else { return }
         let macHex = String(name.dropFirst(3))
         guard let macBytes = hexToBytes(macHex), macBytes.count == 6 else { return }
-        guard let mfr = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data,
-              mfr.count >= 4 else { return }
-        let rolling = [UInt8](mfr.prefix(4))
-        // 分支A key：内层摘要以原始字节喂外层，取前 4B
+        guard let mfr = advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data else { return }
+        guard mfr.count == 4 else {
+            if !pairCandidateInputWarned {
+                log("配对 PIN 暂不计算：CoreBluetooth manufacturerData 为 \(mfr.count)B；SDK 3.6.1 要求完整 Android ScanRecord 中 06 FF 后恰好 4B，iOS 此字段不足以无歧义还原。")
+                pairCandidateInputWarned = true
+            }
+            return
+        }
+        let rolling = [UInt8](mfr)
         let inner = SHA256.hash(data: Data(macBytes))
         let outer = SHA256.hash(data: Data(inner))
         let keyA = [UInt8](outer)
-        // 分支B key 前 4B（整条 key_B 与车无关的常量）
-        let keyB: [UInt8] = [0xAA, 0xC7, 0x1E, 0xEB]
-        let zero: [UInt8] = [0, 0, 0, 0]
+        let constKey = Data([0xE8, 0x91, 0xC2, 0x9E, 0x90, 0x10, 0x84, 0x58,
+                             0x05, 0x58, 0x3E, 0x23, 0x50, 0x94, 0xCA, 0x23,
+                             0x68, 0x4D, 0x33, 0x18, 0xEA, 0x96, 0xEB, 0x8F,
+                             0x07, 0xFD, 0x6E, 0xB9, 0xBD, 0xAF, 0xDB, 0x27])
+        let message = Data("INGEEK".utf8) + Data(repeating: 0, count: 11)
+        let hmac = HMAC<SHA256>.authenticationCode(for: message, using: SymmetricKey(data: constKey))
+        let keyB = Array(hmac.prefix(4))
         let aRolling = combinePairPin(key: keyA, random: rolling)
-        let aDefault = combinePairPin(key: keyA, random: zero)
-        let bRolling = combinePairPin(key: keyB, random: Array(rolling.reversed()))
-        let bDefault = combinePairPin(key: keyB, random: zero)
+        let bRolling = combinePairPin(key: keyB, random: rolling)
         pairCandARolling = aRolling
-        pairCandADefault = aDefault
         pairCandBRolling = bRolling
-        pairCandBDefault = bDefault
         var uniqueCandidates: [(title: String, code: String)] = []
         for (title, code) in [
-            ("A · 动态广播值", pad6(aRolling)),
-            ("A · 默认值", pad6(aDefault)),
-            ("B · 动态广播值", pad6(bRolling)),
-            ("B · 默认值", pad6(bDefault)),
+            ("MAC 分支（type 2/3）", pad6(aRolling)),
+            ("常量分支（其他 type）", pad6(bRolling)),
         ] {
             if let index = uniqueCandidates.firstIndex(where: { $0.code == code }) {
                 uniqueCandidates[index].title += " / " + title
@@ -294,22 +287,16 @@ final class BleProbe: NSObject, ObservableObject {
             PairingCandidate(id: $0.offset + 1, title: $0.element.title, code: $0.element.code)
         }
         pairCandidatesPrinted = true
-        log("--- 配对候选码（弹窗出现时按顺序试） ---")
-        log("候选1 A-rolling: \(pad6(aRolling))")
-        log("候选2 A-缺省: \(pad6(aDefault))（探针现算验证）")
-        log("候选3 B-rolling: \(pad6(bRolling))")
-        log("候选4 B-缺省: \(pad6(bDefault))（探针现算验证）")
-        if aDefault != 148329 || bDefault != 149579 {
-            log("⚠️ 警告：缺省组自洽校验不一致（A-缺省算得 \(pad6(aDefault))，定版应为 148329；B-缺省算得 \(pad6(bDefault))，定版应为 149579）——公式实现可能有误，候选码不可信。")
-        }
-        log("（MAC=\(macHex) rolling=\(hex(Data(rolling)))）")
+        log("--- Ingeek SDK 3.6.1 PIN 候选（nameType 尚未从安卓日志确认） ---")
+        log("MAC 分支(type 2/3): \(pad6(aRolling))")
+        log("常量分支(其他 type): \(pad6(bRolling))")
+        log("MAC=\(macHex) random=\(hex(Data(rolling)))；分支需以安卓 nameType/pairKey 日志确认。")
     }
 
     /// 简版回顾行：B2 连接成功后、B6 / B5 各段开始前各输出一次。
     private func logPairCandidatesRecap() {
-        if let a = pairCandARolling, let ad = pairCandADefault,
-           let b = pairCandBRolling, let bd = pairCandBDefault {
-            log("候选码回顾：1=\(pad6(a)) 2=\(pad6(ad)) 3=\(pad6(b)) 4=\(pad6(bd))")
+        if let a = pairCandARolling, let b = pairCandBRolling {
+            log("候选码回顾：MAC(type 2/3)=\(pad6(a)) 常量(其他 type)=\(pad6(b))")
         } else {
             log("候选码回顾：未算出（B1 未记录到目标车 CHR 广播）")
         }
