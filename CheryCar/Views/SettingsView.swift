@@ -131,6 +131,7 @@ struct SettingsView: View {
         case modelScale, paint, interior, sceneLights, rotateSpeed
         case verifyMethod, background, notify, carName, shortcuts, widgetButtons
         case widgetData, carPose, widgetPhoto, modelCache
+        case bleKey
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -149,6 +150,7 @@ struct SettingsView: View {
             case .carPose: return "组件车姿"
             case .widgetPhoto: return "组件车图"
             case .modelCache: return "模型选择"
+            case .bleKey: return "蓝牙钥匙"
             }
         }
     }
@@ -313,6 +315,9 @@ struct SettingsView: View {
             }
             menuRow("photo.on.rectangle", "组件车图", value: "默认车模 / 自定义照片") {
                 activeSheet = .widgetPhoto
+            }
+            menuRow("car.side.fill", "蓝牙钥匙", value: "扫描 · 配对码 · 会话") {
+                activeSheet = .bleKey
             }
         }
     }
@@ -572,6 +577,7 @@ struct SettingsView: View {
             case .carPose: carPoseCard
             case .widgetPhoto: WidgetPhotoCard()
             case .modelCache: modelCacheCard
+            case .bleKey: BleKeyKeyCard()
             }
             Spacer(minLength: 0)
         }
