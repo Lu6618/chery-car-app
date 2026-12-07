@@ -23,7 +23,7 @@ struct BleKeyKeyCard: View {
             }
             jsonEditor
             HStack(spacing: 10) {
-                Button(building ? "生成中…" : "从当前车辆自动生成") { autoGenerate() }
+                Button(building ? "扫描并生成中…" : "自动生成（接口 + 5 秒扫描）") { autoGenerate() }
                     .buttonStyle(.bordered)
                     .disabled(building)
                 Button("保存配置") { saveConfig() }
@@ -146,7 +146,7 @@ struct BleKeyKeyCard: View {
                 await MainActor.run { building = false; builderNotes = ["还没有登录会话，先登录再试"] }
                 return
             }
-            let draft = await BleKeyConfigBuilder.auto(vin: vin)
+            let draft = await BleKeyConfigBuilder.autoScanned(vin: vin, prefix: "CHR", seconds: 5)
             await MainActor.run {
                 building = false
                 builderNotes = draft.notes + draft.problems

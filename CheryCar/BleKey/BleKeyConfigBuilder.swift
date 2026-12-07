@@ -15,6 +15,8 @@ enum BleKeyConfigBuilder {
         var notes: [String]
         var problems: [String]
         var rawEntryFound: Bool
+        /// 原始条目留着，供二次构建（补上实车广播名后重新产出）使用
+        var rawEntry: [String: Any]? = nil
     }
 
     /// 从一条车辆列表条目里抽蓝牙字段。`customerData` 既可能是 JSON 字符串
@@ -70,7 +72,7 @@ enum BleKeyConfigBuilder {
 
         guard let entry else {
             problems.append("车辆列表里没找到这台车（VIN 不匹配）")
-            return Draft(config: config, notes: notes, problems: problems, rawEntryFound: false)
+            return Draft(config: config, notes: notes, problems: problems, rawEntryFound: false, rawEntry: nil)
         }
 
         let fields = bleFields(from: entry)
@@ -119,7 +121,7 @@ enum BleKeyConfigBuilder {
         notes.append("有效期至 \(Self.dateText(config.exp))（可自行改 exp）")
 
         if config.bleSuffix.count != 12 { problems.append("后缀不是 12 位十六进制") }
-        return Draft(config: config, notes: notes, problems: problems, rawEntryFound: true)
+        return Draft(config: config, notes: notes, problems: problems, rawEntryFound: true, rawEntry: entry)
     }
 
     /// 走一次车辆列表接口，自动挑出当前 VIN 的条目。
@@ -145,6 +147,53 @@ enum BleKeyConfigBuilder {
                          problems: ["车辆列表取不到：\((error as? LocalizedError)?.errorDescription ?? "\(error)")"],
                          rawEntryFound: false)
         }
+    }
+
+
+    /// 一键 + 实车核对：先按接口生成，再扫 5 秒广播比对后缀，并把配对码预览算出来。
+    ///
+    /// 三种结果：
+    /// - 扫到同名后缀 → 后缀以实车为准（并已校验一致），附配对码预览
+    /// - 扫到别的 CHR 设备但后缀不符 → 报问题，不保存
+    /// - 什么都没扫到 → 保留派生后缀，明确标注"未与实车核对"
+    static func autoScanned(vin: String, prefix: String = "CHR", seconds: Double = 5) async -> Draft {
+        var draft = await auto(vin: vin)
+        guard !draft.config.rawBLEIdentifier.isEmpty else { return draft }   // 连原始 ID 都没有，扫了也没用
+
+        let samples = await BleKeyScanOnce().run(prefix: prefix, seconds: seconds)
+        let derived = draft.config.bleSuffix
+
+        if samples.isEmpty {
+            draft.notes.append("5 秒内没扫到 \(prefix) 广播（蓝牙未开 / 不在车边 / 未授权）；后缀仍是派生值，连接前请再核对一次")
+            return draft
+        }
+
+        if let hit = samples.first(where: { $0.suffix.caseInsensitiveCompare(derived) == .orderedSame }) {
+            // 用实车广播名重建一次，build 里会做自洽校验
+            draft = build(vin: vin, entry: draft.rawEntry, advertisedName: hit.name)
+            draft.notes.append("实车广播 \(hit.name) 命中（RSSI \(hit.rssi)）")
+            let freshNonce = hit.manufacturer.map { $0.prefix(4) } ?? Data()
+            if freshNonce.count == 4 {
+                draft.notes.append("本轮新鲜数 \(BleKeyCore.hex(freshNonce))")
+                if let code = try? BleKeyCore.pairCode(rawId: draft.config.rawBLEIdentifier,
+                                                       advertisement: hit.manufacturer ?? Data(),
+                                                       pairCodeType: draft.config.pairCodeType) {
+                    let le = BleKeyCore.littleEndian(code.text).map { BleKeyCore.hex($0) } ?? "-"
+                    draft.notes.append("配对码预览 \(code.text)（裸写 FFF1 = \(le)）")
+                } else {
+                    draft.notes.append("这条广播算不出确定码（可能落入随机兜底），连接时会重新取")
+                }
+            } else {
+                draft.notes.append("这条广播没带厂商数据，配对码等连接时再算")
+            }
+            return draft
+        }
+
+        // 有 CHR 设备但后缀全不匹配
+        let seen = samples.prefix(3).map { "\($0.suffix)(\($0.rssi))" }.joined(separator: "、")
+        draft.problems.append("扫到的广播后缀与派生值不一致：派生 \(derived)，实车 \(seen)")
+        draft.notes.append("检查是否站在本车旁边；若实车确实是 \(seen)，说明原始 ID 取错了")
+        return draft
     }
 
     static func dateText(_ epoch: TimeInterval) -> String {
