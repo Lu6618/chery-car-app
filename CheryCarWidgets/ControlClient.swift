@@ -706,7 +706,10 @@ enum WidgetCarClient {
     /// 轮询确认：result=0 成功；result=1 带 失败原因字段 是终局失败、原样抛出；
     /// 轮询到底未确认如实失败（控件显示失败态，绝不假报成功）
     private static func confirm(_ c: Creds, seq: String) async throws {
-        for _ in 0..<10 {
+        // v252：轮询窗口对齐 CheryLinker-iOS sendControl——
+        // 2 秒一轮、上限 20 轮（40 秒；其抓包里首次指令上游
+        // 耗时约 9 秒，我方旧上限 20 秒偏紧）
+        for _ in 0..<20 {
             try await Task.sleep(nanoseconds: 2_000_000_000)
             let detail = try await findResultDetail(c, seq: seq)
             if detail.result == 0 { return }

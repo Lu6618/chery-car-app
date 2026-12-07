@@ -809,7 +809,21 @@ final class AppStore: ObservableObject {
     /// unknown、下轮刷新重试）。STSP 取 funs 全表映射；NTSP
     /// 取权限 id 列表，只解析审计已钉死编号的天窗 / 尾门两族
     /// （其余键保持 unknown，不臆测编号）
+    /// A 线权限树原数据（v252：端点与构造采用 CheryLinker-iOS
+    /// 的 permissionList，我方此前 A 线无此调用。其仓库未定义
+    /// 条目 → 功能映射、其 App 本身也不消费，故这里只按每 VIN
+    /// 每进程一次取回留存，不改变 A 线可见性口径——映射语义
+    /// 无实证前不臆造门控，理由同 NTSP 的 v185 教训）
+    @Published var cloudrivePermissions: [[String: Any]] = []
+
     private func loadCapabilitiesIfNeeded(_ sess: Session) async {
+        if sess.channel == .cloudrive {
+            guard capabilityVin != sess.vin else { return }
+            guard let list = try? await CheryAPI.permissionList(sess) else { return }
+            cloudrivePermissions = list
+            capabilityVin = sess.vin
+            return
+        }
         guard sess.channel == .asc || sess.channel == .stsp else { return }
         guard capabilityVin != sess.vin else { return }
         if sess.channel == .stsp {
@@ -1337,7 +1351,7 @@ final class AppStore: ObservableObject {
         do {
             let seq = try await CheryAPI.doorCommand(sess, lock: lock)
             var result = -1
-            for _ in 0..<10 {
+            for _ in 0..<20 {
                 await CheryAPI.sleep(ms: 2000)
                 result = try await CheryAPI.findResult(sess, seq: seq)
                 if result == 0 { break }
@@ -1386,7 +1400,7 @@ final class AppStore: ObservableObject {
             let seq = try await CheryAPI.engineCommand(sess, start: start)
             var confirmed = false
             var failureMsg: String?
-            for _ in 0..<10 {
+            for _ in 0..<20 {
                 await CheryAPI.sleep(ms: 2000)
                 let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
                 if detail.result == 0 { confirmed = true; break }
@@ -1455,7 +1469,7 @@ final class AppStore: ObservableObject {
             let seq = try await CheryAPI.windowCommand(sess, state: action.commandValue)
             var confirmed = false
             var failureMsg: String?
-            for _ in 0..<10 {
+            for _ in 0..<20 {
                 await CheryAPI.sleep(ms: 2000)
                 let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
                 if detail.result == 0 { confirmed = true; break }
@@ -1582,7 +1596,7 @@ final class AppStore: ObservableObject {
             let seq = try await CheryAPI.sunroofCommand(sess, op: op)
             var confirmed = false
             var failureMsg: String?
-            for _ in 0..<10 {
+            for _ in 0..<20 {
                 await CheryAPI.sleep(ms: 2000)
                 let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
                 if detail.result == 0 { confirmed = true; break }
@@ -1670,7 +1684,7 @@ final class AppStore: ObservableObject {
                     seat: order.seatKey.map { (key: $0, value: order.seatValue ?? "0") })
                 var confirmed = false
                 var failureMsg: String?
-                for _ in 0..<10 {
+                for _ in 0..<20 {
                     await CheryAPI.sleep(ms: 2000)
                     let detail = try await CheryAPI.findResultDetail(sess, seq: seq)
                     if detail.result == 0 { confirmed = true; break }
