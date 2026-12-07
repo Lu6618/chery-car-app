@@ -592,6 +592,17 @@ enum CheryAPI {
         return vehicleArray(from: json[K.dataKey])
     }
 
+    /// 蓝牙钥匙用：取一次车辆列表原始条目（含 customerData 原文）。
+    ///
+    /// 复用上面两段已与抓包对齐的实现（明文段优先，空则落加密段），
+    /// 不改动任何既有逻辑；只多开一个 internal 入口，免得把私有方法复制一遍。
+    static func vehicleListRaw(_ sess: Session) async throws -> [[String: Any]] {
+        if let list = try? await fetchVehicleListOfficialPlain(sess.accessToken), !list.isEmpty {
+            return list
+        }
+        return try await fetchVehicleListOfficialEnc(sess.accessToken)
+    }
+
     /// 发码（v195 自 v194 移植；v254 传输形态按官方抓包
     /// 复刻）：服务端已收紧为滑块硬门——无有效票据回
     /// status 400 / error slide.verify.failed。body 明文与

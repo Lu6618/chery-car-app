@@ -10,6 +10,8 @@ struct BleKeyKeyCard: View {
     @State private var json = ""
     @State private var saved = false
     @State private var loadedVIN = ""
+    @State private var builderNotes: [String] = []
+    @State private var building = false
 
     private var bridge: BleKeyMaterialBridge { BleKeyMaterialBridge(rootKeyProvider: DkProbe.materialRootKey) }
 
@@ -21,6 +23,9 @@ struct BleKeyKeyCard: View {
             }
             jsonEditor
             HStack(spacing: 10) {
+                Button(building ? "生成中…" : "从当前车辆自动生成") { autoGenerate() }
+                    .buttonStyle(.bordered)
+                    .disabled(building)
                 Button("保存配置") { saveConfig() }
                     .buttonStyle(.borderedProminent)
                 Button("连接") { connect() }
@@ -33,6 +38,15 @@ struct BleKeyKeyCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(problems, id: \.self) { p in
                         Text("· \(p)").font(.system(size: 12)).foregroundStyle(.orange)
+                    }
+                }
+            }
+            if !builderNotes.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(builderNotes, id: \.self) { line in
+                        Text("· \(line)")
+                            .font(.system(size: 11))
+                            .foregroundStyle((line.contains("不一致") || line.contains("没有") || line.contains("只验证")) ? Color.orange : Color.secondary)
                     }
                 }
             }
@@ -119,6 +133,29 @@ struct BleKeyKeyCard: View {
         BleKeyConfigStore.save(config)
         loadedVIN = config.vin
         saved = true
+    }
+
+    /// 一键：读会话里的 VIN → 拉车辆列表 → 抽 bleMac/pairCodeType → 派生后缀 → 填进编辑器
+    private func autoGenerate() {
+        guard !building else { return }
+        building = true
+        builderNotes = []
+        Task {
+            let vin = API.loadSession()?.vin ?? loadedVIN
+            guard !vin.isEmpty else {
+                await MainActor.run { building = false; builderNotes = ["还没有登录会话，先登录再试"] }
+                return
+            }
+            let draft = await BleKeyConfigBuilder.auto(vin: vin)
+            await MainActor.run {
+                building = false
+                builderNotes = draft.notes + draft.problems
+                json = draft.config.encoded()
+                if !draft.problems.isEmpty {
+                    _ = service.prepare(draft.config)
+                }
+            }
+        }
     }
 
     private func connect() {

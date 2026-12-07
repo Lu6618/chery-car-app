@@ -1,0 +1,155 @@
+import Foundation
+
+/// 从「当前车辆 + 车辆列表原始条目」自动拼出一份蓝牙钥匙配置。
+///
+/// 只做三件事，一件都不多做：
+/// 1. 从车辆列表条目里抽 `customerData` 的 `bleMac` / `pairCodeType` / `bleNameType`；
+/// 2. 用 `bleMac` 派生广播名后缀，**再和实车广播名核对**（对不上就报错，不硬写）；
+/// 3. 产出一份能直接保存的 `BleKeyConfig`，并把每一步的判断写成 notes 给人看。
+///
+/// 刻意不做的：不从后缀反推原始 ID、不猜 `pairCodeType`、不编 VIN。
+enum BleKeyConfigBuilder {
+
+    struct Draft {
+        var config: BleKeyConfig
+        var notes: [String]
+        var problems: [String]
+        var rawEntryFound: Bool
+    }
+
+    /// 从一条车辆列表条目里抽蓝牙字段。`customerData` 既可能是 JSON 字符串
+    /// 也可能是对象（服务端两种都下发过），两种都收。
+    static func bleFields(from entry: [String: Any]) -> (raw: String?, pairCodeType: Int?, bleNameType: Int?) {
+        var sources: [[String: Any]] = [entry]
+        if let cd = parseCustomerData(entry["customerData"]) { sources.append(cd) }
+
+        func firstString(_ keys: [String]) -> String? {
+            for source in sources {
+                for key in keys {
+                    if let s = source[key] as? String, !s.trimmingCharacters(in: .whitespaces).isEmpty {
+                        return s
+                    }
+                }
+            }
+            return nil
+        }
+        func firstInt(_ key: String) -> Int? {
+            for source in sources {
+                if let n = source[key] as? NSNumber { return n.intValue }
+                if let s = source[key] as? String, let v = Int(s.trimmingCharacters(in: .whitespaces)) { return v }
+            }
+            return nil
+        }
+
+        return (
+            firstString(["bleMac", "rawBLEIdentifier", "bleId", "bleID"]),
+            firstInt("pairCodeType"),
+            firstInt("bleNameType")
+        )
+    }
+
+    private static func parseCustomerData(_ any: Any?) -> [String: Any]? {
+        if let d = any as? [String: Any] { return d }
+        if let s = any as? String, let data = s.data(using: .utf8) {
+            return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        }
+        return nil
+    }
+
+    /// 已知字段 → 配置。`advertisedName` 给实车广播名（如 `CHR48F4634D1002`）时才做核对；
+    /// 不给就只填派生值并标注「未与实车核对」。
+    static func build(vin: String,
+                      entry: [String: Any]?,
+                      advertisedName: String? = nil,
+                      exp: TimeInterval? = nil) -> Draft {
+        var notes: [String] = []
+        var problems: [String] = []
+        var config = BleKeyConfig()
+        config.vin = vin.uppercased()
+        config.blePrefix = "CHR"
+
+        guard let entry else {
+            problems.append("车辆列表里没找到这台车（VIN 不匹配）")
+            return Draft(config: config, notes: notes, problems: problems, rawEntryFound: false)
+        }
+
+        let fields = bleFields(from: entry)
+        if let raw = fields.raw, let normalized = BleKeyCore.normalizeId(raw) {
+            config.rawBLEIdentifier = normalized
+            notes.append("原始 BLE ID 来自 customerData.bleMac：\(normalized)")
+        } else {
+            problems.append("条目里没有可用的 bleMac（原始 BLE ID），这一步必须服务端给，不能拿广播名后缀替代")
+        }
+
+        if let pair = fields.pairCodeType {
+            config.pairCodeType = pair
+            if pair != 2 { problems.append("pairCodeType = \(pair)，本实现只验证了 2") }
+        } else {
+            problems.append("条目里没有 pairCodeType，无法确定配对码算法")
+        }
+
+        if let nameType = fields.bleNameType {
+            notes.append("bleNameType = \(nameType)")
+            if nameType != 2 { problems.append("bleNameType = \(nameType)，本实现只验证了 2") }
+        } else {
+            notes.append("条目里没有 bleNameType（不阻塞，但少一重交叉校验）")
+        }
+
+        // 后缀：优先实车广播名，其次用原始 ID 派生
+        if let name = advertisedName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty {
+            let suffix = name.uppercased().hasPrefix(config.blePrefix)
+                ? String(name.uppercased().dropFirst(config.blePrefix.count))
+                : name.uppercased()
+            config.bleSuffix = suffix
+            if let derived = BleKeyCore.derivedSuffix(forRaw: config.rawBLEIdentifier) {
+                if derived == suffix {
+                    notes.append("实车广播名 \(config.blePrefix)\(suffix) 与原始 ID 派生值一致 ✓")
+                } else {
+                    problems.append("实车广播名后缀 \(suffix) 与原始 ID 派生值 \(derived) 不一致")
+                }
+            }
+        } else if let derived = BleKeyCore.derivedSuffix(forRaw: config.rawBLEIdentifier) {
+            config.bleSuffix = derived
+            notes.append("后缀用原始 ID 派生值 \(derived)；连接前仍建议与实车广播名核对一次")
+        } else {
+            problems.append("原始 ID 无效，算不出广播名后缀")
+        }
+
+        config.exp = exp ?? (Date().timeIntervalSince1970 + 365 * 24 * 3600)
+        notes.append("有效期至 \(Self.dateText(config.exp))（可自行改 exp）")
+
+        if config.bleSuffix.count != 12 { problems.append("后缀不是 12 位十六进制") }
+        return Draft(config: config, notes: notes, problems: problems, rawEntryFound: true)
+    }
+
+    /// 走一次车辆列表接口，自动挑出当前 VIN 的条目。
+    /// 复用 `API` 里已与抓包对齐的两段实现（明文段 / 加密段）。
+    static func auto(vin: String, advertisedName: String? = nil) async -> Draft {
+        guard let sess = API.loadSession(), !sess.vin.isEmpty else {
+            var c = BleKeyConfig(); c.vin = vin.uppercased()
+            return Draft(config: c, notes: [], problems: ["还没有登录会话，先登录再试"], rawEntryFound: false)
+        }
+        do {
+            let list = try await API.vehicleListRaw(sess)
+            let hit = list.first { entry in
+                let v = (entry["vin"] as? String) ?? ""
+                return v.uppercased() == vin.uppercased()
+            }
+            if let hit {
+                return build(vin: vin, entry: hit, advertisedName: advertisedName)
+            }
+            return build(vin: vin, entry: nil)
+        } catch {
+            var c = BleKeyConfig(); c.vin = vin.uppercased()
+            return Draft(config: c, notes: [],
+                         problems: ["车辆列表取不到：\((error as? LocalizedError)?.errorDescription ?? "\(error)")"],
+                         rawEntryFound: false)
+        }
+    }
+
+    static func dateText(_ epoch: TimeInterval) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "yyyy-MM-dd"
+        return f.string(from: Date(timeIntervalSince1970: epoch))
+    }
+}
