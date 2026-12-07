@@ -394,14 +394,25 @@ enum CheryAPI {
         let stspId: String
     }
 
-    private static func fetchSdkToken(accessToken: String) async throws -> SdkDerive {
-        // 换车控 SDK token（明文通道，与官方 App 请求一致）
+    private static func fetchSdkToken(accessToken: String, phone: String) async throws -> SdkDerive {
+        // 换车控 SDK token（v251 起改走 encryptParam 加密通道：
+        // 明文 ?access_token= 通道已被服务端 401「未认证」拒绝。
+        // 构造与 Lu 2026-11-28 抓包 #111 及 SDK 的 app() 口径
+        // 一致——查询串 "access_token=<token>&terminal=3" 整串
+        // AES 加密后作 encryptParam，体为加密的紧凑 JSON
+        // {"phone":…}，头走消费端 App 头（encryptflag=true /
+        // request-channel=app / agent=android 与抓包、SDK 相同；
+        // 共享头未动，仅此调用改用它））
+        guard let param = consumerAESEncrypt(K.accessTokenEq + accessToken + K.terminalSuffix).map(consumerQuote),
+              let body = consumerAESEncrypt(orderedJSON([(K.phone, phone)])) else {
+            throw APIError(message: "SDK 令牌请求加密失败")
+        }
+        let tspPlainPath = K.tspPath.components(separatedBy: "?").first ?? ""
         let t = try await http(
-            "\(consumer)\(K.tspPath)\(accessToken.urlEncoded)",
+            "\(consumer)\(tspPlainPath)?\(K.encryptParam)=\(param)",
             method: "POST",
-            headers: ["Content-Type": "application/json; charset=UTF-8",
-                      "User-Agent": "Dart/3.10 (dart:io)"],
-            body: "{}")
+            headers: consumerAppHeaders,
+            body: body)
         guard let tjson = t.json, is200(tjson[K.status]),
               let td = tjson[K.dataKey] as? [String: Any],
               !stringify(td[K.sdkTokenField]).isEmpty else {
@@ -420,7 +431,7 @@ enum CheryAPI {
     static func bootstrapSession(phone: String, accessToken: String, refreshToken: String,
                                  accessExpireAt: String = "",
                                  refreshExpireAt: String = "") async throws -> Session {
-        let derived = try await fetchSdkToken(accessToken: accessToken)
+        let derived = try await fetchSdkToken(accessToken: accessToken, phone: phone)
 
         // 车辆列表（取 VIN / 车型 / 车牌 + 通道判定字段）
         var vin = "", carName = "", plate = "", modelLine = ""
@@ -667,7 +678,7 @@ enum CheryAPI {
         // RT 不至于丢（旧 RT 可能已被服务端作废），下轮主动
         // 续期直接补派生；成功路径的最终落盘与单次合并一致
         saveSession(merged)
-        let derived = try await fetchSdkToken(accessToken: merged.accessToken)
+        let derived = try await fetchSdkToken(accessToken: merged.accessToken, phone: merged.phone)
         merged.sdkToken = derived.sdkToken
         merged.sdkExpire = derived.sdkExpire
         if !derived.asdId.isEmpty { merged.asdId = derived.asdId }
