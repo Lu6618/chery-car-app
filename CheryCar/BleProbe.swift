@@ -31,8 +31,16 @@ import CryptoKit
 /// 认证 / 会话 / 绑定帧（0x02 / 0x03 / 1355 / 1356 一律不碰）。
 /// 仅前台使用：页面退出（stop）即停扫并断开连接。
 final class BleProbe: NSObject, ObservableObject {
+    struct PairingCandidate: Identifiable {
+        let id: Int
+        let title: String
+        let code: String
+    }
+
     @Published private(set) var running = false
     @Published private(set) var logText: String?
+    @Published private(set) var pairingCandidates: [PairingCandidate] = []
+    @Published private(set) var pairingReady = false
 
     // MARK: - 定版 UUID（星粉 Ingeek SDK 静态定版，bt_anatomy_full.md C 节）
     // FFF0 主服务：FFF1 写特征（控制通道）/ FFF2 通知特征（回传通道）
@@ -76,7 +84,7 @@ final class BleProbe: NSObject, ObservableObject {
     private enum Step {
         case idle, waitPower, scanFiltered, scanFallback, connecting
         case discovering, subscribing, observing, writing, waitResponse
-        case b6, b5Reads, b5PairWait, done
+        case b6, b5Reads, b5Ready, b5PairWait, done
     }
 
     private var step: Step = .idle
@@ -89,6 +97,7 @@ final class BleProbe: NSObject, ObservableObject {
     private var pendingDescriptorDiscovery = 0
     private var notifyConfirmed: Set<CBUUID> = []
     private var candidates: [(peripheral: CBPeripheral, name: String, rssi: Int)] = []
+    private var advertisementsByPeripheral: [UUID: (name: String, data: [String: Any])] = [:]
     private var frameSerial: UInt16 = 1
     /// 帧发送/解析日志前缀：B6 两帧为 "B6"，B5 配对后重试为 "B5重试"。
     private var probeLabel = "B4"
@@ -147,6 +156,7 @@ final class BleProbe: NSObject, ObservableObject {
         charsByUUID = [:]
         servicesFound = []
         candidates = []
+        advertisementsByPeripheral = [:]
         notifyConfirmed = []
         frameSerial = 1
         probeLabel = "B4"
@@ -155,6 +165,8 @@ final class BleProbe: NSObject, ObservableObject {
         pairCandADefault = nil
         pairCandBRolling = nil
         pairCandBDefault = nil
+        pairingCandidates = []
+        pairingReady = false
         running = true
         log("==== 近车探针（BLE）B1–B6 ====")
         log("VIN: \(vin)")
@@ -181,6 +193,7 @@ final class BleProbe: NSObject, ObservableObject {
         log("已停止（页面退出/手动停止），已断开连接。")
         step = .done
         running = false
+        pairingReady = false
         publish()
     }
 
@@ -264,6 +277,12 @@ final class BleProbe: NSObject, ObservableObject {
         pairCandADefault = aDefault
         pairCandBRolling = bRolling
         pairCandBDefault = bDefault
+        pairingCandidates = [
+            PairingCandidate(id: 1, title: "A · 动态广播值", code: pad6(aRolling)),
+            PairingCandidate(id: 2, title: "A · 默认值", code: pad6(aDefault)),
+            PairingCandidate(id: 3, title: "B · 动态广播值", code: pad6(bRolling)),
+            PairingCandidate(id: 4, title: "B · 默认值", code: pad6(bDefault)),
+        ]
         pairCandidatesPrinted = true
         log("--- 配对候选码（弹窗出现时按顺序试） ---")
         log("候选1 A-rolling: \(pad6(aRolling))")
@@ -284,6 +303,12 @@ final class BleProbe: NSObject, ObservableObject {
         } else {
             log("候选码回顾：未算出（B1 未记录到目标车 CHR 广播）")
         }
+    }
+
+    func continuePairing() {
+        guard pairingReady, step == .b5Ready else { return }
+        pairingReady = false
+        beginB5Pairing()
     }
 }
 
@@ -321,11 +346,11 @@ extension BleProbe: CBCentralManagerDelegate {
         let advServices = (advertisementData[CBAdvertisementDataServiceUUIDsKey] as? [CBUUID]) ?? []
         let advertisesFFF0 = advServices.contains(Self.svcMain)
         let nameHasVIN = !vin.isEmpty && name.contains(vin)
+        advertisementsByPeripheral[peripheral.identifier] = (name, advertisementData)
         if step == .scanFiltered {
             // 带 FFF0 过滤的扫描：回调到的都是广播了 FFF0 的设备
             log("B1 扫到 FFF0 设备：name=\(name) RSSI=\(RSSI.intValue) 广播名含 VIN: \(nameHasVIN ? "是 ✓" : "否")")
             dumpAdvertisement(advertisementData)
-            maybePrintPairCandidates(name: name, advertisementData: advertisementData)
             if !candidates.contains(where: { $0.peripheral.identifier == peripheral.identifier }) {
                 candidates.append((peripheral, name, RSSI.intValue))
             }
@@ -338,7 +363,6 @@ extension BleProbe: CBCentralManagerDelegate {
             guard nameHasVIN || advertisesFFF0 else { return }
             log("B1（兜底扫描）候选：name=\(name) RSSI=\(RSSI.intValue) 广播名含 VIN: \(nameHasVIN ? "是 ✓" : "否") 广播 FFF0: \(advertisesFFF0 ? "是" : "否")")
             dumpAdvertisement(advertisementData)
-            maybePrintPairCandidates(name: name, advertisementData: advertisementData)
             if !candidates.contains(where: { $0.peripheral.identifier == peripheral.identifier }) {
                 candidates.append((peripheral, name, RSSI.intValue))
             }
@@ -548,6 +572,11 @@ extension BleProbe {
         cancelTimers()
         central?.stopScan()
         target = peripheral
+        if let adv = advertisementsByPeripheral[peripheral.identifier] {
+            maybePrintPairCandidates(name: adv.name, advertisementData: adv.data)
+        } else {
+            log("所选设备没有可用的广播快照，配对候选码不可计算。")
+        }
         peripheral.delegate = self
         step = .connecting
         log("B2 正在连接：\(peripheral.name ?? "(无名)")…")
@@ -842,7 +871,7 @@ extension BleProbe {
         }
         schedule(after: 5) { [weak self] in
             guard let self, self.step == .b5Reads else { return }
-            self.beginB5Pairing()
+            self.prepareB5Pairing()
         }
         publish()
     }
@@ -868,6 +897,17 @@ extension BleProbe {
             self.log("B5 配对等待结束，进入重试 B4。")
             self.beginB4Retry()
         }
+    }
+
+    private func prepareB5Pairing() {
+        guard step == .b5Reads else { return }
+        step = .b5Ready
+        pairingReady = true
+        log("B5 配对已暂停：先在页面查看/复制候选码，再点「触发系统配对」。iOS 配对弹窗由系统管理，App 无法读取或自动填写 PIN。")
+        if pairingCandidates.isEmpty {
+            log("当前广播未生成候选码；不要猜码。可继续触发配对观察系统提示，或停止并重新扫描车辆广播。")
+        }
+        publish()
     }
 
     private func beginB4Retry() {
@@ -1019,6 +1059,7 @@ extension BleProbe {
         }
         step = .done
         running = false
+        pairingReady = false
         log("==== 近车探针结束（连接已断开） ====")
         publish()
     }

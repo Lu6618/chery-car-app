@@ -11,8 +11,8 @@ import UIKit
 /// op 01（建钥匙记录；有落盘记录则跳过）→ B7（v240 新增：
 /// 本地解 encKey，不连车、不碰配对）→ op 62（申请签发）
 /// → op 64（下载证书），本区只验证「领证」这一步能不能过。
-/// v219 起页面下方加第二区「近车探针（BLE）」：跑 B1–B4
-/// 最小链（扫描 / 连接发现 / 订阅观察 / 只读试探），止步于
+/// v219 起页面下方加第二区「近车探针（BLE）」：跑 B1–B6
+/// 最小链（扫描 / 连接发现 / 订阅观察 / 只读试探 / 配对判别），止步于
 /// 认证前。每次调用的原始响应/原始帧完整回显，截图即可判读。
 struct BleKeyProbeView: View {
     @EnvironmentObject private var store: AppStore
@@ -22,6 +22,7 @@ struct BleKeyProbeView: View {
     @State private var identityTick = 0
     @StateObject private var bleProbe = BleProbe()
     @State private var bleCopied = false
+    @State private var copiedPairCode: String?
 
     var body: some View {
         ScrollView {
@@ -34,6 +35,9 @@ struct BleKeyProbeView: View {
                 }
                 bleIntroCard
                 bleButton
+                if !bleProbe.pairingCandidates.isEmpty || bleProbe.pairingReady {
+                    blePairingCard
+                }
                 if let bleLog = bleProbe.logText {
                     bleResultCard(text: bleLog)
                 }
@@ -220,7 +224,7 @@ struct BleKeyProbeView: View {
         }
     }
 
-    // MARK: - 近车探针（BLE）第二区（v219 新增 B1–B4）
+    // MARK: - 近车探针（BLE）第二区（v219 新增，现跑 B1–B6）
 
     private var bleMissingPrecondition: String? {
         guard let s = store.session else { return "未登录：请先在 App 内登录奇瑞账号（近车探针要用当前车辆 VIN），再回到本页。" }
@@ -230,7 +234,7 @@ struct BleKeyProbeView: View {
 
     private var bleIntroCard: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("近车探针（BLE）：B1–B4 最小链")
+            Text("近车探针（BLE）：B1–B6")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(Color.softWhite)
             Text("第二区验证蓝牙近车链路：B1 扫描车辆蓝牙模块（按 FFF0 服务过滤，同时记录广播名含本车 VIN 的设备）→ B2 连接并全量发现服务/特征，与定版 UUID 表逐项对照 → B3 订阅 FFF2 / FFE1 通知（写 CCCD），静置观察 10 秒 → B4 发一帧明文只读试探（BleGetRTCRandomRequest，msgId 0x0A，body 为 VIN 的 ASCII 字节），看车端是否回 0x90 应答。全程 TX/RX 原始帧带时戳完整回显。本区不发任何认证/会话/绑定帧：本版止步于认证前——下一步 S1 认证包（msgId 0x02）由英吉斯 native TA 铸造，算法待解，属已知阻塞、不是失败。近车时请先开车门或上电唤醒车辆，并保持本页打开（退出即断开连接）。")
@@ -273,7 +277,7 @@ struct BleKeyProbeView: View {
                     Text(bleProbe.running ? "近车探针进行中…" : "开始近车探针")
                         .font(.system(size: 15, weight: .semibold))
                     Spacer()
-                    Text("B1–B4")
+                    Text("B1–B6")
                         .font(.system(size: 11, design: .monospaced))
                         .opacity(0.75)
                 }
@@ -291,7 +295,7 @@ struct BleKeyProbeView: View {
             .buttonStyle(PressableButtonStyle())
             .disabled(bleProbe.running || bleMissingPrecondition != nil)
             .opacity(bleMissingPrecondition != nil ? 0.45 : 1)
-            Text("近车探针依次跑 B1 扫描（FFF0 过滤 12 秒，无果转无过滤找 VIN 广播名）→ B2 连接 + 全量发现（对照定版 UUID 表）→ B3 订阅 FFF2/FFE1 观察 10 秒 → B4 明文 RTC 试探（等 0x90 应答 8 秒）；全程约 40 秒，请把手机放在车旁并保持页面打开。")
+            Text("近车探针完成扫描、服务发现和只读对照后，会先暂停在配对步骤。确认并复制候选码后，再手动触发 iOS 系统配对。")
                 .font(.system(size: 12))
                 .foregroundStyle(Color.dimText)
                 .lineSpacing(3)
@@ -300,8 +304,74 @@ struct BleKeyProbeView: View {
         .padding(.top, 22)
     }
 
+    private var blePairingCard: some View {
+        groupCard("配对码候选") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("候选码由本次车辆广播数据计算，尚未实车验证。先复制并记录，再触发系统配对；iOS 弹窗需要你手动输入，App 不能读取或代填。")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.dimText)
+                    .fixedSize(horizontal: false, vertical: true)
+
+                if bleProbe.pairingCandidates.isEmpty {
+                    Text("本次广播未生成候选码。不要猜码；可重新扫描并确认探针命中了车辆广播。")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.amberSoft)
+                } else {
+                    ForEach(bleProbe.pairingCandidates) { candidate in
+                        HStack(spacing: 10) {
+                            Text("\(candidate.id)")
+                                .font(.system(size: 11, weight: .semibold, design: .rounded))
+                                .foregroundStyle(Color.dimText)
+                                .frame(width: 20)
+                            Text(candidate.title)
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Color.softWhite)
+                                .lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(candidate.code)
+                                .font(.system(size: 20, weight: .semibold, design: .monospaced))
+                                .monospacedDigit()
+                                .foregroundStyle(Color.softWhite)
+                            Button {
+                                UIPasteboard.general.string = candidate.code
+                                copiedPairCode = candidate.code
+                            } label: {
+                                Image(systemName: copiedPairCode == candidate.code ? "checkmark" : "doc.on.doc")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .frame(width: 32, height: 32)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(PressableButtonStyle())
+                            .accessibilityLabel("复制候选码 \(candidate.id)")
+                        }
+                    }
+                }
+
+                if bleProbe.pairingReady {
+                    Button {
+                        copiedPairCode = nil
+                        bleProbe.continuePairing()
+                    } label: {
+                        Label("触发 iOS 系统配对", systemImage: "lock.iphone")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Color.mint, in: RoundedRectangle(cornerRadius: 11))
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                } else if let copiedPairCode {
+                    Text("已复制候选码 \(copiedPairCode)")
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Color.mint)
+                }
+            }
+            .padding(.vertical, 10)
+        }
+    }
+
     private func bleResultCard(text: String) -> some View {
-        groupCard("近车探针结果（BLE · B1–B4）") {
+        groupCard("近车探针结果（BLE · B1–B6）") {
             VStack(alignment: .leading, spacing: 10) {
                 Text(text)
                     .font(.system(size: 11, design: .monospaced))
