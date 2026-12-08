@@ -1029,26 +1029,55 @@ enum DkProbe {
         guard let stored = storedToken, tokenUsable(stored, sdk: session.sdkToken) else {
             return "先跑一次完整探针（会现铸 VCK 令牌并落盘），再做操作码扫描。"
         }
-        let pub: [String: String] = ["userid": session.dtspId, "mobileNo": session.phone]
-        var out = "==== 操作码扫描（parameters={}，VCK 令牌复用） ====\n"
-        out += "提示：回「车辆已绑定」= 同一条路；回「参数错误/缺少」= 接口存在，补参数即可\n"
+        // 两轮参数：先空参数探「接口在不在」，再补公共字段探「缺什么」
+        let bare: [String: String] = ["userid": session.dtspId, "mobileNo": session.phone]
+        let rich: [String: String] = [
+            "userid": session.dtspId, "mobileNo": session.phone,
+            "vin": session.vin, "deviceId": id.deviceId,
+            "model": deviceModel(), "brand": "iPhone",
+            "system": UIDevice.current.systemVersion, "taUUID": taUUID,
+        ]
+        var out = "==== 操作码扫描（找撤销/查询钥匙接口） ====\n"
+        out += "判读：1020=已绑定（同一堵墙）｜0=可执行★｜其它=接口存在但缺参数◇\n\n"
         let candidates = ["02","03","04","05","06","07","08","09","0A","0B","0C","0D",
                           "0E","0F","10","11","12","13","14","15","61","63","65","66",
                           "100","101","103"]
+        var stars: [String] = []
+        var diamonds: [String] = []
         for op in candidates {
-            let r = await send(op: op, plainParams: "{}", publicData: pub,
+            let r = await send(op: op, plainParams: "{}", publicData: bare,
                                session: session, deviceId: id.deviceId,
                                vck: stored.token, sdk: session.sdkToken)
-            let code = r.code.map { String($0) } ?? "?"
-            let first = r.text.split(separator: "\n").first.map(String.init) ?? ""
-            out += "op \(op): code \(code)  \(first.prefix(160))\n"
+            let code = r.code ?? -1
+            let head = r.text.split(separator: "\n").first.map(String.init) ?? ""
+            var tag = "·"
+            if code == 0 { tag = "★"; stars.append(op) }
+            else if code != 1020 && code != -1 { tag = "◇"; diamonds.append(op) }
+            out += "\(tag) op \(op): code \(code)  \(head.prefix(140))\n"
             if let plain = r.resDataPlain, !plain.isEmpty {
-                out += "   resData: \(plain.prefix(160))\n"
+                out += "    resData: \(plain.prefix(200))\n"
             }
             try? await Task.sleep(nanoseconds: 350_000_000)
         }
-        out += "\n=== 下一步 ===\n"
-        out += "把 code 不是 1020、且不是 0 的那几行发我，我来判哪个是撤销/查询接口。\n"
+        // 对「接口存在」的那些补公共字段再试一次，看是否从缺参数变成能执行
+        if !diamonds.isEmpty {
+            out += "\n--- 第二轮：补公共字段（vin/deviceId/model/taUUID…） ---\n"
+            for op in diamonds {
+                let r = await send(op: op, plainParams: "{}", publicData: rich,
+                                   session: session, deviceId: id.deviceId,
+                                   vck: stored.token, sdk: session.sdkToken)
+                let code = r.code ?? -1
+                let head = r.text.split(separator: "\n").first.map(String.init) ?? ""
+                let tag = code == 0 ? "★★" : "◇"
+                out += "\(tag) op \(op): code \(code)  \(head.prefix(140))\n"
+                if let plain = r.resDataPlain, !plain.isEmpty { out += "    resData: \(plain.prefix(200))\n" }
+                try? await Task.sleep(nanoseconds: 350_000_000)
+            }
+        }
+        out += "\n=== 小结 ===\n"
+        out += "可直接执行: \(stars.isEmpty ? "无" : stars.joined(separator: ","))\n"
+        out += "接口存在缺参数: \(diamonds.isEmpty ? "无" : diamonds.joined(separator: ","))\n"
+        out += "把这两行发我，我来定哪个是 revoke / queryKey。\n"
         return out
     }
     private static func send(op: String, plainParams: String,
