@@ -122,6 +122,8 @@ final class BleKeyService: ObservableObject {
     @Published private(set) var pairCode: String?
     @Published private(set) var pairCodeSource = ""
     @Published private(set) var detail = ""
+    /// 钥匙材料的真实状态（没有记录 / 属于别的车 / 解不开 / 就绪），UI 直接显示
+    @Published private(set) var keyStatusText = "钥匙状态未知"
 
     let session = BleKeySession()
     private var materialProvider: BleKeyMaterialProvider?
@@ -136,11 +138,16 @@ final class BleKeyService: ObservableObject {
             outcome = .locked(problems)
             return problems
         }
+        let bridge = materialProvider as? BleKeyMaterialBridge
+        let statusText = bridge.map { BleKeyMaterialBridge.status(for: config, unwrap: $0.rootKeyProvider).text }
+            ?? "未注入材料来源"
+        keyStatusText = statusText
+
         if let m = materialProvider?.material(for: config) {
             session.setMaterialPayload(m.payload)
             outcome = .ready("配置就绪，可以连接")
         } else {
-            outcome = .ready("配置就绪（还没接钥匙材料，只能扫到车）")
+            outcome = .ready("配置就绪（\(statusText)）")
         }
         return []
     }
@@ -162,7 +169,13 @@ final class BleKeyService: ObservableObject {
         let problems = prepare(config)
         guard problems.isEmpty else { return }
         guard let material = materialProvider?.material(for: config) else {
-            outcome = .failed("本机还没有这把钥匙，先去领钥匙", false)
+            if let bridge = materialProvider as? BleKeyMaterialBridge {
+                let st = BleKeyMaterialBridge.status(for: config, unwrap: bridge.rootKeyProvider)
+                keyStatusText = st.text
+                outcome = .failed(st.text, false)
+            } else {
+                outcome = .failed("本机还没有这把钥匙，先去领钥匙", false)
+            }
             return
         }
         session.pendingRawId = config.rawBLEIdentifier

@@ -132,6 +132,7 @@ struct SettingsView: View {
         case verifyMethod, background, notify, carName, shortcuts, widgetButtons
         case widgetData, carPose, widgetPhoto, modelCache
         case bleKey
+        case bleProbe
         var id: String { rawValue }
         var title: String {
             switch self {
@@ -151,6 +152,7 @@ struct SettingsView: View {
             case .widgetPhoto: return "组件车图"
             case .modelCache: return "模型选择"
             case .bleKey: return "蓝牙钥匙"
+            case .bleProbe: return "领证探针"
             }
         }
     }
@@ -318,6 +320,9 @@ struct SettingsView: View {
             }
             menuRow("car.side.fill", "蓝牙钥匙", value: "扫描 · 配对码 · 会话") {
                 activeSheet = .bleKey
+            }
+            menuRow("key.viewfinder", "领证探针", value: "领数字钥匙 · 本地解 encKey") {
+                activeSheet = .bleProbe
             }
         }
     }
@@ -578,6 +583,7 @@ struct SettingsView: View {
             case .widgetPhoto: WidgetPhotoCard()
             case .modelCache: modelCacheCard
             case .bleKey: BleKeyKeyCard()
+            case .bleProbe: BleKeyProbeView()
             }
             Spacer(minLength: 0)
         }

@@ -12,6 +12,53 @@ import Foundation
 /// 这样设计是有意的：材料解密只在一处，别为了蓝牙再抄一份 RSA 逻辑。
 struct BleKeyMaterialBridge: BleKeyMaterialProvider {
 
+    /// 「有没有钥匙」要比一句"还没领到"具体得多——每一种缺失都能指向下一步动作。
+    enum MaterialStatus {
+        case ready(payloadBytes: Int, rootKeyBytes: Int)
+        case noRecord                       // 本机压根没有 dkprobe.keyrecord.v1
+        case otherVIN(found: String)        // 记录在，但属于别的车
+        case brokenRecord(String)           // vckInfo/df 缺失或长度不合规
+        case unwrapFailed(String)           // encKey 解不开 / 候选没过 CMAC
+
+        var isReady: Bool { if case .ready = self { return true }; return false }
+
+        var text: String {
+            switch self {
+            case .ready(let p, let k): return "钥匙就绪（载荷 \(p)B · rootKey \(k)B）"
+            case .noRecord: return "本机还没有领到钥匙记录（先去「领证探针」走一遍领证）"
+            case .otherVIN(let v): return "钥匙记录属于另一台车（VIN \(v)），换车后需重新领"
+            case .brokenRecord(let why): return "钥匙记录不完整：\(why)"
+            case .unwrapFailed(let why): return "钥匙解不开：\(why)"
+            }
+        }
+    }
+
+    /// 只读检查，不发网络、不改任何东西；UI 可以直接显示 text 告诉用户下一步。
+    static func status(for config: BleKeyConfig, unwrap: ((DkProbe.KeyRecord) -> Data?)?) -> MaterialStatus {
+        guard let record = DkProbe.storedRecord else { return .noRecord }
+        guard record.vin.uppercased() == config.vin.uppercased() else { return .otherVIN(found: record.vin) }
+        guard !record.vckInfo.isEmpty, !record.df.isEmpty else {
+            return .brokenRecord("vckInfo 或 df 为空（这条记录可能只跑了版本协商）")
+        }
+        guard let vckInfo = BleKeyCore.bytes(record.vckInfo), let df = BleKeyCore.bytes(record.df) else {
+            return .brokenRecord("vckInfo / df 不是合法 hex")
+        }
+        guard vckInfo.count == 147 else {
+            return .brokenRecord("vckInfo 应为 147B，实际 \(vckInfo.count)B")
+        }
+        guard df.count + vckInfo.count <= 508 else {
+            return .brokenRecord("df+\(vckInfo.count)B 超过 508B 上限")
+        }
+        guard let unwrap else { return .unwrapFailed("没有注入解包入口") }
+        guard let rootKey = unwrap(record) else {
+            return .unwrapFailed("encKey 解不出自证通过的候选（CMAC 未命中 / 身份已重置）")
+        }
+        guard rootKey.count == 16 || rootKey.count == 32 else {
+            return .unwrapFailed("rootKey 长度 \(rootKey.count)B，应为 16 或 32")
+        }
+        return .ready(payloadBytes: df.count + vckInfo.count, rootKeyBytes: rootKey.count)
+    }
+
     /// 由 App 注入：拿到一条钥匙记录，返回 rootKey（16 或 32 字节）。
     /// 推荐在 DkProbe 里加一行转发，复用已有的解包与候选筛选：
     ///

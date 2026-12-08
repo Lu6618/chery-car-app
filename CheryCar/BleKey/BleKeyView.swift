@@ -41,6 +41,9 @@ struct BleKeyKeyCard: View {
                     }
                 }
             }
+            Text("钥匙：" + service.keyStatusText)
+                .font(.system(size: 11))
+                .foregroundStyle(service.keyStatusText.hasPrefix("钥匙就绪") ? Color.secondary : Color.orange)
             if !builderNotes.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
                     ForEach(builderNotes, id: \.self) { line in
