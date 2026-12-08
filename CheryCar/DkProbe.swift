@@ -1080,6 +1080,28 @@ enum DkProbe {
         out += "把这两行发我，我来定哪个是 revoke / queryKey。\n"
         return out
     }
+    /// 重点 op 复跑：把完整请求/响应原文打出来（不截断），用于判读 101 / 12 这类
+    /// 「拒绝方式和其他 op 不一样」的候选。
+    static func probeOperations(_ ops: [String], session: Session) async -> String {
+        guard let id = identity else { return "ERROR: 设备身份不可用" }
+        guard let stored = storedToken, tokenUsable(stored, sdk: session.sdkToken) else {
+            return "先跑一次完整探针（铸 VCK 令牌并落盘），再复跑重点 op。"
+        }
+        let pub: [String: String] = ["userid": session.dtspId, "mobileNo": session.phone]
+        var out = "==== 重点 op 完整响应（\(ops.joined(separator: ", "))） ====\n"
+        for op in ops {
+            out += "\n######## op \(op) ########\n"
+            let r = await send(op: op, plainParams: "{}", publicData: pub,
+                               session: session, deviceId: id.deviceId,
+                               vck: stored.token, sdk: session.sdkToken)
+            out += r.text
+            if out.count > 24000 { out += "\n[输出过长，已截断；把前半段发我就够]" ; break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        out += "\n=== 复跑结束 ===\n"
+        out += "重点看：code 3003 的 op（拒绝方式不同）与 code 0 的 op 的 data/resData。\n"
+        return out
+    }
     private static func send(op: String, plainParams: String,
                              publicData: [String: String],
                              session: Session, deviceId: String,

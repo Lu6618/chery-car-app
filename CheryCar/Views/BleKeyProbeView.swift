@@ -30,6 +30,7 @@ struct BleKeyProbeView: View {
                 identityCard
                 probeButton
                 sweepButton
+                reProbeButton
                 if let result {
                     resultCard(text: result)
                 }
@@ -137,6 +138,7 @@ struct BleKeyProbeView: View {
     // MARK: - 探针按钮（单配置：iOS 抓包定版头组）
 
     @State private var sweeping = false
+    @State private var reprobing = false
 
     /// 操作码扫描：找云端有没有撤销/查询钥匙接口（op 01 被 1020 挡住时才需要）
     private var sweepButton: some View {
@@ -159,6 +161,31 @@ struct BleKeyProbeView: View {
                 }
                 .buttonStyle(PressableButtonStyle())
                 .disabled(sweeping)
+            }
+        }
+    }
+
+    /// 复跑重点 op：101（唯一 code 0）与 12（唯一 3003），看完整响应
+    private var reProbeButton: some View {
+        groupCard("重点 op 复跑（101 / 12 / 62 / 64 / 01）") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("扫描里只有这两个 op 的拒绝方式和其他不同：101 回 code 0、12 回 3003。复跑会把完整请求与响应打出来，含 resData 明文。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.softWhite.opacity(0.7))
+                Button {
+                    guard let session = store.session else { return }
+                    reprobing = true
+                    Task {
+                        result = await DkProbe.probeOperations(["101", "12", "62", "64", "01"], session: session)
+                        reprobing = false
+                    }
+                } label: {
+                    Text(reprobing ? "复跑中…" : "复跑重点 op")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PressableButtonStyle())
+                .disabled(reprobing)
             }
         }
     }
