@@ -66,7 +66,16 @@ struct BleKeyKeyCard: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
         }
-        .onAppear { service.bind(material: bridge) }
+        .onAppear {
+            service.bind(material: bridge)
+            // 打开就给出真实结论：先补配置（没粘过就从 Keychain 里按当前 VIN 取），再刷新钥匙状态
+            if BleKeyConfig.decode(json) == nil,
+               let vin = CheryAPI.loadSession()?.vin,
+               let saved = BleKeyConfigStore.load(vin: vin) {
+                json = saved.encoded()
+            }
+            service.refreshKeyStatus(for: BleKeyConfig.decode(json))
+        }
     }
 
     private var statusLine: some View {

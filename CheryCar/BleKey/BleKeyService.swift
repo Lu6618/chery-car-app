@@ -152,6 +152,18 @@ final class BleKeyService: ObservableObject {
         return []
     }
 
+    /// 只读刷新「钥匙状态」，用于页面刚打开时给出真实结论（不连接、不改 outcome）。
+    func refreshKeyStatus(for config: BleKeyConfig?) {
+        guard let config else { keyStatusText = "还没有可用的本车配置"; return }
+        if let bridge = materialProvider as? BleKeyMaterialBridge {
+            keyStatusText = BleKeyMaterialBridge.status(for: config, unwrap: bridge.rootKeyProvider).text
+        } else if materialProvider != nil {
+            keyStatusText = materialProvider?.material(for: config) == nil ? "未取到材料" : "钥匙就绪"
+        } else {
+            keyStatusText = "未注入材料来源"
+        }
+    }
+
     /// 连接前先算码：车端一连上就停广播，配对框弹出时来不及再扫。
     func previewPairCode(_ config: BleKeyConfig, advertisement: Data) {
         if let r = try? BleKeyCore.pairCode(rawId: config.rawBLEIdentifier,
