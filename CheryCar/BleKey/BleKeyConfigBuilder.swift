@@ -195,7 +195,14 @@ enum BleKeyConfigBuilder {
                                                           pairCodeType: draft.config.pairCodeType) {
                 let le = BleKeyCore.littleEndian(code.text).map { BleKeyCore.hex($0) } ?? "-"
                 draft.notes.append("本轮新鲜数 \(BleKeyCore.hex(fresh))")
-                draft.notes.append("配对码预览 \(code.text)（裸写 FFF1 = \(le)）")
+                draft.notes.append("配对码 主选 \(code.text) · 原始 ID · 类型 2（裸写 FFF1 = \(le)）")
+                // 备选：有些车端实现用广播名后缀当输入（不合文档，但实测探针就这么算过）
+                if let alt = try? BleKeyCore.pairCode(rawId: draft.config.bleSuffix,
+                                                      advertisement: hit.manufacturer ?? Data(),
+                                                      pairCodeType: draft.config.pairCodeType),
+                   alt.text != code.text {
+                    draft.notes.append("配对码 备选 \(alt.text) · 广播名后缀口径（不合文档，主选不通过时再试）")
+                }
             } else {
                 draft.notes.append("这条广播算不出确定码（可能落入随机兜底），连接时会重新取")
             }

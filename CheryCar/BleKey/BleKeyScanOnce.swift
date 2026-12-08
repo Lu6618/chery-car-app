@@ -66,7 +66,8 @@ final class BleKeyScanOnce: NSObject {
     }
 
     private func absorb(name: String, rssi: Int, manufacturer: Data?) {
-        guard !name.isEmpty, rssi >= rssiFloor else { return }
+        // 127 是 CoreBluetooth 表示"RSSI 不可用"的哨兵值，不是真的强信号
+        guard !name.isEmpty, rssi != 127, rssi >= rssiFloor else { return }
         let upper = name.uppercased()
         guard upper.hasPrefix(prefix) else { return }
         let suffix = String(upper.dropFirst(prefix.count))
