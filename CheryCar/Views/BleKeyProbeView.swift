@@ -29,6 +29,7 @@ struct BleKeyProbeView: View {
                 introCard
                 identityCard
                 probeButton
+                sweepButton
                 if let result {
                     resultCard(text: result)
                 }
@@ -134,6 +135,33 @@ struct BleKeyProbeView: View {
     }
 
     // MARK: - 探针按钮（单配置：iOS 抓包定版头组）
+
+    @State private var sweeping = false
+
+    /// 操作码扫描：找云端有没有撤销/查询钥匙接口（op 01 被 1020 挡住时才需要）
+    private var sweepButton: some View {
+        groupCard("操作码扫描（20+ 个 op，各发一个空参数）") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("用于定位「查询已有钥匙 / 撤销钥匙」接口：回参数错误的 op 说明接口存在。先跑完上面的领证链再扫。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.softWhite.opacity(0.7))
+                Button {
+                    guard let session = store.session else { return }
+                    sweeping = true
+                    Task {
+                        result = await DkProbe.sweepOperations(session: session)
+                        sweeping = false
+                    }
+                } label: {
+                    Text(sweeping ? "扫描中…" : "开始扫描操作码")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PressableButtonStyle())
+                .disabled(sweeping)
+            }
+        }
+    }
 
     private var probeButton: some View {
         VStack(spacing: 12) {

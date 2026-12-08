@@ -1018,6 +1018,39 @@ enum DkProbe {
         return "default-\(userId)-\(epochHours)-\(c)"
     }
 
+    /// 操作码扫描：只为回答一个问题——云端有没有「查询已有钥匙 / 撤销钥匙」这类接口。
+    ///
+    /// 做法很保守：每个候选 op 只发 parameters="{}" 的最小请求，看服务端回
+    /// code/msg。凡是回「车辆已绑定」的就是和 op 01 同一条路；凡回「参数错误 /
+    /// 缺少字段」的，说明**这个 op 是存在的**，补对参数就能走。
+    /// 不发任何密钥材料，不建记录，不改本地状态。
+    static func sweepOperations(session: Session) async -> String {
+        guard let id = identity else { return "ERROR: 设备身份不可用" }
+        guard let stored = storedToken, tokenUsable(stored, sdk: session.sdkToken) else {
+            return "先跑一次完整探针（会现铸 VCK 令牌并落盘），再做操作码扫描。"
+        }
+        let pub: [String: String] = ["userid": session.dtspId, "mobileNo": session.phone]
+        var out = "==== 操作码扫描（parameters={}，VCK 令牌复用） ====\n"
+        out += "提示：回「车辆已绑定」= 同一条路；回「参数错误/缺少」= 接口存在，补参数即可\n"
+        let candidates = ["02","03","04","05","06","07","08","09","0A","0B","0C","0D",
+                          "0E","0F","10","11","12","13","14","15","61","63","65","66",
+                          "100","101","103"]
+        for op in candidates {
+            let r = await send(op: op, plainParams: "{}", publicData: pub,
+                               session: session, deviceId: id.deviceId,
+                               vck: stored.token, sdk: session.sdkToken)
+            let code = r.code.map { String($0) } ?? "?"
+            let first = r.text.split(separator: "\n").first.map(String.init) ?? ""
+            out += "op \(op): code \(code)  \(first.prefix(160))\n"
+            if let plain = r.resDataPlain, !plain.isEmpty {
+                out += "   resData: \(plain.prefix(160))\n"
+            }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+        }
+        out += "\n=== 下一步 ===\n"
+        out += "把 code 不是 1020、且不是 0 的那几行发我，我来判哪个是撤销/查询接口。\n"
+        return out
+    }
     private static func send(op: String, plainParams: String,
                              publicData: [String: String],
                              session: Session, deviceId: String,
