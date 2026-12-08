@@ -332,9 +332,26 @@ enum DkProbe {
             return .init(key: nil, reason: "封装里找不到 256B RSA 块", candidates: 0, tailBytes: env.tail.count, padding: "-")
         }
         if env.tail.count != 16 {
-            return .init(key: nil,
-                         reason: "封装尾是 \(env.tail.count)B 而不是 16B，没法用 CMAC 自证（记录可能来自别的版本）",
-                         candidates: 0, tailBytes: env.tail.count, padding: "-")
+            // 这份封装没有 16B 的 CMAC 尾（实测车主号记录就是 0B），没法自证。
+            // 但私钥能解开、候选唯一时，仍然把那一把交出去 —— 会话建立时车端会用
+            // CMAC 再验一次，用错了自然连不上，不会造成错误指令。
+            for (name, algo) in [(String, SecKeyAlgorithm)](arrayLiteral: ("PKCS#1 v1.5", .rsaEncryptionPKCS1),
+                                                             ("OAEP-SHA1", .rsaEncryptionOAEPSHA1),
+                                                             ("OAEP-SHA256", .rsaEncryptionOAEPSHA256)) {
+                var err: Unmanaged<CFError>?
+                guard let ptCF = SecKeyCreateDecryptedData(id.rsaPrivateKey, algo, block as CFData, &err) else { continue }
+                let cands = unwrapKeyCandidates(ptCF as Data).filter { $0.key.count == 16 || $0.key.count == 32 }
+                if cands.count == 1, let only = cands.first {
+                    return .init(key: only.key,
+                                 reason: "私钥解出（\(name) / \(only.name)），但这份封装没有 CMAC 尾（\(env.tail.count)B），未经校验",
+                                 candidates: 1, tailBytes: env.tail.count, padding: name)
+                }
+                return .init(key: nil,
+                             reason: "封装无 CMAC 尾（\(env.tail.count)B），且候选有 \(cands.count) 个，无法确定用哪一把",
+                             candidates: cands.count, tailBytes: env.tail.count, padding: name)
+            }
+            return .init(key: nil, reason: "封装无 CMAC 尾，三种填充都解不开", candidates: 0,
+                         tailBytes: env.tail.count, padding: "-")
         }
 
         let attempts: [(String, SecKeyAlgorithm)] = [

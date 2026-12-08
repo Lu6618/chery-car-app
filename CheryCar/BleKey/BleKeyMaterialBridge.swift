@@ -14,7 +14,7 @@ struct BleKeyMaterialBridge: BleKeyMaterialProvider {
 
     /// 「有没有钥匙」要比一句"还没领到"具体得多——每一种缺失都能指向下一步动作。
     enum MaterialStatus {
-        case ready(payloadBytes: Int, rootKeyBytes: Int)
+        case ready(payloadBytes: Int, rootKeyBytes: Int, unverified: Bool = false)
         case noRecord                       // 本机压根没有 dkprobe.keyrecord.v1
         case otherVIN(found: String)        // 记录在，但属于别的车
         case brokenRecord(String)           // vckInfo/df 缺失或长度不合规
@@ -24,7 +24,8 @@ struct BleKeyMaterialBridge: BleKeyMaterialProvider {
 
         var text: String {
             switch self {
-            case .ready(let p, let k): return "钥匙就绪（载荷 \(p)B · rootKey \(k)B）"
+            case .ready(let p, let k, let loose):
+                return "钥匙就绪（载荷 \(p)B · rootKey \(k)B）" + (loose ? " · 未经 CMAC 校验（车端会话会再验一次）" : "")
             case .noRecord: return "本机还没有领到钥匙记录（先去「领证探针」走一遍领证）"
             case .otherVIN(let v): return "钥匙记录属于另一台车（VIN \(v)），换车后需重新领"
             case .brokenRecord(let why): return "钥匙记录不完整：\(why)"
@@ -62,7 +63,10 @@ struct BleKeyMaterialBridge: BleKeyMaterialProvider {
         guard rootKey.count == 16 || rootKey.count == 32 else {
             return .unwrapFailed("rootKey 长度 \(rootKey.count)B，应为 16 或 32")
         }
-        return .ready(payloadBytes: df.count + vckInfo.count, rootKeyBytes: rootKey.count)
+        // 记录没有 CMAC 尾时，密钥是"解出来但未经校验"的，文案要如实说明
+        let unverified = DkProbe.diagnoseMaterial(for: record).reason.contains("未经校验")
+        return .ready(payloadBytes: df.count + vckInfo.count, rootKeyBytes: rootKey.count,
+                      unverified: unverified)
     }
 
     /// 由 App 注入：拿到一条钥匙记录，返回 rootKey（16 或 32 字节）。
