@@ -34,7 +34,7 @@ final class BleKeyAutoConnect: ObservableObject {
         attempts = 0
         lastError = nil
         isArmed = true
-        session.start(expectedName: config.fullName.uppercased(), pairCode: nil, material: material)
+        session.start(expectedName: config.fullName.uppercased(), vin: config.vin, pairCode: nil, material: material)
         startLoop()
     }
 
@@ -62,12 +62,12 @@ final class BleKeyAutoConnect: ObservableObject {
                     self.attempts += 1
                     let backoff = min(30, 1 << min(self.attempts, 5))   // 2,4,8,16,32→30
                     self.lastError = self.session.detail
-                    self.session.start(expectedName: config.fullName.uppercased(),
+                    self.session.start(expectedName: config.fullName.uppercased(), vin: config.vin,
                                        pairCode: self.session.pairCode,
                                        material: material)
                     try? await Task.sleep(nanoseconds: UInt64(backoff) * 1_000_000_000)
                 case .idle, .finished:
-                    self.session.start(expectedName: config.fullName.uppercased(),
+                    self.session.start(expectedName: config.fullName.uppercased(), vin: config.vin,
                                        pairCode: self.session.pairCode,
                                        material: material)
                     try? await Task.sleep(nanoseconds: 2_000_000_000)
@@ -83,7 +83,7 @@ final class BleKeyAutoConnect: ObservableObject {
     func nudge() {
         guard isArmed, !userStopped, let config = config, let material = material else { return }
         if session.phase == .failed || session.phase == .idle || session.phase == .finished {
-            session.start(expectedName: config.fullName.uppercased(),
+            session.start(expectedName: config.fullName.uppercased(), vin: config.vin,
                           pairCode: session.pairCode,
                           material: material)
         }

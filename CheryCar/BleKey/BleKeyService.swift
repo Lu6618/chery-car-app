@@ -192,7 +192,7 @@ final class BleKeyService: ObservableObject {
         }
         session.pendingRawId = config.rawBLEIdentifier
         session.pendingPairType = config.pairCodeType
-        session.start(expectedName: config.fullName.uppercased(), pairCode: pairCode, material: material)
+        session.start(expectedName: config.fullName.uppercased(), vin: config.vin, pairCode: pairCode, material: material)
         outcome = .working("正在查找 \(config.fullName)")
         startPolling(config)
     }

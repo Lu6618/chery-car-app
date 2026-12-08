@@ -42,6 +42,7 @@ final class BleKeySession: NSObject, ObservableObject {
     private var txChar: CBCharacteristic?
     private var rxChar: CBCharacteristic?
     private var expectedName = ""
+    private var sessionVIN = ""
     private var rootKey: Data?
     private var sessionKey: Data?
     private var counter: Data?
@@ -63,9 +64,10 @@ final class BleKeySession: NSObject, ObservableObject {
 
     // MARK: - 入口
 
-    func start(expectedName: String, pairCode: String?, material: Material, rssiFloor: Int = -90) {
+    func start(expectedName: String, vin: String, pairCode: String?, material: Material, rssiFloor: Int = -90) {
         guard !running else { return }
         self.expectedName = expectedName.uppercased()
+        self.sessionVIN = vin.uppercased()
         self.pairCode = pairCode
         self.pendingPairCode = pairCode
         rootKey = material.rootKey
@@ -166,7 +168,27 @@ final class BleKeySession: NSObject, ObservableObject {
         guard let p = peripheral, let tx = txChar, let rootKey else { return }
         do {
             phase = .handshaking
-            detail = "能力查询"
+
+            // 该车型在近车探针中明确表现为 0A/A1 + VIN：写入后 FFF2
+            // 回显同一帧，随后才保持链路。先做这个车型已实测的同步步骤，
+            // 再进入通用能力查询；没有回显时不把它误报成认证成功。
+            let vinPayload = Data(sessionVIN.utf8)
+            if vinPayload.count == 17 {
+                detail = "正在同步车辆 VIN"
+                let sync = BleKeyCore.encodeFrame(type: 0x0A, cmd: 0xA1, messageId: 0,
+                                                   payload: vinPayload)
+                guard try await write(sync, to: p, char: tx, timeout: 4) else {
+                    throw BleKeyCore.Failure.crypto("VIN 同步写不出去")
+                }
+                let echoed = await frame(timeout: 4, matching: {
+                    $0.type == 0x0A && $0.cmd == 0xA1 && $0.payload == vinPayload
+                })
+                guard echoed != nil else {
+                    throw BleKeyCore.Failure.crypto("车辆未回显 0A/A1 VIN 同步帧")
+                }
+                detail = "VIN 已同步，能力查询"
+            }
+
             let hello = BleKeyCore.encodeFrame(type: 0xff, cmd: 0xa1, messageId: 0,
                                                payload: Self.capability)
             guard try await write(hello, to: p, char: tx, timeout: 4) else { throw BleKeyCore.Failure.crypto("能力查询写不出去") }
