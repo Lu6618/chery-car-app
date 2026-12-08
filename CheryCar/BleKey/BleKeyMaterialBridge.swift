@@ -35,6 +35,10 @@ struct BleKeyMaterialBridge: BleKeyMaterialProvider {
 
     /// 只读检查，不发网络、不改任何东西；UI 可以直接显示 text 告诉用户下一步。
     static func status(for config: BleKeyConfig, unwrap: ((DkProbe.KeyRecord) -> Data?)?) -> MaterialStatus {
+        // 0) 手动导入的材料优先（云端绑死时这是唯一能走的路）
+        if let imported = BleKeyMaterialStore.load(vin: config.vin) {
+            return .ready(payloadBytes: imported.payload.count, rootKeyBytes: imported.rootKey.count)
+        }
         guard let record = DkProbe.storedRecord else { return .noRecord }
         guard record.vin.uppercased() == config.vin.uppercased() else { return .otherVIN(found: record.vin) }
         guard !record.vckInfo.isEmpty, !record.df.isEmpty else {
@@ -79,6 +83,10 @@ struct BleKeyMaterialBridge: BleKeyMaterialProvider {
     }
 
     func material(for config: BleKeyConfig) -> BleKeySession.Material? {
+        // 0) 手动导入优先：不依赖 DkProbe 记录，也不依赖云端
+        if let imported = BleKeyMaterialStore.load(vin: config.vin) {
+            return BleKeySession.Material(rootKey: imported.rootKey, payload: imported.payload)
+        }
         guard let record = DkProbe.storedRecord, record.vin.uppercased() == config.vin.uppercased() else {
             return nil
         }

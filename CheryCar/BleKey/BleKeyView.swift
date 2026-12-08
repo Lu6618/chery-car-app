@@ -12,6 +12,9 @@ struct BleKeyKeyCard: View {
     @State private var loadedVIN = ""
     @State private var builderNotes: [String] = []
     @State private var building = false
+    @State private var rootKeyHex = ""
+    @State private var payloadHex = ""
+    @State private var importNote = ""
 
     private var bridge: BleKeyMaterialBridge { BleKeyMaterialBridge(rootKeyProvider: DkProbe.materialRootKey) }
 
@@ -41,6 +44,7 @@ struct BleKeyKeyCard: View {
                     }
                 }
             }
+            manualImportSection
             Text("钥匙：" + service.keyStatusText)
                 .font(.system(size: 11))
                 .foregroundStyle(service.keyStatusText.hasPrefix("钥匙就绪") ? Color.secondary : Color.orange)
@@ -120,6 +124,49 @@ struct BleKeyKeyCard: View {
                 .frame(minHeight: 110)
                 .padding(6)
                 .background(Color.gray.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+        }
+    }
+
+    /// 云端绑死（op 01 回 1020）时的旁路：直接粘材料，不经过领证
+    private var manualImportSection: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("高级：手动导入材料（绕过云端领证）")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.secondary)
+            TextField("rootKey hex（16 或 32 字节 = 32/64 位 hex）", text: $rootKeyHex)
+                .font(.system(size: 11, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            TextField("payload hex（df ‖ info，info 恒 147B，合计 ≤508B）", text: $payloadHex)
+                .font(.system(size: 11, design: .monospaced))
+                .textFieldStyle(.roundedBorder)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+            HStack(spacing: 10) {
+                Button("保存材料") {
+                    guard let config = current else { importNote = "先在上面的 JSON 里填好 VIN"; return }
+                    guard let rk = BleKeyCore.bytes(rootKeyHex), let pl = BleKeyCore.bytes(payloadHex) else {
+                        importNote = "hex 解析失败"; return
+                    }
+                    if let err = BleKeyMaterialStore.save(vin: config.vin, rootKey: rk, payload: pl, source: "手动导入") {
+                        importNote = err
+                    } else {
+                        importNote = "已保存到 Keychain（仅本机）"
+                        _ = service.prepare(config)
+                    }
+                }
+                .buttonStyle(.bordered)
+                Button("清除材料") {
+                    if let config = current { BleKeyMaterialStore.delete(vin: config.vin) }
+                    importNote = "已清除"
+                }
+                .buttonStyle(.bordered)
+                Spacer()
+            }
+            if !importNote.isEmpty {
+                Text(importNote).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
         }
     }
 
