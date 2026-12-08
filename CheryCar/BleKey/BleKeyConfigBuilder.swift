@@ -172,19 +172,25 @@ enum BleKeyConfigBuilder {
             // 用实车广播名重建一次，build 里会做自洽校验
             draft = build(vin: vin, entry: draft.rawEntry, advertisedName: hit.name)
             draft.notes.append("实车广播 \(hit.name) 命中（RSSI \(hit.rssi)）")
-            let freshNonce = hit.manufacturer.map { $0.prefix(4) } ?? Data()
-            if freshNonce.count == 4 {
-                draft.notes.append("本轮新鲜数 \(BleKeyCore.hex(freshNonce))")
-                if let code = try? BleKeyCore.pairCode(rawId: draft.config.rawBLEIdentifier,
-                                                       advertisement: hit.manufacturer ?? Data(),
-                                                       pairCodeType: draft.config.pairCodeType) {
-                    let le = BleKeyCore.littleEndian(code.text).map { BleKeyCore.hex($0) } ?? "-"
-                    draft.notes.append("配对码预览 \(code.text)（裸写 FFF1 = \(le)）")
-                } else {
-                    draft.notes.append("这条广播算不出确定码（可能落入随机兜底），连接时会重新取")
-                }
-            } else {
+            let fresh = hit.manufacturer.map { $0.prefix(4) } ?? Data()
+            let nonceIsZero = fresh.count == 4 && fresh.allSatisfy { $0 == 0x00 }
+
+            // 只有在「算法类型已确认 + 新鲜数有效」时才给预览；
+            // 否则宁可说"算不了"，也不给一个看起来像真的假码。
+            if fresh.count != 4 {
                 draft.notes.append("这条广播没带厂商数据，配对码等连接时再算")
+            } else if nonceIsZero {
+                draft.problems.append("这轮广播的新鲜数是全零，算出的码没有意义（多为精简包或抓早了），站近一点重扫")
+            } else if !draft.problems.isEmpty {
+                draft.notes.append("新鲜数 \(BleKeyCore.hex(fresh))；配置还有问题，先不计算配对码预览")
+            } else if let code = try? BleKeyCore.pairCode(rawId: draft.config.rawBLEIdentifier,
+                                                          advertisement: hit.manufacturer ?? Data(),
+                                                          pairCodeType: draft.config.pairCodeType) {
+                let le = BleKeyCore.littleEndian(code.text).map { BleKeyCore.hex($0) } ?? "-"
+                draft.notes.append("本轮新鲜数 \(BleKeyCore.hex(fresh))")
+                draft.notes.append("配对码预览 \(code.text)（裸写 FFF1 = \(le)）")
+            } else {
+                draft.notes.append("这条广播算不出确定码（可能落入随机兜底），连接时会重新取")
             }
             return draft
         }
