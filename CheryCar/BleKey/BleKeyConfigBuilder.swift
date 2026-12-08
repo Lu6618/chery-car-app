@@ -85,14 +85,21 @@ enum BleKeyConfigBuilder {
 
         if let pair = fields.pairCodeType {
             config.pairCodeType = pair
-            if pair != 2 { problems.append("pairCodeType = \(pair)，本实现只验证了 2") }
+            if pair != 2 {
+                notes.append("服务端 pairCodeType = \(pair)；本实现只验证了 2，配对码可能对不上")
+            }
         } else {
-            problems.append("条目里没有 pairCodeType，无法确定配对码算法")
+            notes.append("条目里没有 pairCodeType；按配置里的 2 计算，若车端不是类型 2，配对码会失效")
         }
 
         if let nameType = fields.bleNameType {
-            notes.append("bleNameType = \(nameType)")
-            if nameType != 2 { problems.append("bleNameType = \(nameType)，本实现只验证了 2") }
+            if nameType == 2 {
+                notes.append("bleNameType = 2")
+            } else {
+                // 实车广播名已经用真实算法核对过；服务端这个字段与名字派生未必对应，
+                // 所以只作说明，等后缀核对结果来定真假
+                notes.append("服务端 bleNameType = \(nameType)（不是 2）；稍后用实车广播名核对后缀，通过就按类型 2 继续")
+            }
         } else {
             notes.append("条目里没有 bleNameType（不阻塞，但少一重交叉校验）")
         }

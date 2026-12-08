@@ -51,7 +51,9 @@ struct BleKeyMaterialBridge: BleKeyMaterialProvider {
         }
         guard let unwrap else { return .unwrapFailed("没有注入解包入口") }
         guard let rootKey = unwrap(record) else {
-            return .unwrapFailed("encKey 解不出自证通过的候选（CMAC 未命中 / 身份已重置）")
+            // 让 DkProbe 自己说清楚卡在哪：填充失败 / 候选过不了 CMAC / 尾长不对
+            let why = DkProbe.diagnoseMaterial(for: record).reason
+            return .unwrapFailed(why)
         }
         guard rootKey.count == 16 || rootKey.count == 32 else {
             return .unwrapFailed("rootKey 长度 \(rootKey.count)B，应为 16 或 32")

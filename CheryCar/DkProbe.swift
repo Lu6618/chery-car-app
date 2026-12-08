@@ -304,29 +304,71 @@ enum DkProbe {
     /// 只有 `CMAC(候选, 头15B+DER) == 尾16B` 的那一条才会被返回；
     /// 没有自证的候选一律丢弃——"可能是"的密钥不许流出这一层。
     /// 不写盘、不打日志、不缓存。
-    static func materialRootKey(for record: KeyRecord) -> Data? {
-        guard let id = identity, !record.encKey.isEmpty,
-              let enc = dataFromHex(record.encKey.lowercased()),
-              let env = parseEncEnvelope(enc),
-              let block = env.rsaBlock,
-              env.tail.count == 16 else { return nil }
+    /// 带原因的版本：蓝牙钥匙解不开时，要让人知道卡在哪一步，而不是只说"解不开"。
+    ///
+    /// 只有 CMAC 自证通过才给密钥；其余情况把原因、候选数、封装尾长一起返回。
+    struct MaterialDiagnosis {
+        var key: Data?
+        var reason: String
+        var candidates: Int
+        var tailBytes: Int
+        var padding: String
+    }
 
-        let attempts: [SecKeyAlgorithm] = [
-            .rsaEncryptionPKCS1, .rsaEncryptionOAEPSHA1, .rsaEncryptionOAEPSHA256,
+    static func diagnoseMaterial(for record: KeyRecord) -> MaterialDiagnosis {
+        guard let id = identity else {
+            return .init(key: nil, reason: "本机身份不可用（身份未建立）", candidates: 0, tailBytes: 0, padding: "-")
+        }
+        guard !record.encKey.isEmpty else {
+            return .init(key: nil, reason: "记录里 encKey 为空（只跑了版本协商，没建钥匙记录）", candidates: 0, tailBytes: 0, padding: "-")
+        }
+        guard let enc = dataFromHex(record.encKey.lowercased()) else {
+            return .init(key: nil, reason: "encKey 不是合法 hex", candidates: 0, tailBytes: 0, padding: "-")
+        }
+        guard let env = parseEncEnvelope(enc) else {
+            return .init(key: nil, reason: "encKey 封装解析不出 DER SEQUENCE", candidates: 0, tailBytes: 0, padding: "-")
+        }
+        guard let block = env.rsaBlock else {
+            return .init(key: nil, reason: "封装里找不到 256B RSA 块", candidates: 0, tailBytes: env.tail.count, padding: "-")
+        }
+        if env.tail.count != 16 {
+            return .init(key: nil,
+                         reason: "封装尾是 \(env.tail.count)B 而不是 16B，没法用 CMAC 自证（记录可能来自别的版本）",
+                         candidates: 0, tailBytes: env.tail.count, padding: "-")
+        }
+
+        let attempts: [(String, SecKeyAlgorithm)] = [
+            ("PKCS#1 v1.5", .rsaEncryptionPKCS1),
+            ("OAEP-SHA1", .rsaEncryptionOAEPSHA1),
+            ("OAEP-SHA256", .rsaEncryptionOAEPSHA256),
         ]
-        for algo in attempts {
+        var tried: [String] = []
+        for (name, algo) in attempts {
             var err: Unmanaged<CFError>?
             guard let ptCF = SecKeyCreateDecryptedData(id.rsaPrivateKey, algo, block as CFData, &err) else {
+                tried.append(name + "✗")
                 continue
             }
-            for candidate in unwrapKeyCandidates(ptCF as Data) {
-                guard candidate.key.count == 16 || candidate.key.count == 32 else { continue }
-                guard let tag = aesCMAC(key: candidate.key, message: env.cmacMessage),
-                      tag == env.tail else { continue }
-                return candidate.key
+            let cands = unwrapKeyCandidates(ptCF as Data)
+            tried.append(name + "✓\(cands.count)候选")
+            for c in cands where c.key.count == 16 || c.key.count == 32 {
+                if let tag = aesCMAC(key: c.key, message: env.cmacMessage), tag == env.tail {
+                    return .init(key: c.key,
+                                 reason: "CMAC 自证通过（\(name) / \(c.name)）",
+                                 candidates: cands.count, tailBytes: env.tail.count, padding: name)
+                }
             }
+            return .init(key: nil,
+                         reason: "私钥解开了（\(name)），但 \(cands.count) 个候选都过不了 CMAC —— 这把钥匙和当前身份不是同一次领料留下的",
+                         candidates: cands.count, tailBytes: env.tail.count, padding: name)
         }
-        return nil
+        return .init(key: nil,
+                     reason: "三种填充都解不开（\(tried.joined(separator: " "))）—— 私钥与这份 encKey 不配套",
+                     candidates: 0, tailBytes: env.tail.count, padding: "-")
+    }
+
+    static func materialRootKey(for record: KeyRecord) -> Data? {
+        diagnoseMaterial(for: record).key
     }
 
     private static var storedToken: StoredToken? { kcLoad(StoredToken.self, account: kcToken) }
