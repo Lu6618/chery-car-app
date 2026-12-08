@@ -1080,6 +1080,48 @@ enum DkProbe {
         out += "把这两行发我，我来定哪个是 revoke / queryKey。\n"
         return out
     }
+    /// 带参复跑：把 vinNo / deviceId 这些「服务端明确要的字段」按几种摆法各打一次。
+    ///
+    /// 依据：空参数时服务端会逐字段报"xxx不能为空"，说明这些 op 是真存在的，只是缺参。
+    /// 这里把 vinNo 分别放进 parameters 与 publicData 各试一次，看哪个位置被认。
+    static func probeWithVIN(session: Session) async -> String {
+        guard let id = identity else { return "ERROR: 设备身份不可用" }
+        guard let stored = storedToken, tokenUsable(stored, sdk: session.sdkToken) else {
+            return "先跑一次完整探针（铸 VCK 令牌并落盘），再带参复跑。"
+        }
+        let vin = session.vin
+        let base: [String: String] = ["userid": session.dtspId, "mobileNo": session.phone]
+        struct Trial { let label: String; let op: String; let params: String; let extra: [String: String] }
+        let trials: [Trial] = [
+            Trial(label: "101 · vinNo 放 parameters", op: "101",
+                  params: "{\"vinNo\":\"\(vin)\"}", extra: [:]),
+            Trial(label: "101 · vinNo 放 publicData", op: "101",
+                  params: "{}", extra: ["vinNo": vin]),
+            Trial(label: "101 · vinNo+deviceId 放 parameters", op: "101",
+                  params: "{\"vinNo\":\"\(vin)\",\"deviceId\":\"\(id.deviceId)\"}", extra: [:]),
+            Trial(label: "64 · vinNo 放 parameters", op: "64",
+                  params: "{\"vinNo\":\"\(vin)\"}", extra: [:]),
+            Trial(label: "62 · vinNo 放 parameters", op: "62",
+                  params: "{\"vinNo\":\"\(vin)\"}", extra: [:]),
+            Trial(label: "12 · roleId 空串", op: "12",
+                  params: "{\"roleId\":\"\"}", extra: [:]),
+            Trial(label: "12 · vinNo 放 parameters", op: "12",
+                  params: "{\"vinNo\":\"\(vin)\"}", extra: [:]),
+        ]
+        var out = "==== 带参复跑（vin = \(vin)） ====\n"
+        for t in trials {
+            out += "\n######## \(t.label) ########\n"
+            let r = await send(op: t.op, plainParams: t.params,
+                               publicData: base.merging(t.extra) { _, new in new },
+                               session: session, deviceId: id.deviceId,
+                               vck: stored.token, sdk: session.sdkToken)
+            out += r.text
+            if out.count > 30000 { out += "\n[过长截断]"; break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        out += "\n=== 结束 ===\n看哪个试验里出现了 vinNo 之外的新字段名（keyId/roleId/vckInfo）。\n"
+        return out
+    }
     /// 重点 op 复跑：把完整请求/响应原文打出来（不截断），用于判读 101 / 12 这类
     /// 「拒绝方式和其他 op 不一样」的候选。
     static func probeOperations(_ ops: [String], session: Session) async -> String {

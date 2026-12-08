@@ -31,6 +31,7 @@ struct BleKeyProbeView: View {
                 probeButton
                 sweepButton
                 reProbeButton
+                vinProbeButton
                 if let result {
                     resultCard(text: result)
                 }
@@ -139,6 +140,7 @@ struct BleKeyProbeView: View {
 
     @State private var sweeping = false
     @State private var reprobing = false
+    @State private var vinProbing = false
 
     /// 操作码扫描：找云端有没有撤销/查询钥匙接口（op 01 被 1020 挡住时才需要）
     private var sweepButton: some View {
@@ -186,6 +188,31 @@ struct BleKeyProbeView: View {
                 }
                 .buttonStyle(PressableButtonStyle())
                 .disabled(reprobing)
+            }
+        }
+    }
+
+    /// 带参复跑：服务端会逐字段报"xxx不能为空"，这里把 vinNo 按几种摆法各试一次
+    private var vinProbeButton: some View {
+        groupCard("带参复跑（VIN 注入）") {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("依据空参数时的报错（op 64「vinNo不能为空」/ op 12「roleId 不能为 null」），把 vinNo 分别放 parameters 与 publicData 各试一次，看服务端认哪个位置。")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.softWhite.opacity(0.7))
+                Button {
+                    guard let session = store.session else { return }
+                    vinProbing = true
+                    Task {
+                        result = await DkProbe.probeWithVIN(session: session)
+                        vinProbing = false
+                    }
+                } label: {
+                    Text(vinProbing ? "带参复跑中…" : "带参复跑（7 组）")
+                        .font(.system(size: 15, weight: .semibold))
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(PressableButtonStyle())
+                .disabled(vinProbing)
             }
         }
     }
