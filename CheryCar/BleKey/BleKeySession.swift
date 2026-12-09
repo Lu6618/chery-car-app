@@ -18,6 +18,10 @@ final class BleKeySession: NSObject, ObservableObject {
     struct Material {
         let rootKey: Data
         let payload: Data      // df ‖ vckInfo(147B)，合计 ≤508B
+        /// 由 encKey 明文派生的其他候选密钥（名称, 值）。
+        /// 主 rootKey 是启发式得到的，未必对；认证挑战的 32B 密文正好是
+        /// 天然的试金石——解出 24B 挑战的那一把就是真的。
+        var candidates: [(name: String, key: Data)] = []
     }
 
     @Published private(set) var phase: Phase = .idle
@@ -45,7 +49,15 @@ final class BleKeySession: NSObject, ObservableObject {
     private var sessionVIN = ""
     /// VIN 回显尾巴（111B）的分析结论，失败时是唯一的线索
     @Published private(set) var tailAnalysis = ""
+    /// 最近一次 VIN 回显尾巴的原文（诊断用）
+    @Published private(set) var lastTailHex = ""
+    /// 认证应答里那 32B 密文的原文（诊断用）
+    @Published private(set) var lastCipherHex = ""
+    /// 本次连接里见过的非匹配帧摘要
+    var observedSummary: [String] { observed }
     private var rootKey: Data?
+    /// 由 encKey 明文派生的其他候选密钥（见 Material.candidates）
+    private var materialCandidates: [(name: String, key: Data)] = []
     private var sessionKey: Data?
     private var counter: Data?
 
@@ -74,6 +86,7 @@ final class BleKeySession: NSObject, ObservableObject {
         self.pairCode = pairCode
         self.pendingPairCode = pairCode
         rootKey = material.rootKey
+        materialCandidates = material.candidates
         materialPayload = material.payload
         sessionKey = nil
         counter = nil
@@ -198,6 +211,7 @@ final class BleKeySession: NSObject, ObservableObject {
                 // 先用 rootKey 按车端惯用的 AES-CBC/零 IV 试解，解不开也把头部记下来。
                 let tail = Data(echo.payload.dropFirst(vinPayload.count))
                 if !tail.isEmpty {
+                    lastTailHex = BleKeyCore.hex(tail)
                     let blockLen = (tail.count / 16) * 16
                     if blockLen > 0,
                        let plain = try? BleKeyCore.aesCBC(Data(tail.prefix(blockLen)), key: rootKey,
@@ -245,12 +259,29 @@ final class BleKeySession: NSObject, ObservableObject {
                 throw BleKeyCore.Failure.crypto("认证后没收到应答（最近见到：\(seen)）")
             }
             let enc = r.payload.subdata(in: 6..<r.payload.count)
-            let plain = try BleKeyCore.aesCBC(enc, key: rootKey,
-                                              iv: Data(repeating: 0, count: 16), encrypt: false)
-            guard let challenge = BleKeyCore.stripPad80(plain), challenge.count == 24 else {
-                throw BleKeyCore.Failure.crypto("材料解不开这台车的应答（多半不是这台车的钥匙）")
+            lastCipherHex = BleKeyCore.hex(enc)
+
+            // 32B 挑战是天然的试金石：主 rootKey 解不出就依次试派生候选，
+            // 谁能解出 24B 挑战谁就是真密钥。
+            var keys: [(String, Data)] = [("rootKey", rootKey)]
+            keys.append(contentsOf: materialCandidates)
+            var solved: (challenge: Data, key: Data, name: String)?
+            for (name, k) in keys {
+                guard k.count == 16 || k.count == 32 else { continue }
+                guard let plain = try? BleKeyCore.aesCBC(enc, key: k,
+                                                          iv: Data(repeating: 0, count: 16),
+                                                          encrypt: false),
+                      let body = BleKeyCore.stripPad80(plain), body.count == 24 else { continue }
+                solved = (body, k, name)
+                break
             }
-            try await openSession(challenge: challenge, rootKey: rootKey, p: p, tx: tx)
+            guard let hit = solved else {
+                throw BleKeyCore.Failure.crypto("材料解不开这台车的应答（已试 \(keys.count) 个候选密钥）")
+            }
+            if hit.name != "rootKey" { detail = "挑战解出（密钥来源：\(hit.name)）" }
+            let challenge = hit.challenge
+            let rootKeyInUse = hit.key
+            try await openSession(challenge: challenge, rootKey: rootKeyInUse, p: p, tx: tx)
         } catch {
             fail((error as? LocalizedError)?.errorDescription ?? "\(error)")
         }

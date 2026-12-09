@@ -313,8 +313,30 @@ enum DkProbe {
         var candidates: Int
         var tailBytes: Int
         var padding: String
+        /// PKCS#1 解出来的原始明文（185B 那种），用于派生更多候选密钥
+        var plaintext: Data? = nil
     }
 
+    /// 从 encKey 明文派生候选对称密钥。主候选是 SHA-256(明文)，但未必对；
+    /// 实测这台车的挑战密文用 SHA-256 解不开，所以要给出更多切法让人试。
+    static func candidateKeys(from plaintext p: Data) -> [(name: String, key: Data)] {
+        var out: [(String, Data)] = []
+        func add(_ n: String, _ k: Data?) { if let k, k.count == 16 || k.count == 32 { out.append((n, k)) } }
+        let sha = Data(SHA256.hash(data: p))
+        add("SHA-256(明文)", sha)
+        add("SHA-256(明文)[0..16]", sha.prefix(16))
+        add("SHA-256(明文)[16..32]", sha.subdata(in: 16..<32))
+        if p.count >= 32 {
+            add("明文[0..16]", p.prefix(16))
+            add("明文[0..32]", p.prefix(32))
+            add("明文[16..32]", p.subdata(in: 16..<32))
+            add("明文[末16]", p.suffix(16))
+            add("明文[末32]", p.suffix(32))
+            add("SHA-256(明文[0..16])", Data(SHA256.hash(data: p.prefix(16))))
+            add("SHA-256(明文[0..32])", Data(SHA256.hash(data: p.prefix(32))))
+        }
+        return out
+    }
     static func diagnoseMaterial(for record: KeyRecord) -> MaterialDiagnosis {
         guard let id = identity else {
             return .init(key: nil, reason: "本机身份不可用（身份未建立）", candidates: 0, tailBytes: 0, padding: "-")
@@ -344,11 +366,13 @@ enum DkProbe {
                 if cands.count == 1, let only = cands.first {
                     return .init(key: only.key,
                                  reason: "私钥解出（\(name) / \(only.name)），但这份封装没有 CMAC 尾（\(env.tail.count)B），未经校验",
-                                 candidates: 1, tailBytes: env.tail.count, padding: name)
+                                 candidates: 1, tailBytes: env.tail.count, padding: name,
+                                 plaintext: ptCF as Data)
                 }
                 return .init(key: nil,
                              reason: "封装无 CMAC 尾（\(env.tail.count)B），且候选有 \(cands.count) 个，无法确定用哪一把",
-                             candidates: cands.count, tailBytes: env.tail.count, padding: name)
+                             candidates: cands.count, tailBytes: env.tail.count, padding: name,
+                             plaintext: ptCF as Data)
             }
             return .init(key: nil, reason: "封装无 CMAC 尾，三种填充都解不开", candidates: 0,
                          tailBytes: env.tail.count, padding: "-")
@@ -372,12 +396,14 @@ enum DkProbe {
                 if let tag = aesCMAC(key: c.key, message: env.cmacMessage), tag == env.tail {
                     return .init(key: c.key,
                                  reason: "CMAC 自证通过（\(name) / \(c.name)）",
-                                 candidates: cands.count, tailBytes: env.tail.count, padding: name)
+                                 candidates: cands.count, tailBytes: env.tail.count, padding: name,
+                                 plaintext: ptCF as Data)
                 }
             }
             return .init(key: nil,
                          reason: "私钥解开了（\(name)），但 \(cands.count) 个候选都过不了 CMAC —— 这把钥匙和当前身份不是同一次领料留下的",
-                         candidates: cands.count, tailBytes: env.tail.count, padding: name)
+                         candidates: cands.count, tailBytes: env.tail.count, padding: name,
+                         plaintext: ptCF as Data)
         }
         return .init(key: nil,
                      reason: "三种填充都解不开（\(tried.joined(separator: " "))）—— 私钥与这份 encKey 不配套",

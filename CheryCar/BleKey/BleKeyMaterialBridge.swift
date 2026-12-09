@@ -100,13 +100,17 @@ struct BleKeyMaterialBridge: BleKeyMaterialProvider {
         // 车端约束：info 恒 147B，payload = df ‖ vckInfo，合计 ≤ 508B
         guard vckInfo.count == 147, df.count + vckInfo.count <= 508 else { return nil }
 
-        let rootKey = rootKeyProvider(record) ?? {
+        let diagnosis = DkProbe.diagnoseMaterial(for: record)
+        let rootKey = diagnosis.key ?? rootKeyProvider(record) ?? {
             // 兜底：先看 Keychain 里有没有已经解好的 rootKey（你自己另存的）
             Keychain.load(account: "blekey.rootkey.\(record.vin)").map { Data($0) }
         }()
         guard let rootKey, rootKey.count == 16 || rootKey.count == 32 else { return nil }
 
-        return BleKeySession.Material(rootKey: rootKey, payload: df + vckInfo)
+        // 主密钥是启发式派生的，未必对；把其他候选一起带下去，
+        // 由认证挑战（32B 密文解出 24B）来做最终裁决。
+        let candidates = diagnosis.plaintext.map { DkProbe.candidateKeys(from: $0) } ?? []
+        return BleKeySession.Material(rootKey: rootKey, payload: df + vckInfo, candidates: candidates)
     }
 
     /// 给出这台车的配置草稿（不含任何密钥），方便设置页一键填充。

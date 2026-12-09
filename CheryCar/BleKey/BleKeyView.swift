@@ -15,6 +15,7 @@ struct BleKeyKeyCard: View {
     @State private var rootKeyHex = ""
     @State private var payloadHex = ""
     @State private var importNote = ""
+    @State private var diagNote = ""
 
     private var bridge: BleKeyMaterialBridge { BleKeyMaterialBridge(rootKeyProvider: DkProbe.materialRootKey) }
 
@@ -34,6 +35,10 @@ struct BleKeyKeyCard: View {
                 Button("连接") { connect() }
                     .buttonStyle(.bordered)
                 Button("断开") { service.disconnect() }
+                Button("复制诊断") {
+                    let ok = BleKeyDiagnostic.copy(session: service.session, config: current)
+                    diagNote = ok ? "诊断已复制到剪贴板" : "复制失败"
+                }
                     .buttonStyle(.bordered)
                 Spacer()
             }
@@ -56,6 +61,9 @@ struct BleKeyKeyCard: View {
                             .foregroundStyle((line.contains("不一致") || line.contains("没有") || line.contains("只验证")) ? Color.orange : Color.secondary)
                     }
                 }
+            }
+            if !diagNote.isEmpty {
+                Text(diagNote).font(.system(size: 11)).foregroundStyle(.secondary)
             }
             if !service.tailNote.isEmpty {
                 Text(service.tailNote)
