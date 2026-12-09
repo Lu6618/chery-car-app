@@ -319,7 +319,7 @@ enum DkProbe {
 
     /// 从 encKey 明文派生候选对称密钥。主候选是 SHA-256(明文)，但未必对；
     /// 实测这台车的挑战密文用 SHA-256 解不开，所以要给出更多切法让人试。
-    static func candidateKeys(from plaintext p: Data) -> [(name: String, key: Data)] {
+    static func candidateKeys(from p: Data) -> [(name: String, key: Data)] {
         var out: [(String, Data)] = []
         func add(_ n: String, _ k: Data?) { if let k, k.count == 16 || k.count == 32 { out.append((n, k)) } }
         let sha = Data(SHA256.hash(data: p))
