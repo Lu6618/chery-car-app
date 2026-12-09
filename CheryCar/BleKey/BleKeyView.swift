@@ -18,6 +18,8 @@ struct BleKeyKeyCard: View {
     @State private var diagNote = ""
     @State private var showImporter = false
     @State private var sdkNote = ""
+    @State private var sdkBusy = false
+    @State private var sdkLog = ""
 
     private var bridge: BleKeyMaterialBridge { BleKeyMaterialBridge(rootKeyProvider: DkProbe.materialRootKey) }
 
@@ -37,6 +39,26 @@ struct BleKeyKeyCard: View {
                 Button("连接") { connect() }
                     .buttonStyle(.bordered)
                 Button("断开") { service.disconnect() }
+                Button(sdkBusy ? "SDK 初始化中…" : "SDK 领料") {
+                    guard let cfg = current, let sess = store.session else { sdkNote = "先填好 VIN 并登录"; return }
+                    sdkBusy = true
+                    sdkNote = ""
+                    sdkLog = ""
+                    Task {
+                        let log = await IngeekKit.provision(
+                            appId: "cb54653a1e3d6f6e",
+                            userId: sess.dtspId,
+                            mobile: sess.phone,
+                            usersig: sess.sdkToken,
+                            vin: cfg.vin)
+                        sdkLog = log
+                        sdkBusy = false
+                        UIPasteboard.general.string = log
+                        sdkNote = "结果已复制到剪贴板（(log.count) 字符）"
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(sdkBusy)
                 Button("SDK 接口") {
                     if IngeekKit.isLoaded || IngeekKit.loadFrameworks().contains("dlopen(IngeekDK): 成功") {
                         sdkNote = "已复制 SDK 接口清单"
@@ -72,6 +94,15 @@ struct BleKeyKeyCard: View {
                             .foregroundStyle((line.contains("不一致") || line.contains("没有") || line.contains("只验证")) ? Color.orange : Color.secondary)
                     }
                 }
+            }
+            if !sdkLog.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(sdkLog)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .frame(maxHeight: 160)
             }
             if !sdkNote.isEmpty {
                 Text(sdkNote).font(.system(size: 11)).foregroundStyle(.secondary)

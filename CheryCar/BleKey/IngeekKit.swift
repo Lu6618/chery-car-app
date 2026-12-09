@@ -19,6 +19,18 @@ enum IngeekKit {
         NSClassFromString("IngeekDigitalKeyKit") != nil
     }
 
+    /// 初始化 SDK 并尝试取本地钥匙材料。返回一段可复制的日志。
+    /// companyId / url 现在先给空串，SDK 会告诉我们缺哪个。
+    static func provision(appId: String, userId: String, mobile: String,
+                          usersig: String, companyId: String = "",
+                          url: String = "", vin: String) async -> String {
+        await withCheckedContinuation { cont in
+            IGKProvision(appId, userId, mobile, usersig, companyId, url, vin) { text in
+                cont.resume(returning: text ?? "")
+            }
+        }
+    }
+
     /// 列出可见类
     static func listClasses() -> String {
         IGKListClasses()

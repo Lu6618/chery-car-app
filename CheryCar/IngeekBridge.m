@@ -1,5 +1,6 @@
 #import "IngeekBridge.h"
 #import <objc/runtime.h>
+#import <objc/message.h>
 
 #import <dlfcn.h>
 
@@ -109,4 +110,102 @@ NSString *IGKDumpAll(void) {
         [out appendString:IGKDumpClass(t)];
     }
     return out;
+}
+
+#pragma mark - 初始化 + 取本地钥匙
+
+static NSString *IGKDescribeObject(id obj) {
+if (!obj) return @"(nil)";
+if ([obj isKindOfClass:[NSString class]]) return obj;
+if ([obj isKindOfClass:[NSDictionary class]] || [obj isKindOfClass:[NSArray class]]) {
+return [obj description];
+}
+return [NSString stringWithFormat:@"<%@ %p> %@", NSStringFromClass([obj class]), obj, [obj description]];
+}
+
+void IGKProvision(NSString *appId, NSString *userId, NSString *mobile, NSString *usersig,
+NSString *companyId, NSString *url, NSString *vin,
+void (^completion)(NSString *log)) {
+NSMutableString *log = [NSMutableString string];
+void (^finish)(void) = ^{
+NSString *text = [log copy];
+dispatch_async(dispatch_get_main_queue(), ^{ completion(text); });
+};
+
+dispatch_async(dispatch_get_main_queue(), ^{
+Class c = NSClassFromString(@"IngeekDigitalKeyKit");
+if (!c) { [log appendString:@"IngeekDigitalKeyKit 不可见\n"]; finish(); return; }
+SEL sharedSel = sel_registerName("sharedInstance");
+id kit = [c respondsToSelector:sharedSel]
+? ((id (*)(id, SEL))objc_msgSend)((id)c, sharedSel)
+: ((id (*)(id, SEL))objc_msgSend)((id)c, sel_registerName("new"));
+if (!kit) { [log appendString:@"sharedInstance 返回 nil\n"]; finish(); return; }
+[log appendFormat:@"kit: %@\n", IGKDescribeObject(kit)];
+
+// ① 先探 getAccessToken:mobile:usersig:companyId:url:（全对象参数，最安全）
+SEL tokSel = sel_registerName("getAccessToken:mobile:usersig:companyId:url:");
+if ([kit respondsToSelector:tokSel]) {
+id tok = ((id (*)(id, SEL, id, id, id, id, id))objc_msgSend)(
+kit, tokSel, appId, mobile, usersig, companyId, url);
+[log appendFormat:@"getAccessToken → %@\n", IGKDescribeObject(tok)];
+} else {
+[log appendString:@"getAccessToken 不可用（该方法不在可见列表里）\n"];
+}
+
+// ② 初始化：initVirtualkey:userMobileNo:usersig:session:companyID:url:success:failure:
+SEL initSel = sel_registerName("initVirtualkey:userMobileNo:usersig:session:companyID:url:success:failure:");
+if (![kit respondsToSelector:initSel]) {
+[log appendString:@"initVirtualkey 不可用\n"];
+finish();
+return;
+}
+
+__block BOOL called = NO;
+void (^onSuccess)(id) = ^(id result) {
+if (called) return;
+called = YES;
+[log appendFormat:@"init success → %@\n", IGKDescribeObject(result)];
+
+// ③ 初始化成功：查本地钥匙
+SEL availSel = sel_registerName("isLocalKeyAvailable:vin:");
+if ([kit respondsToSelector:availSel]) {
+BOOL ok = ((BOOL (*)(id, SEL, id, id))objc_msgSend)(kit, availSel, appId, vin ?: @"");
+[log appendFormat:@"isLocalKeyAvailable:vin: → %d\n", ok];
+}
+
+SEL qSel = sel_registerName("queryLocalKey:");
+if ([kit respondsToSelector:qSel]) {
+id ret = ((id (*)(id, SEL, id))objc_msgSend)(kit, qSel, ^(id key) {
+[log appendFormat:@"queryLocalKey(cb) → %@\n", IGKDescribeObject(key)];
+});
+[log appendFormat:@"queryLocalKey(ret) → %@\n", IGKDescribeObject(ret)];
+}
+
+SEL ownedSel = sel_registerName("getOwnedSecureKeys:success:failure:");
+if ([kit respondsToSelector:ownedSel]) {
+((void (*)(id, SEL, id, id, id))objc_msgSend)(kit, ownedSel, nil,
+^(id r) { [log appendFormat:@"getOwnedSecureKeys → %@\n", IGKDescribeObject(r)]; },
+^(id e) { [log appendFormat:@"getOwnedSecureKeys 失败 → %@\n", IGKDescribeObject(e)]; });
+}
+// 给回调留点时间把材料吐出来
+dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(6 * NSEC_PER_SEC)), dispatch_get_main_queue(), finish);
+};
+void (^onFailure)(id) = ^(id error) {
+if (called) return;
+called = YES;
+[log appendFormat:@"init failure → %@\n", IGKDescribeObject(error)];
+finish();
+};
+
+((void (*)(id, SEL, id, id, id, id, id, id, id, id))objc_msgSend)(
+kit, initSel, appId, mobile, usersig, userId, companyId, url, onSuccess, onFailure);
+
+dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+if (!called) {
+called = YES;
+[log appendString:@"12 秒内没有回调（参数可能不被接受）\n"];
+finish();
+}
+});
+});
 }

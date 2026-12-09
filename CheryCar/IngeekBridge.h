@@ -15,4 +15,16 @@ FOUNDATION_EXPORT NSString *IGKDumpClass(NSString *className);
 /// 依次 dump 这几个类，拼成一段可复制的文本
 FOUNDATION_EXPORT NSString *IGKDumpAll(void);
 
+/// 初始化 SDK 并尝试取本地钥匙材料（异步，回调在主队列）。
+/// appId / mobile / usersig / userId 用我们已有的会话值；
+/// companyId / url 允许传空串，SDK 会报具体缺什么。
+FOUNDATION_EXPORT void IGKProvision(NSString *appId,
+                                    NSString *userId,
+                                    NSString *mobile,
+                                    NSString *usersig,
+                                    NSString *companyId,
+                                    NSString *url,
+                                    NSString *vin,
+                                    void (^completion)(NSString *log));
+
 NS_ASSUME_NONNULL_END
