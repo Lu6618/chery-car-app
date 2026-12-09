@@ -43,6 +43,8 @@ final class BleKeySession: NSObject, ObservableObject {
     private var rxChar: CBCharacteristic?
     private var expectedName = ""
     private var sessionVIN = ""
+    /// VIN 回显尾巴（111B）的分析结论，失败时是唯一的线索
+    @Published private(set) var tailAnalysis = ""
     private var rootKey: Data?
     private var sessionKey: Data?
     private var counter: Data?
@@ -189,8 +191,22 @@ final class BleKeySession: NSObject, ObservableObject {
                         && $0.payload.count >= vinPayload.count
                         && Data($0.payload.prefix(vinPayload.count)) == vinPayload
                 })
-                guard echoed != nil else {
+                guard let echo = echoed else {
                     throw BleKeyCore.Failure.crypto("车辆未回显 0A/A1 VIN 同步帧")
+                }
+                // 回显载荷 = VIN + 一长段尾巴（实测 111B）。这段极可能是挑战或认证材料，
+                // 先用 rootKey 按车端惯用的 AES-CBC/零 IV 试解，解不开也把头部记下来。
+                let tail = Data(echo.payload.dropFirst(vinPayload.count))
+                if !tail.isEmpty {
+                    let blockLen = (tail.count / 16) * 16
+                    if blockLen > 0,
+                       let plain = try? BleKeyCore.aesCBC(Data(tail.prefix(blockLen)), key: rootKey,
+                                                          iv: Data(repeating: 0, count: 16), encrypt: false),
+                       let body = BleKeyCore.stripPad80(plain) {
+                        tailAnalysis = "尾巴 \(tail.count)B · rootKey 可解 → \(body.count)B（前 8B \(BleKeyCore.hex(body.prefix(8)))）"
+                    } else {
+                        tailAnalysis = "尾巴 \(tail.count)B · rootKey 解不开（前 8B \(BleKeyCore.hex(tail.prefix(8)))）"
+                    }
                 }
                 detail = "VIN 已同步，能力查询"
             }
@@ -223,8 +239,10 @@ final class BleKeySession: NSObject, ObservableObject {
                 }
             }
 
-            guard let r = await pollFrame(timeout: 8, matching: { $0.type == 0x64 && $0.payload.count >= 38 }) else {
-                throw BleKeyCore.Failure.crypto("认证后没收到应答")
+            let authReply = await pollFrame(timeout: 8, matching: { $0.type == 0x64 && $0.payload.count >= 38 })
+            guard let r = authReply else {
+                let seen = observed.isEmpty ? "无任何新帧" : observed.joined(separator: " ｜ ")
+                throw BleKeyCore.Failure.crypto("认证后没收到应答（最近见到：\(seen)）")
             }
             let enc = r.payload.subdata(in: 6..<r.payload.count)
             let plain = try BleKeyCore.aesCBC(enc, key: rootKey,
@@ -251,7 +269,8 @@ final class BleKeySession: NSObject, ObservableObject {
             throw BleKeyCore.Failure.crypto("会话请求写不出去")
         }
         guard let r = await pollFrame(timeout: 8, matching: { $0.type == 0x64 && $0.payload.count >= 86 }) else {
-            throw BleKeyCore.Failure.crypto("会话请求没有回应")
+            let seen = observed.isEmpty ? "无任何新帧" : observed.joined(separator: " ｜ ")
+            throw BleKeyCore.Failure.crypto("会话请求没有回应（最近见到：\(seen)）")
         }
         let plain = try BleKeyCore.aesCBC(r.payload.subdata(in: 6..<r.payload.count),
                                           key: rootKey, iv: Data(repeating: 0, count: 16), encrypt: false)
@@ -336,6 +355,16 @@ final class BleKeySession: NSObject, ObservableObject {
 
     /// 轮询取帧：先看缓冲，再主动读 FFF2，读不到就等 250ms 再试。
     /// 通知通路仍然有效（收到就进 handleValue），这里只是补上「不 notify」的车型。
+    /// 握手期间见到的非匹配帧（只留最近 3 条摘要），失败时一并报出来
+    private var observed: [String] = []
+
+    private func noteObserved(_ f: BleKeyCore.Frame) {
+        let head = f.payload.prefix(12).map { String(format: "%02x", $0) }.joined()
+        observed.append(String(format: "%02x/%02x len=%d id=%d %@", f.type, f.cmd,
+                               f.payload.count, f.messageId, head))
+        if observed.count > 3 { observed.removeFirst() }
+    }
+
     private func pollFrame(timeout: Double,
                            interval: UInt64 = 250_000_000,
                            matching: @escaping (BleKeyCore.Frame) -> Bool) async -> BleKeyCore.Frame? {
@@ -346,6 +375,7 @@ final class BleKeySession: NSObject, ObservableObject {
             }
             if let rx = rxChar, let data = await readValue(rx), let f = BleKeyCore.parseFrame(data) {
                 if matching(f) { return f }
+                noteObserved(f)
                 // 读到的其他帧留在缓冲里，后面的步骤还能用
                 pendingFrames.append(f)
                 if pendingFrames.count > 8 { pendingFrames.removeFirst() }

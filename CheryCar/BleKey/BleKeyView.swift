@@ -57,6 +57,11 @@ struct BleKeyKeyCard: View {
                     }
                 }
             }
+            if !service.tailNote.isEmpty {
+                Text(service.tailNote)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
             if !service.detail.isEmpty {
                 Text(service.detail)
                     .font(.system(size: 12, design: .monospaced))

@@ -124,6 +124,8 @@ final class BleKeyService: ObservableObject {
     @Published private(set) var detail = ""
     /// 钥匙材料的真实状态（没有记录 / 属于别的车 / 解不开 / 就绪），UI 直接显示
     @Published private(set) var keyStatusText = "钥匙状态未知"
+    /// VIN 回显尾巴的分析（握手失败时最有用的线索）
+    @Published private(set) var tailNote = ""
 
     let session = BleKeySession()
     private var materialProvider: BleKeyMaterialProvider?
@@ -217,6 +219,7 @@ final class BleKeyService: ObservableObject {
 
     private func reflect() {
         detail = session.detail
+        tailNote = session.tailAnalysis
         if let code = session.pairCode, code != pairCode {
             pairCode = code
             if !session.pairCodeSource.isEmpty { pairCodeSource = session.pairCodeSource }
