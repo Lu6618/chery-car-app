@@ -156,6 +156,26 @@ struct BleKeyKeyCard: View {
                     .buttonStyle(.bordered)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    Button("①c 配置对象") {
+                        guard let sess = CheryAPI.loadSession(), let cfg = current else { sdkNote = "先登录并填 VIN"; return }
+                        let fields: [String: Any] = [
+                            "appId": "cb54653a1e3d6f6e",
+                            "appToken": sess.sdkToken,
+                            "userId": sess.dtspId,
+                            "mobile": sess.phone,
+                            "baseUrl": "https://cloudrivechery.mychery.com",
+                            "path": "/cheryAppData/DKtrans",
+                            "session": sess.dtspId,
+                            "companyId": "",
+                            "deviceId": ""
+                        ]
+                        sdkLog = IngeekKit.initConfigObject(fields as [AnyHashable: Any])
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "①c 结果已复制"
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     Button(sdkBusy ? "初始化中…" : "③ 初始化(旧)") {
                         guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
                         sdkBusy = true

@@ -56,4 +56,8 @@ FOUNDATION_EXPORT NSString *IGKDumpIVars(NSString *className);
 /// 用 DigitalKeyKit 的正门 initWithConfiguration: 初始化（单字典参数）
 FOUNDATION_EXPORT NSString *IGKInitWithConfiguration(NSDictionary *config);
 
+/// 用 IngeekConfiguration 对象初始化（按 ivar 名 KVC 填字段）
+/// 字段名实测为：appId / appToken / userId / mobile / baseUrl / path / session / companyId / deviceId / extra
+FOUNDATION_EXPORT NSString *IGKInitWithConfigObject(NSDictionary *fields);
+
 NS_ASSUME_NONNULL_END

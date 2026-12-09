@@ -546,3 +546,58 @@ id v = ((id (*)(id, SEL))objc_msgSend)(dk, verSel);
 IGKTrace(@"initWithConfiguration done");
 return log;
 }
+
+#pragma mark - 配置对象初始化
+
+static NSString *IGKReadBool(id obj, NSString *selName) {
+SEL sel = sel_registerName([selName UTF8String]);
+if (![obj respondsToSelector:sel]) return @"(无此方法)";
+BOOL b = ((BOOL (*)(id, SEL))objc_msgSend)(obj, sel);
+return b ? @"1" : @"0";
+}
+
+NSString *IGKInitWithConfigObject(NSDictionary *fields) {
+NSMutableString *log = [NSMutableString string];
+IGKEnsureLoaded();
+IGKTraceClear();
+IGKTrace(@"configObject start");
+
+Class cfgCls = NSClassFromString(@"IngeekConfiguration");
+if (!cfgCls) { return @"IngeekConfiguration 不可见\n"; }
+id cfg = ((id (*)(id, SEL))objc_msgSend)((id)((id (*)(id, SEL))objc_msgSend)((id)cfgCls, sel_registerName("alloc")),
+sel_registerName("init"));
+if (!cfg) { return @"IngeekConfiguration 实例化失败\n"; }
+
+for (NSString *key in fields.allKeys) {
+id value = fields[key];
+if ([value isKindOfClass:[NSNull class]]) continue;
+@try {
+[cfg setValue:value forKey:key];
+[log appendFormat:@"cfg.%@ = %@\n", key, value];
+} @catch (NSException *e) {
+[log appendFormat:@"cfg.%@ 设置失败：%@\n", key, e.reason];
+}
+}
+IGKTrace(@"config filled");
+
+id dk = IGKSharedKit();
+if (!dk) { [log appendString:@"DigitalKeyKit 不可用\n"]; return log; }
+
+SEL sel = sel_registerName("initWithConfiguration:");
+if (![dk respondsToSelector:sel]) { [log appendString:@"initWithConfiguration: 不可用\n"]; return log; }
+
+IGKTrace(@"before initWithConfiguration(object)");
+@try {
+((void (*)(id, SEL, id))objc_msgSend)(dk, sel, cfg);
+IGKTrace(@"after initWithConfiguration(object)");
+[log appendString:@"initWithConfiguration: 已调用\n"];
+} @catch (NSException *e) {
+IGKTrace(@"initWithConfiguration threw");
+[log appendFormat:@"initWithConfiguration 抛异常：%@\n", e.reason];
+}
+
+[log appendFormat:@"initialiezd → %@\n", IGKReadBool(dk, @"initialiezd")];
+[log appendFormat:@"currentUser → %@\n", IGKDescribeObject([dk valueForKey:@"currentUser"])];
+[log appendFormat:@"ta → %@\n", IGKDescribeObject([dk valueForKey:@"ta"])];
+return log;
+}
