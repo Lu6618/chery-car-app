@@ -31,6 +31,14 @@ enum IngeekKit {
         }
     }
 
+    /// 读 SDK 对象内部字段（找 appId / companyId / url 的默认值）
+    static func dumpIVars(_ cls: String) -> String { IGKDumpIVars(cls) }
+
+    /// DigitalKeyKit 正门：initWithConfiguration:（单字典）
+    static func initConfig(_ conf: [AnyHashable: Any]) -> String {
+        IGKInitWithConfiguration(conf as NSDictionary)
+    }
+
     /// 第 0 级：只调轻方法（version / initialiezd / setAppId / updateAppToken）
     static func stepHealth(appId: String, usersig: String) -> String {
         IGKStepHealth(appId, usersig)

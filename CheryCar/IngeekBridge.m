@@ -446,3 +446,87 @@ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), d
 if (!called) { called = YES; IGKTrace(@"initSecureKey timeout"); completion(@"12 秒无回调"); }
 });
 }
+
+#pragma mark - ivar 读取 / 正门初始化
+
+static id IGKInstanceOf(NSString *className) {
+Class cls = NSClassFromString(className);
+if (!cls) return nil;
+SEL sSel = sel_registerName("sharedInstance");
+if ([cls respondsToSelector:sSel]) {
+id obj = ((id (*)(id, SEL))objc_msgSend)((id)cls, sSel);
+if (obj) return obj;
+}
+return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("new"));
+}
+
+NSString *IGKDumpIVars(NSString *className) {
+NSMutableString *log = [NSMutableString string];
+id obj = IGKInstanceOf(className);
+if (!obj) return [NSString stringWithFormat:@"%@ 不可用\n", className];
+
+[log appendFormat:@"=== %@ ===\n", className];
+unsigned int n = 0;
+Ivar *ivars = class_copyIvarList(object_getClass(obj), &n);   // 类 ivar（静态配置常放这里）
+if (ivars) {
+for (unsigned int i = 0; i < n; i++) {
+const char *nm = ivar_getName(ivars[i]);
+const char *tp = ivar_getTypeEncoding(ivars[i]);
+[log appendFormat:@"  class %s : %s\n", nm ? nm : "?", tp ? tp : "?"];
+}
+free(ivars);
+}
+Class cls = [obj class];
+while (cls && cls != [NSObject class]) {
+n = 0;
+ivars = class_copyIvarList(cls, &n);
+for (unsigned int i = 0; i < n; i++) {
+const char *nm = ivar_getName(ivars[i]);
+const char *tp = ivar_getTypeEncoding(ivars[i]);
+NSString *name = nm ? [NSString stringWithUTF8String:nm] : @"?";
+NSString *type = tp ? [NSString stringWithUTF8String:tp] : @"?";
+id value = @"";
+if (tp && tp[0] == '@') {
+@try { value = IGKDescribeObject(object_getIvar(obj, ivars[i])); }
+@catch (NSException *e) { value = @"<读不到>"; }
+}
+[log appendFormat:@"  %s . %@ : %@ = %@\n", class_getName(cls), name, type, value];
+}
+if (ivars) free(ivars);
+cls = class_getSuperclass(cls);
+}
+return log;
+}
+
+NSString *IGKInitWithConfiguration(NSDictionary *config) {
+NSMutableString *log = [NSMutableString string];
+IGKTraceClear();
+IGKTrace(@"initWithConfiguration start");
+[log appendString:IGKLoadFrameworks()];
+
+id dk = IGKSharedKit();
+if (!dk) { [log appendString:@"DigitalKeyKit 不可用\n"]; return log; }
+
+SEL sel = sel_registerName("initWithConfiguration:");
+if (![dk respondsToSelector:sel]) { [log appendString:@"initWithConfiguration: 不可用\n"]; return log; }
+
+IGKTrace(@"before initWithConfiguration");
+((void (*)(id, SEL, id))objc_msgSend)(dk, sel, config);
+IGKTrace(@"after initWithConfiguration");
+[log appendString:@"initWithConfiguration: 已调用\n"];
+
+// 调完看状态
+SEL iniSel = sel_registerName("initialiezd");
+if ([dk respondsToSelector:iniSel]) {
+BOOL b = ((BOOL (*)(id, SEL))objc_msgSend)(dk, iniSel);
+[log appendFormat:@"initialiezd → %d\n", b];
+}
+SEL verSel = sel_registerName("versionInfo");
+if ([dk respondsToSelector:verSel]) {
+id v = ((id (*)(id, SEL))objc_msgSend)(dk, verSel);
+[log appendFormat:@"versionInfo → %@\n", IGKDescribeObject(v)];
+[log appendString:IGKDumpIVars(@"IngeekVersionInfo")];
+}
+IGKTrace(@"initWithConfiguration done");
+return log;
+}

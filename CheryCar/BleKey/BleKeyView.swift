@@ -124,6 +124,38 @@ struct BleKeyKeyCard: View {
                         .minimumScaleFactor(0.7)
                 }
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    Button("⓪b 读内部字段") {
+                        var out = ""
+                        for cls in ["IngeekDigitalKeyKit", "IngeekConfiguration",
+                                    "IngeekServerInfoManager", "IngeekServerInfoModel",
+                                    "IngeekVersionInfo", "VCKVehicleInfo"] {
+                            out += IngeekKit.dumpIVars(cls) + "\n"
+                        }
+                        sdkLog = out
+                        UIPasteboard.general.string = out
+                        sdkNote = "⓪b 结果已复制（\(out.count) 字符）"
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    Button("①b 正门初始化") {
+                        guard let sess = CheryAPI.loadSession(), let cfg = current else { sdkNote = "先登录并填 VIN"; return }
+                        let conf: [String: Any] = [
+                            "appId": "cb54653a1e3d6f6e",
+                            "userId": sess.dtspId,
+                            "mobile": sess.phone,
+                            "usersig": sess.sdkToken,
+                            "vin": cfg.vin,
+                            "companyId": "",
+                            "url": ""
+                        ]
+                        sdkLog = IngeekKit.initConfig(conf as [AnyHashable: Any])
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "①b 结果已复制"
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     Button(sdkBusy ? "初始化中…" : "③ 初始化(旧)") {
                         guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
                         sdkBusy = true

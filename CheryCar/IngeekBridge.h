@@ -49,4 +49,11 @@ FOUNDATION_EXPORT NSString *IGKStepHealth(NSString *appId, NSString *usersig);
 /// 第 1 级（改）：用 IngeekSecureKeyKit 的配置字典入口初始化
 FOUNDATION_EXPORT void IGKStepInitWithConfig(NSDictionary *config, void (^completion)(NSString *log));
 
+/// 读某个对象实例的全部 ivar（名字 + 类型 + 值）。用来把 SDK 内部
+/// 配置（appId / companyId / url / serverInfo）直接读出来，不用翻 ipa。
+FOUNDATION_EXPORT NSString *IGKDumpIVars(NSString *className);
+
+/// 用 DigitalKeyKit 的正门 initWithConfiguration: 初始化（单字典参数）
+FOUNDATION_EXPORT NSString *IGKInitWithConfiguration(NSDictionary *config);
+
 NS_ASSUME_NONNULL_END
