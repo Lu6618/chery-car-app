@@ -36,7 +36,7 @@ enum IngeekKit {
 
     /// 按 IngeekConfiguration 的真实字段名初始化（KVC 填，再交给 initWithConfiguration:）
     static func initConfigObject(_ fields: [AnyHashable: Any]) -> String {
-        IGKInitWithConfigObject(fields as NSDictionary)
+        IGKInitWithConfigObject(fields)
     }
 
     /// DigitalKeyKit 正门：initWithConfiguration:（单字典）
