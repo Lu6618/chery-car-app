@@ -133,6 +133,9 @@ dispatch_async(dispatch_get_main_queue(), ^{ completion(text); });
 };
 
 dispatch_async(dispatch_get_main_queue(), ^{
+        // 先确保框架载入：直接点「SDK 领料」时可能从没点过「SDK 接口」，那时 dlopen 还没发生
+        [log appendString:IGKLoadFrameworks()];
+        [log appendString:@"\n"];
 Class c = NSClassFromString(@"IngeekDigitalKeyKit");
 if (!c) { [log appendString:@"IngeekDigitalKeyKit 不可见\n"]; finish(); return; }
 SEL sharedSel = sel_registerName("sharedInstance");
