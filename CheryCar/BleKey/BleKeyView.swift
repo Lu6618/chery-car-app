@@ -30,91 +30,119 @@ struct BleKeyKeyCard: View {
                 pairCodeBlock(code)
             }
             jsonEditor
-            HStack(spacing: 10) {
-                Button(building ? "扫描并生成中…" : "自动生成（接口 + 5 秒扫描）") { autoGenerate() }
+            VStack(spacing: 8) {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    Button(building ? "生成中…" : "自动生成（接口+扫5秒）") { autoGenerate() }
+                        .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                        .disabled(building)
+                    Button("保存配置") { saveConfig() }
+                        .buttonStyle(.borderedProminent)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Button("连接") { connect() }
+                        .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Button("断开") { service.disconnect() }
+                        .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Button("复制诊断") {
+                        let ok = BleKeyDiagnostic.copy(session: service.session, config: current)
+                        diagNote = ok ? "诊断已复制" : "复制失败"
+                    }
                     .buttonStyle(.bordered)
-                    .disabled(building)
-                Button("保存配置") { saveConfig() }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Button("SDK 接口") {
+                        if IngeekKit.isLoaded || IngeekKit.loadFrameworks().contains("dlopen(IngeekDK): 成功") {
+                            sdkNote = "已复制 SDK 接口清单"
+                            IngeekKit.copyDump()
+                        } else {
+                            sdkNote = "厂商框架没载入"
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    Button("⓪ SDK 体检") {
+                        guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
+                        sdkLog = IngeekKit.stepHealth(appId: "cb54653a1e3d6f6e", usersig: sess.sdkToken)
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "⓪ 结果已复制"
+                    }
+                    .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Button(sdkBusy ? "初始化中…" : "① 初始化(配置)") {
+                        guard let sess = CheryAPI.loadSession(), let cfg = current else { sdkNote = "先登录并填 VIN"; return }
+                        sdkBusy = true
+                        let conf: [String: Any] = [
+                            "appId": "cb54653a1e3d6f6e",
+                            "userId": sess.dtspId,
+                            "mobile": sess.phone,
+                            "usersig": sess.sdkToken,
+                            "vin": cfg.vin,
+                            "companyId": "",
+                            "url": ""
+                        ]
+                        Task {
+                            let log = await IngeekKit.stepInitConfig(conf as [AnyHashable: Any])
+                            sdkLog = log
+                            sdkBusy = false
+                            UIPasteboard.general.string = log
+                            sdkNote = "① 结果已复制"
+                        }
+                    }
                     .buttonStyle(.borderedProminent)
-                Button("连接") { connect() }
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    .disabled(sdkBusy)
+                    Button("① 探令牌") {
+                        guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
+                        sdkLog = IngeekKit.stepToken(appId: "cb54653a1e3d6f6e",
+                                                     mobile: sess.phone,
+                                                     usersig: sess.sdkToken)
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "探令牌结果已复制"
+                    }
                     .buttonStyle(.bordered)
-                Button("断开") { service.disconnect() }
-                Button("⓪ SDK 体检") {
-                    guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
-                    sdkLog = IngeekKit.stepHealth(appId: "cb54653a1e3d6f6e", usersig: sess.sdkToken)
-                    UIPasteboard.general.string = sdkLog
-                    sdkNote = "⓪ 体检结果已复制"
-                }
-                .buttonStyle(.bordered)
-                Button(sdkBusy ? "初始化…" : "① SDK 初始化(配置)") {
-                    guard let sess = CheryAPI.loadSession(), let cfg = current else { sdkNote = "先登录并填 VIN"; return }
-                    sdkBusy = true
-                    var conf: [String: Any] = [
-                        "appId": "cb54653a1e3d6f6e",
-                        "userId": sess.dtspId,
-                        "mobile": sess.phone,
-                        "usersig": sess.sdkToken,
-                        "vin": cfg.vin
-                    ]
-                    conf["companyId"] = ""
-                    conf["url"] = ""
-                    Task {
-                        let log = await IngeekKit.stepInitConfig(conf as [AnyHashable: Any])
-                        sdkLog = log
-                        sdkBusy = false
-                        UIPasteboard.general.string = log
-                        sdkNote = "① 结果已复制"
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    Button("② 查本地钥匙") {
+                        guard let cfg = current else { sdkNote = "先填 VIN"; return }
+                        sdkLog = IngeekKit.stepQuery(vin: cfg.vin)
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "② 结果已复制"
                     }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(sdkBusy)
-                Button("① SDK 探令牌") {
-                    guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
-                    sdkLog = IngeekKit.stepToken(appId: "cb54653a1e3d6f6e",
-                                                 mobile: sess.phone,
-                                                 usersig: sess.sdkToken)
-                    UIPasteboard.general.string = sdkLog
-                    sdkNote = "第 1 级结果已复制"
-                }
-                .buttonStyle(.bordered)
-                Button("② SDK 查本地钥匙") {
-                    guard let cfg = current else { sdkNote = "先填 VIN"; return }
-                    sdkLog = IngeekKit.stepQuery(vin: cfg.vin)
-                    UIPasteboard.general.string = sdkLog
-                    sdkNote = "第 2 级结果已复制"
-                }
-                .buttonStyle(.bordered)
-                Button(sdkBusy ? "初始化中…" : "③ SDK 初始化") {
-                    guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
-                    sdkBusy = true
-                    Task {
-                        let log = await IngeekKit.stepInit(appId: "cb54653a1e3d6f6e",
-                                                           userId: sess.dtspId,
-                                                           mobile: sess.phone,
-                                                           usersig: sess.sdkToken)
-                        sdkLog = log
-                        sdkBusy = false
-                        UIPasteboard.general.string = log
-                        sdkNote = "第 3 级结果已复制"
-                    }
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(sdkBusy)
-                Button("SDK 接口") {
-                    if IngeekKit.isLoaded || IngeekKit.loadFrameworks().contains("dlopen(IngeekDK): 成功") {
-                        sdkNote = "已复制 SDK 接口清单"
-                        IngeekKit.copyDump()
-                    } else {
-                        sdkNote = "厂商框架没链进来（IngeekDigitalKeyKit 不可见）"
-                    }
-                }
-                .buttonStyle(.bordered)
-                Button("复制诊断") {
-                    let ok = BleKeyDiagnostic.copy(session: service.session, config: current)
-                    diagNote = ok ? "诊断已复制到剪贴板" : "复制失败"
-                }
                     .buttonStyle(.bordered)
-                Spacer()
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                }
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)], spacing: 8) {
+                    Button(sdkBusy ? "初始化中…" : "③ 初始化(旧)") {
+                        guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
+                        sdkBusy = true
+                        Task {
+                            let log = await IngeekKit.stepInit(appId: "cb54653a1e3d6f6e",
+                                                               userId: sess.dtspId,
+                                                               mobile: sess.phone,
+                                                               usersig: sess.sdkToken)
+                            sdkLog = log
+                            sdkBusy = false
+                            UIPasteboard.general.string = log
+                            sdkNote = "③ 结果已复制"
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
+                    .disabled(sdkBusy)
+                }
             }
             if case .locked(let problems) = service.outcome, !problems.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
@@ -270,13 +298,19 @@ struct BleKeyKeyCard: View {
                     }
                 }
                 .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 Button("从文件导入…") { showImporter = true }
                     .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 Button("清除材料") {
                     if let config = current { BleKeyMaterialStore.delete(vin: config.vin) }
                     importNote = "已清除"
                 }
                 .buttonStyle(.bordered)
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.7)
                 Spacer()
             }
             if !importNote.isEmpty {
