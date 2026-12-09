@@ -59,7 +59,7 @@ struct BleKeyKeyCard: View {
                     conf["companyId"] = ""
                     conf["url"] = ""
                     Task {
-                        let log = await IngeekKit.stepInitConfig(conf)
+                        let log = await IngeekKit.stepInitConfig(conf as NSDictionary)
                         sdkLog = log
                         sdkBusy = false
                         UIPasteboard.general.string = log

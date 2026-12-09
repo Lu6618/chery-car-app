@@ -37,9 +37,9 @@ enum IngeekKit {
     }
 
     /// 第 1 级（配置字典入口）：IngeekSecureKeyKit.initSecureKeyWithConfiguration
-    static func stepInitConfig(_ config: [String: Any]) async -> String {
+    static func stepInitConfig(_ config: NSDictionary) async -> String {
         await withCheckedContinuation { cont in
-            IGKStepInitWithConfig(config as NSDictionary) { text in
+            IGKStepInitWithConfig(config) { text in
                 cont.resume(returning: text ?? "")
             }
         }
