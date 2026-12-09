@@ -47,6 +47,8 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				C00000000000000000000001 /* IngeekDK.framework in Frameworks */,
+				C00000000000000000000002 /* Ares.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -93,6 +95,7 @@
 				AA0000000000000000000003 /* Frameworks */,
 				AA0000000000000000000009 /* Resources */,
 				BB00000000000000000000D3 /* Embed App Extensions */,
+				C00000000000000000000023 /* Embed Frameworks */,
 			);
 			buildRules = (
 			);
@@ -207,6 +210,10 @@
 
 /* Begin PBXBuildFile section */
 		BB00000000000000000000D4 /* CheryCarWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000A1 /* CheryCarWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C00000000000000000000001 /* IngeekDK.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* IngeekDK.framework */; };
+		C00000000000000000000002 /* Ares.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000012 /* Ares.framework */; };
+		C00000000000000000000003 /* IngeekDK.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* IngeekDK.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		C00000000000000000000004 /* Ares.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000012 /* Ares.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -229,6 +236,18 @@
 				BB00000000000000000000D4 /* CheryCarWidgets.appex in Embed App Extensions */,
 			);
 			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		C00000000000000000000023 /* Embed Frameworks */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 10;
+			files = (
+				C00000000000000000000003 /* IngeekDK.framework in Embed Frameworks */,
+				C00000000000000000000004 /* Ares.framework in Embed Frameworks */,
+			);
+			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
@@ -282,6 +301,11 @@
 				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Frameworks",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "CheryCar/Bridging-Header.h";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -310,6 +334,11 @@
 				INFOPLIST_KEY_UILaunchScreen_Generation = NO;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Frameworks",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "CheryCar/Bridging-Header.h";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -336,6 +365,11 @@
 				INFOPLIST_FILE = WidgetsInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "瑞云智行";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Frameworks",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "CheryCar/Bridging-Header.h";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -362,6 +396,11 @@
 				INFOPLIST_FILE = WidgetsInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "瑞云智行";
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"$(SRCROOT)/Frameworks",
+				);
+				SWIFT_OBJC_BRIDGING_HEADER = "CheryCar/Bridging-Header.h";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",

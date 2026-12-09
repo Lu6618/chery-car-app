@@ -17,6 +17,7 @@ struct BleKeyKeyCard: View {
     @State private var importNote = ""
     @State private var diagNote = ""
     @State private var showImporter = false
+    @State private var sdkNote = ""
 
     private var bridge: BleKeyMaterialBridge { BleKeyMaterialBridge(rootKeyProvider: DkProbe.materialRootKey) }
 
@@ -36,6 +37,15 @@ struct BleKeyKeyCard: View {
                 Button("连接") { connect() }
                     .buttonStyle(.bordered)
                 Button("断开") { service.disconnect() }
+                Button("SDK 接口") {
+                    if IngeekKit.isLoaded {
+                        sdkNote = "已复制 SDK 接口清单"
+                        IngeekKit.copyDump()
+                    } else {
+                        sdkNote = "厂商框架没链进来（IngeekDigitalKeyKit 不可见）"
+                    }
+                }
+                .buttonStyle(.bordered)
                 Button("复制诊断") {
                     let ok = BleKeyDiagnostic.copy(session: service.session, config: current)
                     diagNote = ok ? "诊断已复制到剪贴板" : "复制失败"
@@ -62,6 +72,9 @@ struct BleKeyKeyCard: View {
                             .foregroundStyle((line.contains("不一致") || line.contains("没有") || line.contains("只验证")) ? Color.orange : Color.secondary)
                     }
                 }
+            }
+            if !sdkNote.isEmpty {
+                Text(sdkNote).font(.system(size: 11)).foregroundStyle(.secondary)
             }
             if !diagNote.isEmpty {
                 Text(diagNote).font(.system(size: 11)).foregroundStyle(.secondary)
