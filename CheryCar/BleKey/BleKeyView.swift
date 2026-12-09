@@ -40,7 +40,7 @@ struct BleKeyKeyCard: View {
                     .buttonStyle(.bordered)
                 Button("断开") { service.disconnect() }
                 Button(sdkBusy ? "SDK 初始化中…" : "SDK 领料") {
-                    guard let cfg = current, let sess = store.session else { sdkNote = "先填好 VIN 并登录"; return }
+                    guard let cfg = current, let sess = CheryAPI.loadSession() else { sdkNote = "先填好 VIN 并登录"; return }
                     sdkBusy = true
                     sdkNote = ""
                     sdkLog = ""
