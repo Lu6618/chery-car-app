@@ -27,4 +27,20 @@ FOUNDATION_EXPORT void IGKProvision(NSString *appId,
                                     NSString *vin,
                                     void (^completion)(NSString *log));
 
+/// 崩溃前哨：每一步调用前先落盘一行，闪退后重开 App 就能看到死在哪
+FOUNDATION_EXPORT void IGKTraceClear(void);
+FOUNDATION_EXPORT NSString *IGKTraceRead(void);
+
+/// 第 1 级（最安全）：只用 sharedInstance + getAccessToken（参数全是对象）
+FOUNDATION_EXPORT NSString *IGKStepToken(NSString *appId, NSString *mobile,
+                                          NSString *usersig, NSString *companyId, NSString *url);
+
+/// 第 2 级：isLocalKeyAvailable:vin: 与 queryLocalKey:（仍然是对象参数）
+FOUNDATION_EXPORT NSString *IGKStepQuery(NSString *vin);
+
+/// 第 3 级（可能崩）：initVirtualkey:userMobileNo:usersig:session:companyID:url:success:failure:
+FOUNDATION_EXPORT void IGKStepInit(NSString *appId, NSString *userId, NSString *mobile,
+                                   NSString *usersig, NSString *companyId, NSString *url,
+                                   void (^completion)(NSString *log));
+
 NS_ASSUME_NONNULL_END

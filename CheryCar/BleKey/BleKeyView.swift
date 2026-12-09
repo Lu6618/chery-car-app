@@ -39,22 +39,34 @@ struct BleKeyKeyCard: View {
                 Button("连接") { connect() }
                     .buttonStyle(.bordered)
                 Button("断开") { service.disconnect() }
-                Button(sdkBusy ? "SDK 初始化中…" : "SDK 领料") {
-                    guard let cfg = current, let sess = CheryAPI.loadSession() else { sdkNote = "先填好 VIN 并登录"; return }
+                Button("① SDK 探令牌") {
+                    guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
+                    sdkLog = IngeekKit.stepToken(appId: "cb54653a1e3d6f6e",
+                                                 mobile: sess.phone,
+                                                 usersig: sess.sdkToken)
+                    UIPasteboard.general.string = sdkLog
+                    sdkNote = "第 1 级结果已复制"
+                }
+                .buttonStyle(.bordered)
+                Button("② SDK 查本地钥匙") {
+                    guard let cfg = current else { sdkNote = "先填 VIN"; return }
+                    sdkLog = IngeekKit.stepQuery(vin: cfg.vin)
+                    UIPasteboard.general.string = sdkLog
+                    sdkNote = "第 2 级结果已复制"
+                }
+                .buttonStyle(.bordered)
+                Button(sdkBusy ? "初始化中…" : "③ SDK 初始化") {
+                    guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
                     sdkBusy = true
-                    sdkNote = ""
-                    sdkLog = ""
                     Task {
-                        let log = await IngeekKit.provision(
-                            appId: "cb54653a1e3d6f6e",
-                            userId: sess.dtspId,
-                            mobile: sess.phone,
-                            usersig: sess.sdkToken,
-                            vin: cfg.vin)
+                        let log = await IngeekKit.stepInit(appId: "cb54653a1e3d6f6e",
+                                                           userId: sess.dtspId,
+                                                           mobile: sess.phone,
+                                                           usersig: sess.sdkToken)
                         sdkLog = log
                         sdkBusy = false
                         UIPasteboard.general.string = log
-                        sdkNote = "结果已复制到剪贴板（(log.count) 字符）"
+                        sdkNote = "第 3 级结果已复制"
                     }
                 }
                 .buttonStyle(.borderedProminent)
@@ -136,6 +148,8 @@ struct BleKeyKeyCard: View {
                 json = saved.encoded()
             }
             service.refreshKeyStatus(for: BleKeyConfig.decode(json))
+            let tr = IngeekKit.trace()
+            if !tr.isEmpty && tr != "（没有记录）" { sdkLog = "上次崩溃前记录：\n" + tr }
         }
     }
 

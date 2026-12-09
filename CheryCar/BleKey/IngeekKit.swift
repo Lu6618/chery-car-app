@@ -31,6 +31,30 @@ enum IngeekKit {
         }
     }
 
+    /// 第 1 级：sharedInstance + getAccessToken（全对象参数，最安全）
+    static func stepToken(appId: String, mobile: String, usersig: String,
+                          companyId: String = "", url: String = "") -> String {
+        IGKStepToken(appId, mobile, usersig, companyId, url)
+    }
+
+    /// 第 2 级：isLocalKeyAvailable / queryLocalKey
+    static func stepQuery(vin: String) -> String {
+        IGKStepQuery(vin)
+    }
+
+    /// 第 3 级：initVirtualkey（参数多，可能崩）
+    static func stepInit(appId: String, userId: String, mobile: String, usersig: String,
+                         companyId: String = "", url: String = "") async -> String {
+        await withCheckedContinuation { cont in
+            IGKStepInit(appId, userId, mobile, usersig, companyId, url) { text in
+                cont.resume(returning: text ?? "")
+            }
+        }
+    }
+
+    /// 上次崩溃前的痕迹
+    static func trace() -> String { IGKTraceRead() }
+
     /// 列出可见类
     static func listClasses() -> String {
         IGKListClasses()

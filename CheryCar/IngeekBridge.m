@@ -212,3 +212,122 @@ finish();
 });
 });
 }
+
+#pragma mark - 崩溃前哨与分级调用
+
+static NSString *IGKTracePath(void) {
+NSString *dir = NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory, NSUserDomainMask, YES).firstObject;
+if (!dir) dir = NSTemporaryDirectory();
+[[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+return [dir stringByAppendingPathComponent:@"dk_sdk_trace.log"];
+}
+
+void IGKTraceClear(void) {
+[@"" writeToFile:IGKTracePath() atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+static void IGKTrace(NSString *line) {
+NSString *path = IGKTracePath();
+NSString *old = [NSString stringWithContentsOfFile:path encoding:NSUTF8StringEncoding error:nil] ?: @"";
+NSString *stamp = [NSDateFormatter localizedStringFromDate:[NSDate date]
+dateStyle:NSDateFormatterNoStyle
+timeStyle:NSDateFormatterMediumStyle];
+NSString *next = [old stringByAppendingFormat:@"[%@] %@\n", stamp, line];
+[next writeToFile:path atomically:YES encoding:NSUTF8StringEncoding error:nil];
+}
+
+NSString *IGKTraceRead(void) {
+return [NSString stringWithContentsOfFile:IGKTracePath() encoding:NSUTF8StringEncoding error:nil] ?: @"（没有记录）";
+}
+
+static id IGKSharedKit(void) {
+Class c = NSClassFromString(@"IngeekDigitalKeyKit");
+if (!c) return nil;
+SEL sel = sel_registerName("sharedInstance");
+if ([c respondsToSelector:sel]) return ((id (*)(id, SEL))objc_msgSend)((id)c, sel);
+return ((id (*)(id, SEL))objc_msgSend)((id)c, sel_registerName("new"));
+}
+
+NSString *IGKStepToken(NSString *appId, NSString *mobile, NSString *usersig,
+NSString *companyId, NSString *url) {
+NSMutableString *log = [NSMutableString string];
+IGKTraceClear();
+IGKTrace(@"start");
+[log appendString:IGKLoadFrameworks()];
+IGKTrace(@"after dlopen");
+
+id kit = IGKSharedKit();
+IGKTrace(kit ? @"after sharedInstance=ok" : @"after sharedInstance=nil");
+[log appendFormat:@"kit: %@\n", IGKDescribeObject(kit)];
+if (!kit) return log;
+
+SEL tokSel = sel_registerName("getAccessToken:mobile:usersig:companyId:url:");
+BOOL has = [kit respondsToSelector:tokSel];
+IGKTrace(has ? @"before getAccessToken" : @"getAccessToken 不可用");
+[log appendFormat:@"respondsTo getAccessToken: %d\n", has];
+if (has) {
+id tok = ((id (*)(id, SEL, id, id, id, id, id))objc_msgSend)(kit, tokSel, appId, mobile, usersig, companyId, url);
+IGKTrace(@"after getAccessToken");
+[log appendFormat:@"getAccessToken → %@\n", IGKDescribeObject(tok)];
+}
+return log;
+}
+
+NSString *IGKStepQuery(NSString *vin) {
+NSMutableString *log = [NSMutableString string];
+IGKTrace(@"before StepQuery");
+id kit = IGKSharedKit();
+if (!kit) { [log appendString:@"kit 为 nil（先跑第 1 级）\n"]; return log; }
+
+SEL availSel = sel_registerName("isLocalKeyAvailable:vin:");
+if ([kit respondsToSelector:availSel]) {
+IGKTrace(@"before isLocalKeyAvailable");
+BOOL ok = ((BOOL (*)(id, SEL, id, id))objc_msgSend)(kit, availSel, vin ?: @"", @"");
+IGKTrace(@"after isLocalKeyAvailable");
+[log appendFormat:@"isLocalKeyAvailable → %d\n", ok];
+} else {
+[log appendString:@"isLocalKeyAvailable 不可用\n"];
+}
+
+SEL qSel = sel_registerName("queryLocalKey:");
+if ([kit respondsToSelector:qSel]) {
+IGKTrace(@"before queryLocalKey");
+id ret = ((id (*)(id, SEL, id))objc_msgSend)(kit, qSel, vin ?: @"");
+IGKTrace(@"after queryLocalKey");
+[log appendFormat:@"queryLocalKey → %@\n", IGKDescribeObject(ret)];
+} else {
+[log appendString:@"queryLocalKey 不可用\n"];
+}
+return log;
+}
+
+void IGKStepInit(NSString *appId, NSString *userId, NSString *mobile, NSString *usersig,
+NSString *companyId, NSString *url, void (^completion)(NSString *log)) {
+NSMutableString *log = [NSMutableString string];
+IGKTrace(@"before StepInit");
+id kit = IGKSharedKit();
+if (!kit) { completion(@"kit 为 nil（先跑第 1 级）"); return; }
+
+SEL initSel = sel_registerName("initVirtualkey:userMobileNo:usersig:session:companyID:url:success:failure:");
+if (![kit respondsToSelector:initSel]) { completion(@"initVirtualkey 不可用"); return; }
+
+__block BOOL called = NO;
+((id (*)(id, SEL, id, id, id, id, id, id, id, id))objc_msgSend)(
+kit, initSel, appId, mobile, usersig, userId, companyId, url,
+^(id r) {
+IGKTrace(@"init success callback");
+if (called) return; called = YES;
+[log appendFormat:@"init success → %@\n", IGKDescribeObject(r)];
+completion([log copy]);
+},
+^(id e) {
+IGKTrace(@"init failure callback");
+if (called) return; called = YES;
+[log appendFormat:@"init failure → %@\n", IGKDescribeObject(e)];
+completion([log copy]);
+});
+
+dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+if (!called) { called = YES; IGKTrace(@"init timeout"); completion(@"12 秒无回调"); }
+});
+}
