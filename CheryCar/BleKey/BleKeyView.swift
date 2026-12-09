@@ -16,6 +16,7 @@ struct BleKeyKeyCard: View {
     @State private var payloadHex = ""
     @State private var importNote = ""
     @State private var diagNote = ""
+    @State private var showImporter = false
 
     private var bridge: BleKeyMaterialBridge { BleKeyMaterialBridge(rootKeyProvider: DkProbe.materialRootKey) }
 
@@ -78,6 +79,9 @@ struct BleKeyKeyCard: View {
             Text("说明：配对码必须连接前算出（车端连上就停广播）；写码只在会话建立后、车端要码时做；只有收到并通过校验的状态帧才算“已连接车辆”。")
                 .font(.system(size: 11))
                 .foregroundStyle(.tertiary)
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
+            importFiles(result)
         }
         .onAppear {
             service.bind(material: bridge)
@@ -179,6 +183,8 @@ struct BleKeyKeyCard: View {
                     }
                 }
                 .buttonStyle(.bordered)
+                Button("从文件导入…") { showImporter = true }
+                    .buttonStyle(.bordered)
                 Button("清除材料") {
                     if let config = current { BleKeyMaterialStore.delete(vin: config.vin) }
                     importNote = "已清除"
@@ -226,6 +232,46 @@ struct BleKeyKeyCard: View {
                 if !draft.problems.isEmpty {
                     _ = service.prepare(draft.config)
                 }
+            }
+        }
+    }
+
+    /// 从文件系统导入官方 App 的 ta 三件套（_key / _edf / _info）。
+    /// 按文件名后缀优先判断，判断不出再按大小兜底（32/16=key，147=info，71=edf）。
+    private func importFiles(_ result: Result<[URL], Error>) {
+        guard let config = current else { importNote = "先填好 VIN"; return }
+        switch result {
+        case .failure(let e):
+            importNote = "选择文件失败：\(e.localizedDescription)"
+        case .success(let urls):
+            var key: Data?, edf: Data?, info: Data?
+            for url in urls {
+                let started = url.startAccessingSecurityScopedResource()
+                defer { if started { url.stopAccessingSecurityScopedResource() } }
+                guard let data = try? Data(contentsOf: url) else { continue }
+                let name = url.lastPathComponent.lowercased()
+                if name.contains("info") { info = data }
+                else if name.contains("edf") || name.contains("df") { edf = data }
+                else if name.contains("key") { key = data }
+                else {
+                    switch data.count {
+                    case 147: info = data
+                    case 71: edf = data
+                    case 16, 32: key = data
+                    default: break
+                    }
+                }
+            }
+            guard let k = key, let d = edf, let i = info else {
+                importNote = "没凑齐三件套（key \(key?.count ?? 0)B / edf \(edf?.count ?? 0)B / info \(info?.count ?? 0)B）"
+                return
+            }
+            if let err = BleKeyMaterialStore.importTa(key: k, edf: d, info: i,
+                                                      vin: config.vin, source: "官方 ta 三件套") {
+                importNote = err
+            } else {
+                importNote = "已导入（key \(k.count)B / edf \(d.count)B / info \(i.count)B）"
+                _ = service.prepare(config)
             }
         }
     }
