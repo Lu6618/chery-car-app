@@ -214,13 +214,11 @@ final class BleKeySession: NSObject, ObservableObject {
             let hello = BleKeyCore.encodeFrame(type: 0xff, cmd: 0xa1, messageId: 0,
                                                payload: Self.capability)
             guard try await write(hello, to: p, char: tx, timeout: 4) else { throw BleKeyCore.Failure.crypto("能力查询写不出去") }
-            guard let reply = await pollFrame(timeout: 4, matching: {
-                $0.type == 0x90 || $0.type == 0x0A
-            }) else {
+            let capabilityReply = await pollFrame(timeout: 6, matching: {
+                $0.type == 0x0A || $0.type == 0x90 || $0.type == 0x64
+            }) 
+            guard capabilityReply != nil else {
                 throw BleKeyCore.Failure.crypto("能力查询没有回应")
-            }
-            guard let st = reply.statusByte, st == 0xfa || st == 0xfb else {
-                throw BleKeyCore.Failure.crypto("能力应答状态位异常")
             }
 
             let payload = materialPayload ?? Data()
@@ -239,7 +237,9 @@ final class BleKeySession: NSObject, ObservableObject {
                 }
             }
 
-            let authReply = await pollFrame(timeout: 8, matching: { $0.type == 0x64 && $0.payload.count >= 38 })
+            let authReply = await pollFrame(timeout: 8, matching: { f in
+                self.isAck(f, echo: 0x02, minPayload: 38) || (f.type == 0x64 && f.payload.count >= 38)
+            })
             guard let r = authReply else {
                 let seen = observed.isEmpty ? "无任何新帧" : observed.joined(separator: " ｜ ")
                 throw BleKeyCore.Failure.crypto("认证后没收到应答（最近见到：\(seen)）")
@@ -268,7 +268,9 @@ final class BleKeySession: NSObject, ObservableObject {
         guard try await write(f, to: p, char: tx, timeout: 4) else {
             throw BleKeyCore.Failure.crypto("会话请求写不出去")
         }
-        guard let r = await pollFrame(timeout: 8, matching: { $0.type == 0x64 && $0.payload.count >= 86 }) else {
+        guard let r = await pollFrame(timeout: 8, matching: { f in
+            self.isAck(f, echo: 0x03, minPayload: 86) || (f.type == 0x64 && f.payload.count >= 86)
+        }) else {
             let seen = observed.isEmpty ? "无任何新帧" : observed.joined(separator: " ｜ ")
             throw BleKeyCore.Failure.crypto("会话请求没有回应（最近见到：\(seen)）")
         }
@@ -355,6 +357,17 @@ final class BleKeySession: NSObject, ObservableObject {
 
     /// 轮询取帧：先看缓冲，再主动读 FFF2，读不到就等 250ms 再试。
     /// 通知通路仍然有效（收到就进 handleValue），这里只是补上「不 notify」的车型。
+    /// 应答帧判定：payload = [序号2][回显type][状态] + 数据。
+    /// 这台车把认证挑战塞在 0x90 帧里（回显 type=0x02、状态 0xfa），
+    /// 而不是上游文档里的 0x64 —— 所以按「回显 type + 状态」认，而不是按帧类型认。
+    private func isAck(_ f: BleKeyCore.Frame, echo: UInt8, minPayload: Int = 4) -> Bool {
+        guard f.payload.count >= minPayload, f.payload.count >= 4 else { return false }
+        let base = f.payload.startIndex
+        let echoed = f.payload[base + 2]
+        let status = f.payload[base + 3]
+        return echoed == echo && (status == 0xfa || status == 0xfb)
+    }
+
     /// 握手期间见到的非匹配帧（只留最近 3 条摘要），失败时一并报出来
     private var observed: [String] = []
 
