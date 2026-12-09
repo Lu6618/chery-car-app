@@ -58,6 +58,7 @@ final class BleKeySession: NSObject, ObservableObject {
     private var connectWaiter: CheckedContinuation<Bool, Never>?
     private var discoverWaiter: CheckedContinuation<Bool, Never>?
     private var writeWaiter: CheckedContinuation<Bool, Never>?
+    private var readWaiter: CheckedContinuation<Data?, Never>?
     private var frameWaiter: (match: (BleKeyCore.Frame) -> Bool, cont: CheckedContinuation<BleKeyCore.Frame?, Never>)?
     private var pendingFrames: [BleKeyCore.Frame] = []
     private var isWriting = false
@@ -175,13 +176,18 @@ final class BleKeySession: NSObject, ObservableObject {
             let vinPayload = Data(sessionVIN.utf8)
             if vinPayload.count == 17 {
                 detail = "正在同步车辆 VIN"
-                let sync = BleKeyCore.encodeFrame(type: 0x0A, cmd: 0xA1, messageId: 0,
+                let sync = BleKeyCore.encodeFrame(type: 0x0A, cmd: 0xA1, messageId: 1,
                                                    payload: vinPayload)
                 guard try await write(sync, to: p, char: tx, timeout: 4) else {
                     throw BleKeyCore.Failure.crypto("VIN 同步写不出去")
                 }
-                let echoed = await frame(timeout: 4, matching: {
-                    $0.type == 0x0A && $0.cmd == 0xA1 && $0.payload == vinPayload
+                // 实测：车端不主动 notify，值落在 FFF2 寄存器里，必须主动读；
+                // 回显帧的载荷是 VIN + 一长段尾巴，所以只比对前缀与序号。
+                let echoed = await pollFrame(timeout: 4, matching: {
+                    $0.type == 0x0A && $0.cmd == 0xA1
+                        && $0.messageId == 1
+                        && $0.payload.count >= vinPayload.count
+                        && Data($0.payload.prefix(vinPayload.count)) == vinPayload
                 })
                 guard echoed != nil else {
                     throw BleKeyCore.Failure.crypto("车辆未回显 0A/A1 VIN 同步帧")
@@ -192,7 +198,9 @@ final class BleKeySession: NSObject, ObservableObject {
             let hello = BleKeyCore.encodeFrame(type: 0xff, cmd: 0xa1, messageId: 0,
                                                payload: Self.capability)
             guard try await write(hello, to: p, char: tx, timeout: 4) else { throw BleKeyCore.Failure.crypto("能力查询写不出去") }
-            guard let reply = await frame(timeout: 4, matching: { $0.type == 0x90 }) else {
+            guard let reply = await pollFrame(timeout: 4, matching: {
+                $0.type == 0x90 || $0.type == 0x0A
+            }) else {
                 throw BleKeyCore.Failure.crypto("能力查询没有回应")
             }
             guard let st = reply.statusByte, st == 0xfa || st == 0xfb else {
@@ -215,7 +223,7 @@ final class BleKeySession: NSObject, ObservableObject {
                 }
             }
 
-            guard let r = await frame(timeout: 6, matching: { $0.type == 0x64 && $0.payload.count >= 38 }) else {
+            guard let r = await pollFrame(timeout: 8, matching: { $0.type == 0x64 && $0.payload.count >= 38 }) else {
                 throw BleKeyCore.Failure.crypto("认证后没收到应答")
             }
             let enc = r.payload.subdata(in: 6..<r.payload.count)
@@ -242,7 +250,7 @@ final class BleKeySession: NSObject, ObservableObject {
         guard try await write(f, to: p, char: tx, timeout: 4) else {
             throw BleKeyCore.Failure.crypto("会话请求写不出去")
         }
-        guard let r = await frame(timeout: 6, matching: { $0.type == 0x64 && $0.payload.count >= 86 }) else {
+        guard let r = await pollFrame(timeout: 8, matching: { $0.type == 0x64 && $0.payload.count >= 86 }) else {
             throw BleKeyCore.Failure.crypto("会话请求没有回应")
         }
         let plain = try BleKeyCore.aesCBC(r.payload.subdata(in: 6..<r.payload.count),
@@ -311,6 +319,42 @@ final class BleKeySession: NSObject, ObservableObject {
 
     // MARK: - 等待工具
 
+    /// 主动读一次 FFF2。实测这台车不主动 notify，值只落在寄存器里。
+    private func readValue(_ ch: CBCharacteristic, timeout: Double = 2) async -> Data? {
+        guard let p = peripheral else { return nil }
+        return await withCheckedContinuation { (cont: CheckedContinuation<Data?, Never>) in
+            readWaiter = cont
+            p.readValue(for: ch)
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: UInt64(timeout * 1_000_000_000))
+                guard let self, let w = self.readWaiter else { return }
+                self.readWaiter = nil
+                w.resume(returning: nil)
+            }
+        }
+    }
+
+    /// 轮询取帧：先看缓冲，再主动读 FFF2，读不到就等 250ms 再试。
+    /// 通知通路仍然有效（收到就进 handleValue），这里只是补上「不 notify」的车型。
+    private func pollFrame(timeout: Double,
+                           interval: UInt64 = 250_000_000,
+                           matching: @escaping (BleKeyCore.Frame) -> Bool) async -> BleKeyCore.Frame? {
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            if let i = pendingFrames.firstIndex(where: matching) {
+                return pendingFrames.remove(at: i)
+            }
+            if let rx = rxChar, let data = await readValue(rx), let f = BleKeyCore.parseFrame(data) {
+                if matching(f) { return f }
+                // 读到的其他帧留在缓冲里，后面的步骤还能用
+                pendingFrames.append(f)
+                if pendingFrames.count > 8 { pendingFrames.removeFirst() }
+            }
+            try? await Task.sleep(nanoseconds: interval)
+        }
+        return nil
+    }
+
     private func frame(timeout: Double, matching: @escaping (BleKeyCore.Frame) -> Bool) async -> BleKeyCore.Frame? {
         if let i = pendingFrames.firstIndex(where: matching) {
             return pendingFrames.remove(at: i)
@@ -351,6 +395,7 @@ final class BleKeySession: NSObject, ObservableObject {
         connectWaiter?.resume(returning: kind == .success); connectWaiter = nil
         discoverWaiter?.resume(returning: kind == .success); discoverWaiter = nil
         writeWaiter?.resume(returning: false); writeWaiter = nil
+        readWaiter?.resume(returning: nil); readWaiter = nil
         if let w = frameWaiter { frameWaiter = nil; w.cont.resume(returning: nil) }
     }
 
@@ -443,7 +488,15 @@ extension BleKeySession: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didUpdateValueFor characteristic: CBCharacteristic, error: Error?) {
         guard let data = characteristic.value else { return }
-        Task { @MainActor [weak self] in self?.handleValue(data) }
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let w = self.readWaiter {
+                self.readWaiter = nil
+                w.resume(returning: data)
+                return
+            }
+            self.handleValue(data)
+        }
     }
 
     nonisolated func peripheral(_ peripheral: CBPeripheral, didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
