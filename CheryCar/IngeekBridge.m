@@ -667,3 +667,53 @@ IGKTrace(@"after getAccessToken(2)");
 [log appendFormat:@"initialiezd → %@\n", IGKReadBool(dk, @"initialiezd")];
 return log;
 }
+
+#pragma mark - initSecondStep 参数变体
+
+NSString *IGKSecondStepWith(NSString *mode, NSString *deviceId) {
+NSMutableString *log = [NSMutableString string];
+IGKEnsureLoaded();
+id dk = IGKSharedKit();
+if (!dk) return @"DigitalKeyKit 不可用\n";
+
+SEL sel = sel_registerName("initSecondStep:");
+if (![dk respondsToSelector:sel]) return @"initSecondStep: 不可用\n";
+
+id arg = nil;
+if ([mode isEqualToString:@"nil"]) {
+arg = nil;
+} else if ([mode isEqualToString:@"deviceId"]) {
+arg = deviceId ?: @"";
+} else if ([mode isEqualToString:@"config"]) {
+Class cfgCls = NSClassFromString(@"IngeekConfiguration");
+if (cfgCls) {
+id cfg = ((id (*)(id, SEL))objc_msgSend)((id)((id (*)(id, SEL))objc_msgSend)((id)cfgCls, sel_registerName("alloc")),
+sel_registerName("init"));
+id user = [dk valueForKey:@"currentUser"];
+if (user) {
+@try {
+[cfg setValue:[user valueForKey:@"appId"] forKey:@"appId"];
+[cfg setValue:[user valueForKey:@"appToken"] forKey:@"appToken"];
+[cfg setValue:[user valueForKey:@"userId"] forKey:@"userId"];
+[cfg setValue:[user valueForKey:@"mobile"] forKey:@"mobile"];
+[cfg setValue:[user valueForKey:@"baseUrl"] forKey:@"baseUrl"];
+[cfg setValue:[user valueForKey:@"path"] forKey:@"path"];
+[cfg setValue:deviceId ?: @"" forKey:@"deviceId"];
+} @catch (NSException *e) {}
+}
+arg = cfg;
+}
+}
+
+IGKTrace([NSString stringWithFormat:@"before initSecondStep(%@)", mode]);
+@try {
+((void (*)(id, SEL, id))objc_msgSend)(dk, sel, arg);
+IGKTrace([NSString stringWithFormat:@"after initSecondStep(%@)", mode]);
+[log appendFormat:@"initSecondStep(%@) 已调用\n", mode];
+} @catch (NSException *e) {
+[log appendFormat:@"initSecondStep(%@) 抛异常：%@\n", mode, e.reason];
+}
+[log appendFormat:@"initialiezd → %@\n", IGKReadBool(dk, @"initialiezd")];
+[log appendFormat:@"ta → %@\n", IGKDescribeObject([dk valueForKey:@"ta"])];
+return log;
+}

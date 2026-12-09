@@ -35,6 +35,11 @@ enum IngeekKit {
     static func dumpIVars(_ cls: String) -> String { IGKDumpIVars(cls) }
 
     static func installTA() -> String { IGKStepInstallTA() }
+
+    /// initSecondStep: 的参数变体（nil / deviceId / config）
+    static func secondStepWith(_ mode: String, deviceId: String) -> String {
+        IGKSecondStepWith(mode, deviceId)
+    }
     static func secondStep() -> String { IGKStepSecondStep() }
     static func accessToken(appId: String, mobile: String, usersig: String,
                             companyId: String, url: String) -> String {

@@ -70,4 +70,7 @@ FOUNDATION_EXPORT NSString *IGKStepSecondStep(void);
 FOUNDATION_EXPORT NSString *IGKStepAccessToken(NSString *appId, NSString *mobile,
                                                NSString *usersig, NSString *companyId, NSString *url);
 
+/// initSecondStep: 的三种参数变体（逐个试，崩了就换下一个）
+FOUNDATION_EXPORT NSString *IGKSecondStepWith(NSString *mode, NSString *deviceId);
+
 NS_ASSUME_NONNULL_END

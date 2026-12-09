@@ -164,10 +164,26 @@ struct BleKeyKeyCard: View {
                     .buttonStyle(.bordered)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
-                    Button("②b 第二阶段") {
-                        sdkLog = IngeekKit.secondStep()
+                    Button("②b1 第二步(nil)") {
+                        sdkLog = IngeekKit.secondStepWith("nil", deviceId: DkProbe.identity?.deviceId ?? "")
                         UIPasteboard.general.string = sdkLog
-                        sdkNote = "②b 结果已复制"
+                        sdkNote = "②b1 结果已复制"
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    Button("②b2 第二步(deviceId)") {
+                        sdkLog = IngeekKit.secondStepWith("deviceId", deviceId: DkProbe.identity?.deviceId ?? "")
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "②b2 结果已复制"
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    Button("②b3 第二步(配置)") {
+                        sdkLog = IngeekKit.secondStepWith("config", deviceId: DkProbe.identity?.deviceId ?? "")
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "②b3 结果已复制"
                     }
                     .buttonStyle(.bordered)
                     .lineLimit(1)
@@ -196,7 +212,7 @@ struct BleKeyKeyCard: View {
                             "path": "/cheryAppData/DKtrans",
                             "session": sess.dtspId,
                             "companyId": "",
-                            "deviceId": ""
+                            "deviceId": DkProbe.identity?.deviceId ?? ""
                         ]
                         sdkLog = IngeekKit.initConfigObject(fields as [AnyHashable: Any])
                         UIPasteboard.general.string = sdkLog
