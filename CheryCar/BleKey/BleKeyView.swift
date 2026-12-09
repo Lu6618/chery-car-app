@@ -39,6 +39,35 @@ struct BleKeyKeyCard: View {
                 Button("连接") { connect() }
                     .buttonStyle(.bordered)
                 Button("断开") { service.disconnect() }
+                Button("⓪ SDK 体检") {
+                    guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
+                    sdkLog = IngeekKit.stepHealth(appId: "cb54653a1e3d6f6e", usersig: sess.sdkToken)
+                    UIPasteboard.general.string = sdkLog
+                    sdkNote = "⓪ 体检结果已复制"
+                }
+                .buttonStyle(.bordered)
+                Button(sdkBusy ? "初始化…" : "① SDK 初始化(配置)") {
+                    guard let sess = CheryAPI.loadSession(), let cfg = current else { sdkNote = "先登录并填 VIN"; return }
+                    sdkBusy = true
+                    var conf: [String: Any] = [
+                        "appId": "cb54653a1e3d6f6e",
+                        "userId": sess.dtspId,
+                        "mobile": sess.phone,
+                        "usersig": sess.sdkToken,
+                        "vin": cfg.vin
+                    ]
+                    conf["companyId"] = ""
+                    conf["url"] = ""
+                    Task {
+                        let log = await IngeekKit.stepInitConfig(conf)
+                        sdkLog = log
+                        sdkBusy = false
+                        UIPasteboard.general.string = log
+                        sdkNote = "① 结果已复制"
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(sdkBusy)
                 Button("① SDK 探令牌") {
                     guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
                     sdkLog = IngeekKit.stepToken(appId: "cb54653a1e3d6f6e",

@@ -43,4 +43,10 @@ FOUNDATION_EXPORT void IGKStepInit(NSString *appId, NSString *userId, NSString *
                                    NSString *usersig, NSString *companyId, NSString *url,
                                    void (^completion)(NSString *log));
 
+/// 第 0 级：只调无参/单参的轻方法（版本、状态、setAppId、updateAppToken）
+FOUNDATION_EXPORT NSString *IGKStepHealth(NSString *appId, NSString *usersig);
+
+/// 第 1 级（改）：用 IngeekSecureKeyKit 的配置字典入口初始化
+FOUNDATION_EXPORT void IGKStepInitWithConfig(NSDictionary *config, void (^completion)(NSString *log));
+
 NS_ASSUME_NONNULL_END

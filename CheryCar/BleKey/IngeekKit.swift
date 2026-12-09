@@ -31,6 +31,20 @@ enum IngeekKit {
         }
     }
 
+    /// 第 0 级：只调轻方法（version / initialiezd / setAppId / updateAppToken）
+    static func stepHealth(appId: String, usersig: String) -> String {
+        IGKStepHealth(appId, usersig)
+    }
+
+    /// 第 1 级（配置字典入口）：IngeekSecureKeyKit.initSecureKeyWithConfiguration
+    static func stepInitConfig(_ config: [String: Any]) async -> String {
+        await withCheckedContinuation { cont in
+            IGKStepInitWithConfig(config as NSDictionary) { text in
+                cont.resume(returning: text ?? "")
+            }
+        }
+    }
+
     /// 第 1 级：sharedInstance + getAccessToken（全对象参数，最安全）
     static func stepToken(appId: String, mobile: String, usersig: String,
                           companyId: String = "", url: String = "") -> String {

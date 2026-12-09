@@ -331,3 +331,118 @@ dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), d
 if (!called) { called = YES; IGKTrace(@"init timeout"); completion(@"12 秒无回调"); }
 });
 }
+
+#pragma mark - 第 0 级体检 / 配置字典初始化
+
+NSString *IGKStepHealth(NSString *appId, NSString *usersig) {
+NSMutableString *log = [NSMutableString string];
+IGKTraceClear();
+IGKTrace(@"health start");
+[log appendString:IGKLoadFrameworks()];
+IGKTrace(@"health after dlopen");
+
+id dk = IGKSharedKit();
+IGKTrace(dk ? @"health dk ok" : @"health dk nil");
+[log appendFormat:@"DigitalKeyKit: %@\n", IGKDescribeObject(dk)];
+if (!dk) return log;
+
+// 无参方法：几乎不可能崩，用来验证实例真的可用
+SEL verSel = sel_registerName("version");
+if ([dk respondsToSelector:verSel]) {
+IGKTrace(@"before version");
+id v = ((id (*)(id, SEL))objc_msgSend)(dk, verSel);
+IGKTrace(@"after version");
+[log appendFormat:@"version → %@\n", IGKDescribeObject(v)];
+}
+
+SEL viSel = sel_registerName("versionInfo");
+if ([dk respondsToSelector:viSel]) {
+IGKTrace(@"before versionInfo");
+id v = ((id (*)(id, SEL))objc_msgSend)(dk, viSel);
+IGKTrace(@"after versionInfo");
+[log appendFormat:@"versionInfo → %@\n", IGKDescribeObject(v)];
+}
+
+SEL iniSel = sel_registerName("initialiezd");
+if ([dk respondsToSelector:iniSel]) {
+IGKTrace(@"before initialiezd");
+BOOL b = ((BOOL (*)(id, SEL))objc_msgSend)(dk, iniSel);
+IGKTrace(@"after initialiezd");
+[log appendFormat:@"initialiezd → %d\n", b];
+}
+
+SEL hnSel = sel_registerName("hasNetwork");
+if ([dk respondsToSelector:hnSel]) {
+IGKTrace(@"before hasNetwork");
+BOOL b = ((BOOL (*)(id, SEL))objc_msgSend)(dk, hnSel);
+IGKTrace(@"after hasNetwork");
+[log appendFormat:@"hasNetwork → %d\n", b];
+}
+
+// 单参：把 appId / token 先喂进去（getAccessToken 内部很可能就依赖它们）
+SEL appIdSel = sel_registerName("setAppId:");
+if ([dk respondsToSelector:appIdSel]) {
+IGKTrace(@"before setAppId");
+((void (*)(id, SEL, id))objc_msgSend)(dk, appIdSel, appId);
+IGKTrace(@"after setAppId");
+[log appendString:@"setAppId: ok\n"];
+}
+
+SEL tokSel = sel_registerName("updateAppToken:");
+if ([dk respondsToSelector:tokSel]) {
+IGKTrace(@"before updateAppToken");
+((void (*)(id, SEL, id))objc_msgSend)(dk, tokSel, usersig);
+IGKTrace(@"after updateAppToken");
+[log appendString:@"updateAppToken: ok\n"];
+}
+
+// SecureKeyKit 的 sharedInstance 也看一眼
+Class skc = NSClassFromString(@"IngeekSecureKeyKit");
+if (skc) {
+SEL sSel = sel_registerName("sharedInstance");
+id sk = [skc respondsToSelector:sSel] ? ((id (*)(id, SEL))objc_msgSend)((id)skc, sSel) : nil;
+[log appendFormat:@"SecureKeyKit: %@\n", IGKDescribeObject(sk)];
+if (sk) {
+SEL vSel = sel_registerName("version");
+if ([sk respondsToSelector:vSel]) {
+[log appendFormat:@"SecureKeyKit.version → %@\n", IGKDescribeObject(((id (*)(id, SEL))objc_msgSend)(sk, vSel))];
+}
+}
+}
+IGKTrace(@"health done");
+return log;
+}
+
+void IGKStepInitWithConfig(NSDictionary *config, void (^completion)(NSString *log)) {
+NSMutableString *log = [NSMutableString string];
+IGKTrace(@"config init start");
+Class skc = NSClassFromString(@"IngeekSecureKeyKit");
+if (!skc) { completion(@"IngeekSecureKeyKit 不可见"); return; }
+SEL sSel = sel_registerName("sharedInstance");
+id sk = [skc respondsToSelector:sSel] ? ((id (*)(id, SEL))objc_msgSend)((id)skc, sSel) : nil;
+if (!sk) { completion(@"SecureKeyKit.sharedInstance 为 nil"); return; }
+
+SEL initSel = sel_registerName("initSecureKeyWithConfiguration:success:failure:");
+if (![sk respondsToSelector:initSel]) { completion(@"initSecureKeyWithConfiguration 不可用"); return; }
+
+__block BOOL called = NO;
+IGKTrace(@"before initSecureKey");
+((void (*)(id, SEL, id, id, id))objc_msgSend)(
+sk, initSel, config,
+^(id r) {
+IGKTrace(@"initSecureKey success");
+if (called) return; called = YES;
+[log appendFormat:@"init success → %@\n", IGKDescribeObject(r)];
+completion([log copy]);
+},
+^(id e) {
+IGKTrace(@"initSecureKey failure");
+if (called) return; called = YES;
+[log appendFormat:@"init failure → %@\n", IGKDescribeObject(e)];
+completion([log copy]);
+});
+
+dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+if (!called) { called = YES; IGKTrace(@"initSecureKey timeout"); completion(@"12 秒无回调"); }
+});
+}
