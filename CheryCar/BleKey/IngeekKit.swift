@@ -34,6 +34,28 @@ enum IngeekKit {
     /// 读 SDK 对象内部字段（找 appId / companyId / url 的默认值）
     static func dumpIVars(_ cls: String) -> String { IGKDumpIVars(cls) }
 
+    /// 给 currentUser 补写大写键（AppId/AppToken/…）
+    static func patchCaps(_ fields: [AnyHashable: Any]) -> String {
+        IGKPatchCaps(fields as NSDictionary)
+    }
+
+    /// SecureKeyKit 配置初始化
+    static func secureInit(_ config: [AnyHashable: Any]) async -> String {
+        await withCheckedContinuation { cont in
+            IGKSecureInit(config as NSDictionary) { text in cont.resume(returning: text ?? "") }
+        }
+    }
+
+    /// SecureKeyKit 正门（6 参数）
+    static func secureInitVirtualkey(appId: String, mobile: String, usersig: String,
+                                     session: String, companyId: String, url: String) async -> String {
+        await withCheckedContinuation { cont in
+            IGKSecureInitVirtualkey(appId, mobile, usersig, session, companyId, url) { text in
+                cont.resume(returning: text ?? "")
+            }
+        }
+    }
+
     static func installTA() -> String { IGKStepInstallTA() }
 
     /// initSecondStep: 的参数变体（nil / deviceId / config）

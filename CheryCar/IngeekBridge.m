@@ -717,3 +717,123 @@ IGKTrace([NSString stringWithFormat:@"after initSecondStep(%@)", mode]);
 [log appendFormat:@"ta → %@\n", IGKDescribeObject([dk valueForKey:@"ta"])];
 return log;
 }
+
+#pragma mark - SecureKeyKit 两条正门
+
+void IGKSecureInit(NSDictionary *config, void (^completion)(NSString *log)) {
+NSMutableString *log = [NSMutableString string];
+IGKEnsureLoaded();
+Class skc = NSClassFromString(@"IngeekSecureKeyKit");
+if (!skc) { completion(@"IngeekSecureKeyKit 不可见"); return; }
+SEL sSel = sel_registerName("sharedInstance");
+id sk = [skc respondsToSelector:sSel] ? ((id (*)(id, SEL))objc_msgSend)((id)skc, sSel) : nil;
+if (!sk) { completion(@"SecureKeyKit 为 nil"); return; }
+
+SEL sel = sel_registerName("initSecureKeyWithConfiguration:success:failure:");
+if (![sk respondsToSelector:sel]) { completion(@"initSecureKeyWithConfiguration 不可用"); return; }
+
+__block BOOL called = NO;
+IGKTrace(@"before secureInit");
+@try {
+((void (*)(id, SEL, id, id, id))objc_msgSend)(sk, sel, config,
+^(id r) {
+IGKTrace(@"secureInit success");
+if (called) return; called = YES;
+[log appendFormat:@"secureInit success → %@\n", IGKDescribeObject(r)];
+completion([log copy]);
+},
+^(id e) {
+IGKTrace(@"secureInit failure");
+if (called) return; called = YES;
+[log appendFormat:@"secureInit failure → %@\n", IGKDescribeObject(e)];
+completion([log copy]);
+});
+IGKTrace(@"after secureInit call");
+} @catch (NSException *e) {
+[log appendFormat:@"secureInit 抛异常：%@\n", e.reason];
+completion([log copy]);
+return;
+}
+dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+if (!called) { called = YES; [log appendString:@"12 秒无回调\n"]; completion([log copy]); }
+});
+}
+
+void IGKSecureInitVirtualkey(NSString *appId, NSString *mobile, NSString *usersig,
+NSString *session, NSString *companyId, NSString *url,
+void (^completion)(NSString *log)) {
+NSMutableString *log = [NSMutableString string];
+IGKEnsureLoaded();
+Class skc = NSClassFromString(@"IngeekSecureKeyKit");
+if (!skc) { completion(@"IngeekSecureKeyKit 不可见"); return; }
+SEL sSel = sel_registerName("sharedInstance");
+id sk = [skc respondsToSelector:sSel] ? ((id (*)(id, SEL))objc_msgSend)((id)skc, sSel) : nil;
+if (!sk) { completion(@"SecureKeyKit 为 nil"); return; }
+
+SEL sel = sel_registerName("initVirtualkey:userMobileNo:usersig:session:companyID:url:success:failure:");
+if (![sk respondsToSelector:sel]) { completion(@"SecureKeyKit.initVirtualkey 不可用"); return; }
+
+__block BOOL called = NO;
+IGKTrace(@"before secureInitVirtualkey");
+@try {
+((void (*)(id, SEL, id, id, id, id, id, id, id, id))objc_msgSend)(
+sk, sel, appId, mobile, usersig, session, companyId, url,
+^(id r) {
+IGKTrace(@"secureInitVirtualkey success");
+if (called) return; called = YES;
+[log appendFormat:@"init success → %@\n", IGKDescribeObject(r)];
+completion([log copy]);
+},
+^(id e) {
+IGKTrace(@"secureInitVirtualkey failure");
+if (called) return; called = YES;
+[log appendFormat:@"init failure → %@\n", IGKDescribeObject(e)];
+completion([log copy]);
+});
+IGKTrace(@"after secureInitVirtualkey call");
+} @catch (NSException *e) {
+[log appendFormat:@"initVirtualkey 抛异常：%@\n", e.reason];
+completion([log copy]);
+return;
+}
+dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+if (!called) { called = YES; [log appendString:@"12 秒无回调\n"]; completion([log copy]); }
+});
+}
+
+#pragma mark - 大写键补写
+
+NSString *IGKPatchCaps(NSDictionary *fields) {
+NSMutableString *log = [NSMutableString string];
+IGKEnsureLoaded();
+id dk = IGKSharedKit();
+if (!dk) return @"DigitalKeyKit 不可用\n";
+
+id user = [dk valueForKey:@"currentUser"];
+[log appendFormat:@"currentUser: %@\n", IGKDescribeObject(user)];
+
+NSDictionary *aliases = @{
+@"appId": @"AppId", @"appToken": @"AppToken", @"userId": @"UserId",
+@"mobile": @"Mobile", @"baseUrl": @"BaseUrl", @"path": @"Path",
+@"session": @"Session", @"companyId": @"CompanyId", @"deviceId": @"DeviceId",
+};
+
+for (NSString *target in @[@"currentUser"]) {
+id obj = [dk valueForKey:target];
+if (!obj) { [log appendFormat:@"%@ 为 nil，跳过\n", target]; continue; }
+for (NSString *lower in fields.allKeys) {
+NSString *upper = aliases[lower];
+if (!upper) continue;
+id v = fields[lower];
+@try {
+[obj setValue:v forKey:upper];
+[log appendFormat:@"%@.%@ = %@  ✅\n", target, upper, v];
+} @catch (NSException *e) {
+[log appendFormat:@"%@.%@ 失败：%@\n", target, upper, e.reason];
+}
+}
+[log appendFormat:@"补后 %@ → %@\n", target, IGKDescribeObject(obj)];
+}
+[log appendFormat:@"initialiezd → %@\n", IGKReadBool(dk, @"initialiezd")];
+return log;
+}

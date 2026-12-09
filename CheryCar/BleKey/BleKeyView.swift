@@ -156,6 +156,71 @@ struct BleKeyKeyCard: View {
                     .buttonStyle(.bordered)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    Button("①d 补大写键") {
+                        guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
+                        let fields: [String: Any] = [
+                            "appId": "cb54653a1e3d6f6e",
+                            "appToken": sess.sdkToken,
+                            "userId": sess.dtspId,
+                            "mobile": sess.phone,
+                            "baseUrl": "https://cloudrivechery.mychery.com",
+                            "path": "/cheryAppData/DKtrans",
+                            "session": sess.dtspId,
+                            "companyId": "",
+                            "deviceId": DkProbe.identity?.deviceId ?? ""
+                        ]
+                        sdkLog = IngeekKit.patchCaps(fields as [AnyHashable: Any])
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "①d 结果已复制"
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    Button(sdkBusy ? "初始化中…" : "②s1 Secure 配置") {
+                        guard let sess = CheryAPI.loadSession(), let cfg = current else { sdkNote = "先登录并填 VIN"; return }
+                        sdkBusy = true
+                        let conf: [String: Any] = [
+                            "appId": "cb54653a1e3d6f6e",
+                            "appToken": sess.sdkToken,
+                            "userId": sess.dtspId,
+                            "mobile": sess.phone,
+                            "baseUrl": "https://cloudrivechery.mychery.com",
+                            "path": "/cheryAppData/DKtrans",
+                            "session": sess.dtspId,
+                            "companyId": "",
+                            "deviceId": DkProbe.identity?.deviceId ?? ""
+                        ]
+                        Task {
+                            sdkLog = await IngeekKit.secureInit(conf as [AnyHashable: Any])
+                            sdkBusy = false
+                            UIPasteboard.general.string = sdkLog
+                            sdkNote = "②s1 结果已复制"
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .disabled(sdkBusy)
+                    Button(sdkBusy ? "初始化中…" : "②s2 Secure 正门") {
+                        guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
+                        sdkBusy = true
+                        Task {
+                            sdkLog = await IngeekKit.secureInitVirtualkey(
+                                appId: "cb54653a1e3d6f6e",
+                                mobile: sess.phone,
+                                usersig: sess.sdkToken,
+                                session: sess.dtspId,
+                                companyId: "",
+                                url: "https://cloudrivechery.mychery.com")
+                            sdkBusy = false
+                            UIPasteboard.general.string = sdkLog
+                            sdkNote = "②s2 结果已复制"
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    .disabled(sdkBusy)
                     Button("②a 装 TA") {
                         sdkLog = IngeekKit.installTA()
                         UIPasteboard.general.string = sdkLog

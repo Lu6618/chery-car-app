@@ -73,4 +73,16 @@ FOUNDATION_EXPORT NSString *IGKStepAccessToken(NSString *appId, NSString *mobile
 /// initSecondStep: 的三种参数变体（逐个试，崩了就换下一个）
 FOUNDATION_EXPORT NSString *IGKSecondStepWith(NSString *mode, NSString *deviceId);
 
+/// SecureKeyKit 配置初始化（1 字典 + 2 block，最小签名）
+FOUNDATION_EXPORT void IGKSecureInit(NSDictionary *config, void (^completion)(NSString *log));
+
+/// SecureKeyKit 正门（6 对象 + 2 block）
+FOUNDATION_EXPORT void IGKSecureInitVirtualkey(NSString *appId, NSString *mobile, NSString *usersig,
+                                               NSString *session, NSString *companyId, NSString *url,
+                                               void (^completion)(NSString *log));
+
+/// 给 currentUser / configuration 补写大写键（AppId/AppToken/...）
+/// 依据：getAccessToken 内部 setObject:forKey:"AppId" 时值为 nil 而崩。
+FOUNDATION_EXPORT NSString *IGKPatchCaps(NSDictionary *fields);
+
 NS_ASSUME_NONNULL_END
