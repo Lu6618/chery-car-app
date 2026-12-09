@@ -51,6 +51,8 @@ final class BleKeySession: NSObject, ObservableObject {
     @Published private(set) var tailAnalysis = ""
     /// 最近一次 VIN 回显尾巴的原文（诊断用）
     @Published private(set) var lastTailHex = ""
+    /// 0A/A1 VIN 回显里那段尾巴的原样，供挑战兜底解析
+    private var vinEchoTail: Data?
     /// 认证应答里那 32B 密文的原文（诊断用）
     @Published private(set) var lastCipherHex = ""
     /// 本次连接里见过的非匹配帧摘要
@@ -212,6 +214,7 @@ final class BleKeySession: NSObject, ObservableObject {
                 let tail = Data(echo.payload.dropFirst(vinPayload.count))
                 if !tail.isEmpty {
                     lastTailHex = BleKeyCore.hex(tail)
+                    vinEchoTail = tail
                     let blockLen = (tail.count / 16) * 16
                     if blockLen > 0,
                        let plain = try? BleKeyCore.aesCBC(Data(tail.prefix(blockLen)), key: rootKey,
@@ -236,52 +239,77 @@ final class BleKeySession: NSObject, ObservableObject {
             }
 
             let payload = materialPayload ?? Data()
-            let pieces = max(1, (payload.count + Self.authSlice - 1) / Self.authSlice)
-            detail = "认证 \(payload.count)B / \(pieces) 片"
-            for i in 0..<pieces {
-                let from = i * Self.authSlice
-                let to = min(from + Self.authSlice, payload.count)
-                let slice = payload.subdata(in: from..<to)
-                let cmd = i == 0 ? UInt8(0xf2) : UInt8(truncatingIfNeeded: pieces - i)
-                let declared = i == 0 ? payload.count : slice.count
-                let f = BleKeyCore.encodeFrame(type: 0x02, cmd: cmd, messageId: 1,
-                                               payload: slice, declaredLength: declared)
-                guard try await write(f, to: p, char: tx, timeout: 4) else {
-                    throw BleKeyCore.Failure.crypto("认证分片写不出去")
+
+            // 认证分片有三种方言（车端不认时既不回帧也不断开），逐个试。
+            func sendAuth(slice: Int, totalOnFirst: Bool) async throws {
+                let pieces = max(1, (payload.count + slice - 1) / slice)
+                for i in 0..<pieces {
+                    let from = i * slice
+                    let to = min(from + slice, payload.count)
+                    let part = payload.subdata(in: from..<to)
+                    let cmd = i == 0 ? UInt8(0xf2) : UInt8(truncatingIfNeeded: pieces - i)
+                    let declared = (i == 0 && totalOnFirst) ? payload.count : part.count
+                    let f = BleKeyCore.encodeFrame(type: 0x02, cmd: cmd, messageId: 1,
+                                                   payload: part, declaredLength: declared)
+                    guard try await write(f, to: p, char: tx, timeout: 4) else {
+                        throw BleKeyCore.Failure.crypto("认证分片写不出去（第 \(i + 1) 片）")
+                    }
                 }
             }
 
-            let authReply = await pollFrame(timeout: 8, matching: { f in
-                self.isAck(f, echo: 0x02, minPayload: 38) || (f.type == 0x64 && f.payload.count >= 38)
-            })
-            guard let r = authReply else {
-                let seen = observed.isEmpty ? "无任何新帧" : observed.joined(separator: " ｜ ")
-                throw BleKeyCore.Failure.crypto("认证后没收到应答（最近见到：\(seen)）")
-            }
-            let enc = r.payload.subdata(in: 6..<r.payload.count)
-            lastCipherHex = BleKeyCore.hex(enc)
-
-            // 32B 挑战是天然的试金石：主 rootKey 解不出就依次试派生候选，
-            // 谁能解出 24B 挑战谁就是真密钥。
             var keys: [(String, Data)] = [("rootKey", rootKey)]
             keys.append(contentsOf: materialCandidates)
+
             var solved: (challenge: Data, key: Data, name: String)?
-            for (name, k) in keys {
-                guard k.count == 16 || k.count == 32 else { continue }
-                guard let plain = try? BleKeyCore.aesCBC(enc, key: k,
-                                                          iv: Data(repeating: 0, count: 16),
-                                                          encrypt: false),
-                      let body = BleKeyCore.stripPad80(plain), body.count == 24 else { continue }
-                solved = (body, k, name)
+            let plans: [(String, Int, Bool, Double)] = [
+                ("122B·首片写总长", Self.authSlice, true, 12),
+                ("122B·每片写本片", Self.authSlice, false, 10),
+                ("90B·每片写本片", 90, false, 10),
+            ]
+            for (label, sliceSize, totalOnFirst, waitSec) in plans {
+                guard linkAlive else { throw BleKeyCore.Failure.crypto("认证途中链路已断") }
+                let pieces = max(1, (payload.count + sliceSize - 1) / sliceSize)
+                detail = "认证 \(payload.count)B / \(pieces) 片（\(label)）"
+                try await sendAuth(slice: sliceSize, totalOnFirst: totalOnFirst)
+                let reply = await pollFrame(timeout: waitSec, matching: { f in
+                    self.isAck(f, echo: 0x02, minPayload: 38) || (f.type == 0x64 && f.payload.count >= 38)
+                })
+                guard let r = reply else { continue }
+                let enc = r.payload.subdata(in: 6..<r.payload.count)
+                lastCipherHex = BleKeyCore.hex(enc)
+                for (name, k) in keys {
+                    guard k.count == 16 || k.count == 32 else { continue }
+                    guard let plain = try? BleKeyCore.aesCBC(enc, key: k,
+                                                              iv: Data(repeating: 0, count: 16),
+                                                              encrypt: false),
+                          let c = BleKeyCore.stripPad80(plain), c.count == 24 else { continue }
+                    solved = (c, k, name)
+                    break
+                }
                 break
             }
+
+            // 兜底：这台车把材料塞在 0A/A1 回显的尾巴里，先试从那段尾巴里取挑战。
+            if solved == nil, let tail = vinEchoTail, tail.count >= 32 {
+                let stripped = tail.subdata(in: 15..<tail.count)   // 前 15B 是 INGEEK 式头
+                var blocks = (stripped.count / 16) * 16
+                while blocks >= 32 && solved == nil {
+                    if let plain = try? BleKeyCore.aesCBC(Data(stripped.prefix(blocks)), key: rootKey,
+                                                          iv: Data(repeating: 0, count: 16), encrypt: false),
+                       let c = BleKeyCore.stripPad80(plain), c.count == 24 {
+                        solved = (c, rootKey, "VIN 回显尾巴")
+                    } else {
+                        blocks -= 16
+                    }
+                }
+            }
+
             guard let hit = solved else {
-                throw BleKeyCore.Failure.crypto("材料解不开这台车的应答（已试 \(keys.count) 个候选密钥）")
+                let seen = observed.isEmpty ? "无任何新帧" : observed.joined(separator: " ｜ ")
+                throw BleKeyCore.Failure.crypto("认证后没收到应答（三种分片都试过；尾巴分析：\(tailAnalysis)；最近见到：\(seen)）")
             }
             if hit.name != "rootKey" { detail = "挑战解出（密钥来源：\(hit.name)）" }
-            let challenge = hit.challenge
-            let rootKeyInUse = hit.key
-            try await openSession(challenge: challenge, rootKey: rootKeyInUse, p: p, tx: tx)
+            try await openSession(challenge: hit.challenge, rootKey: hit.key, p: p, tx: tx)
         } catch {
             fail((error as? LocalizedError)?.errorDescription ?? "\(error)")
         }

@@ -156,6 +156,29 @@ struct BleKeyKeyCard: View {
                     .buttonStyle(.bordered)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    Button("③ 试 URL 拼法") {
+                        guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
+                        let pairs: [[String: String]] = [
+                            ["baseUrl": "https://cloudrivechery.mychery.com", "path": "/cheryAppData/DKtrans"],
+                            ["baseUrl": "https://cloudrivechery.mychery.com/cheryAppData/DKtrans", "path": ""],
+                            ["baseUrl": "https://cloudrivechery.mychery.com/cheryAppData/DKtrans", "path": "/business"],
+                            ["baseUrl": "https://cloudrivechery.mychery.com", "path": "/cheryAppData"],
+                            ["baseUrl": "https://cloudrivechery.mychery.com/cheryAppData", "path": "/DKtrans"],
+                            ["baseUrl": "https://cloudrivechery.mychery.com/cheryAppData/DKtrans/business", "path": ""]
+                        ]
+                        sdkLog = IngeekKit.probeURLs(pairs: pairs,
+                                                     appId: "cb54653a1e3d6f6e",
+                                                     userId: sess.dtspId,
+                                                     mobile: sess.phone,
+                                                     usersig: sess.sdkToken,
+                                                     companyId: "",
+                                                     deviceId: DkProbe.identity?.deviceId ?? "")
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "③ 结果已复制"
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     Button("①d 补大写键") {
                         guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
                         let fields: [String: Any] = [
@@ -343,6 +366,16 @@ struct BleKeyKeyCard: View {
             }
             if !service.tailNote.isEmpty {
                 Text(service.tailNote)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            if !service.session.tailAnalysis.isEmpty {
+                Text(service.session.tailAnalysis)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(.secondary)
+            }
+            if !service.session.rxSummary.isEmpty {
+                Text("本轮收到帧：" + service.session.rxSummary)
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(.secondary)
             }
