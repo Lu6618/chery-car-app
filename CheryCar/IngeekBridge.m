@@ -37,11 +37,20 @@ NSString *IGKLoadFrameworks(void) {
     return log;
 }
 
+/// 任何入口先自检：框架没载入就载一次。
+/// 之前两次"不可见/不可用"都是新入口忘了 dlopen 造成的。
+static void IGKEnsureLoaded(void) {
+    if (NSClassFromString(@"IngeekDigitalKeyKit") == nil) {
+        IGKLoadFrameworks();
+    }
+}
+
 static NSArray<NSString *> *IGKPrefixes(void) {
     return @[@"Ingeek", @"VCK", @"Ares", @"IGK"];
 }
 
 NSString *IGKListClasses(void) {
+    IGKEnsureLoaded();
     int count = objc_getClassList(NULL, 0);
     if (count <= 0) return @"（运行时里没有类）";
     Class *classes = (Class *)malloc(sizeof(Class) * (NSUInteger)count);
@@ -98,6 +107,7 @@ NSString *IGKDumpClass(NSString *className) {
 }
 
 NSString *IGKDumpAll(void) {
+    IGKEnsureLoaded();
     NSMutableString *out = [NSMutableString string];
     [out appendString:@"---- 运行时可见的厂商类 ----\n"];
     [out appendString:IGKListClasses()];
@@ -241,6 +251,7 @@ return [NSString stringWithContentsOfFile:IGKTracePath() encoding:NSUTF8StringEn
 }
 
 static id IGKSharedKit(void) {
+    IGKEnsureLoaded();
 Class c = NSClassFromString(@"IngeekDigitalKeyKit");
 if (!c) return nil;
 SEL sel = sel_registerName("sharedInstance");
@@ -274,6 +285,7 @@ return log;
 }
 
 NSString *IGKStepQuery(NSString *vin) {
+    IGKEnsureLoaded();
 NSMutableString *log = [NSMutableString string];
 IGKTrace(@"before StepQuery");
 id kit = IGKSharedKit();
@@ -335,6 +347,7 @@ if (!called) { called = YES; IGKTrace(@"init timeout"); completion(@"12 秒无�
 #pragma mark - 第 0 级体检 / 配置字典初始化
 
 NSString *IGKStepHealth(NSString *appId, NSString *usersig) {
+    IGKEnsureLoaded();
 NSMutableString *log = [NSMutableString string];
 IGKTraceClear();
 IGKTrace(@"health start");
@@ -414,6 +427,7 @@ return log;
 }
 
 void IGKStepInitWithConfig(NSDictionary *config, void (^completion)(NSString *log)) {
+    IGKEnsureLoaded();
 NSMutableString *log = [NSMutableString string];
 IGKTrace(@"config init start");
 Class skc = NSClassFromString(@"IngeekSecureKeyKit");
@@ -450,6 +464,7 @@ if (!called) { called = YES; IGKTrace(@"initSecureKey timeout"); completion(@"12
 #pragma mark - ivar 读取 / 正门初始化
 
 static id IGKInstanceOf(NSString *className) {
+    IGKEnsureLoaded();
 Class cls = NSClassFromString(className);
 if (!cls) return nil;
 SEL sSel = sel_registerName("sharedInstance");
@@ -461,6 +476,7 @@ return ((id (*)(id, SEL))objc_msgSend)((id)cls, sel_registerName("new"));
 }
 
 NSString *IGKDumpIVars(NSString *className) {
+    IGKEnsureLoaded();
 NSMutableString *log = [NSMutableString string];
 id obj = IGKInstanceOf(className);
 if (!obj) return [NSString stringWithFormat:@"%@ 不可用\n", className];
