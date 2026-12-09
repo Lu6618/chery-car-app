@@ -156,6 +156,35 @@ struct BleKeyKeyCard: View {
                     .buttonStyle(.bordered)
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
+                    Button("②a 装 TA") {
+                        sdkLog = IngeekKit.installTA()
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "②a 结果已复制"
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    Button("②b 第二阶段") {
+                        sdkLog = IngeekKit.secondStep()
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "②b 结果已复制"
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+                    Button("②c 取令牌") {
+                        guard let sess = CheryAPI.loadSession() else { sdkNote = "先登录"; return }
+                        sdkLog = IngeekKit.accessToken(appId: "cb54653a1e3d6f6e",
+                                                       mobile: sess.phone,
+                                                       usersig: sess.sdkToken,
+                                                       companyId: "",
+                                                       url: "https://cloudrivechery.mychery.com")
+                        UIPasteboard.general.string = sdkLog
+                        sdkNote = "②c 结果已复制"
+                    }
+                    .buttonStyle(.bordered)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
                     Button("①c 配置对象") {
                         guard let sess = CheryAPI.loadSession(), let cfg = current else { sdkNote = "先登录并填 VIN"; return }
                         let fields: [String: Any] = [

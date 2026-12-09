@@ -34,6 +34,13 @@ enum IngeekKit {
     /// 读 SDK 对象内部字段（找 appId / companyId / url 的默认值）
     static func dumpIVars(_ cls: String) -> String { IGKDumpIVars(cls) }
 
+    static func installTA() -> String { IGKStepInstallTA() }
+    static func secondStep() -> String { IGKStepSecondStep() }
+    static func accessToken(appId: String, mobile: String, usersig: String,
+                            companyId: String, url: String) -> String {
+        IGKStepAccessToken(appId, mobile, usersig, companyId, url)
+    }
+
     /// 按 IngeekConfiguration 的真实字段名初始化（KVC 填，再交给 initWithConfiguration:）
     static func initConfigObject(_ fields: [AnyHashable: Any]) -> String {
         IGKInitWithConfigObject(fields)

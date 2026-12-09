@@ -60,4 +60,14 @@ FOUNDATION_EXPORT NSString *IGKInitWithConfiguration(NSDictionary *config);
 /// 字段名实测为：appId / appToken / userId / mobile / baseUrl / path / session / companyId / deviceId / extra
 FOUNDATION_EXPORT NSString *IGKInitWithConfigObject(NSDictionary *fields);
 
+/// 第二步：installTA（无参，装 TA 模块）
+FOUNDATION_EXPORT NSString *IGKStepInstallTA(void);
+
+/// 第三步：initSecondStep:（单对象参数，真正的第二阶段初始化）
+FOUNDATION_EXPORT NSString *IGKStepSecondStep(void);
+
+/// 第四步：getAccessToken（此时已有 currentUser 上下文）
+FOUNDATION_EXPORT NSString *IGKStepAccessToken(NSString *appId, NSString *mobile,
+                                               NSString *usersig, NSString *companyId, NSString *url);
+
 NS_ASSUME_NONNULL_END

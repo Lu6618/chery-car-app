@@ -601,3 +601,69 @@ IGKTrace(@"initWithConfiguration threw");
 [log appendFormat:@"ta → %@\n", IGKDescribeObject([dk valueForKey:@"ta"])];
 return log;
 }
+
+#pragma mark - 第二阶段：installTA / initSecondStep / accessToken
+
+NSString *IGKStepInstallTA(void) {
+NSMutableString *log = [NSMutableString string];
+IGKEnsureLoaded();
+IGKTrace(@"before installTA");
+id dk = IGKSharedKit();
+if (!dk) return @"DigitalKeyKit 不可用\n";
+
+SEL sel = sel_registerName("installTA");
+if (![dk respondsToSelector:sel]) return @"installTA 不可用\n";
+((void (*)(id, SEL))objc_msgSend)(dk, sel);
+IGKTrace(@"after installTA");
+[log appendString:@"installTA 已调用\n"];
+[log appendFormat:@"initialiezd → %@\n", IGKReadBool(dk, @"initialiezd")];
+[log appendFormat:@"ta → %@\n", IGKDescribeObject([dk valueForKey:@"ta"])];
+return log;
+}
+
+NSString *IGKStepSecondStep(void) {
+NSMutableString *log = [NSMutableString string];
+IGKEnsureLoaded();
+id dk = IGKSharedKit();
+if (!dk) return @"DigitalKeyKit 不可用\n";
+
+SEL sel = sel_registerName("initSecondStep:");
+if (![dk respondsToSelector:sel]) return @"initSecondStep: 不可用\n";
+
+IGKTrace(@"before initSecondStep");
+@try {
+((void (*)(id, SEL, id))objc_msgSend)(dk, sel, ^(id r) {
+IGKTrace(@"initSecondStep callback");
+});
+IGKTrace(@"after initSecondStep");
+[log appendString:@"initSecondStep: 已调用（带 block）\n"];
+} @catch (NSException *e) {
+[log appendFormat:@"initSecondStep 抛异常：%@\n", e.reason];
+}
+[log appendFormat:@"initialiezd → %@\n", IGKReadBool(dk, @"initialiezd")];
+[log appendFormat:@"currentUser → %@\n", IGKDescribeObject([dk valueForKey:@"currentUser"])];
+return log;
+}
+
+NSString *IGKStepAccessToken(NSString *appId, NSString *mobile, NSString *usersig,
+NSString *companyId, NSString *url) {
+NSMutableString *log = [NSMutableString string];
+IGKEnsureLoaded();
+id dk = IGKSharedKit();
+if (!dk) return @"DigitalKeyKit 不可用\n";
+
+SEL sel = sel_registerName("getAccessToken:mobile:usersig:companyId:url:");
+if (![dk respondsToSelector:sel]) return @"getAccessToken 不可用\n";
+
+IGKTrace(@"before getAccessToken(2)");
+@try {
+id tok = ((id (*)(id, SEL, id, id, id, id, id))objc_msgSend)(
+dk, sel, appId ?: @"", mobile ?: @"", usersig ?: @"", companyId ?: @"", url ?: @"");
+IGKTrace(@"after getAccessToken(2)");
+[log appendFormat:@"getAccessToken → %@\n", IGKDescribeObject(tok)];
+} @catch (NSException *e) {
+[log appendFormat:@"getAccessToken 抛异常：%@\n", e.reason];
+}
+[log appendFormat:@"initialiezd → %@\n", IGKReadBool(dk, @"initialiezd")];
+return log;
+}
