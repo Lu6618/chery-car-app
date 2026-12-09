@@ -1,6 +1,41 @@
 #import "IngeekBridge.h"
 #import <objc/runtime.h>
 
+#import <dlfcn.h>
+
+static void *gAresHandle = NULL;
+static void *gDkHandle = NULL;
+
+NSString *IGKLoadFrameworks(void) {
+    NSMutableString *log = [NSMutableString string];
+    NSString *dir = [[[NSBundle mainBundle] bundlePath] stringByAppendingPathComponent:@"Frameworks"];
+
+    NSString *aresPath = [dir stringByAppendingPathComponent:@"Ares.framework/Ares"];
+    NSString *dkPath = [dir stringByAppendingPathComponent:@"IngeekDK.framework/IngeekDK"];
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [log appendFormat:@"资源目录: %@\n", dir];
+    [log appendFormat:@"Ares 存在: %@\n", [fm fileExistsAtPath:aresPath] ? @"是" : @"否"];
+    [log appendFormat:@"IngeekDK 存在: %@\n", [fm fileExistsAtPath:dkPath] ? @"是" : @"否"];
+
+    if (!gAresHandle) {
+        gAresHandle = dlopen([aresPath fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
+        const char *e = dlerror();
+        [log appendFormat:@"dlopen(Ares): %@%@\n", gAresHandle ? @"成功" : @"失败", e ? [NSString stringWithUTF8String:e] : @""];
+    } else {
+        [log appendString:@"dlopen(Ares): 已载入\n"];
+    }
+    if (!gDkHandle) {
+        gDkHandle = dlopen([dkPath fileSystemRepresentation], RTLD_NOW | RTLD_GLOBAL);
+        const char *e = dlerror();
+        [log appendFormat:@"dlopen(IngeekDK): %@%@\n", gDkHandle ? @"成功" : @"失败", e ? [NSString stringWithUTF8String:e] : @""];
+    } else {
+        [log appendString:@"dlopen(IngeekDK): 已载入\n"];
+    }
+    [log appendFormat:@"类可见: %@\n", NSClassFromString(@"IngeekDigitalKeyKit") ? @"是" : @"否"];
+    return log;
+}
+
 static NSArray<NSString *> *IGKPrefixes(void) {
     return @[@"Ingeek", @"VCK", @"Ares", @"IGK"];
 }

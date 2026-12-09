@@ -38,7 +38,7 @@ struct BleKeyKeyCard: View {
                     .buttonStyle(.bordered)
                 Button("断开") { service.disconnect() }
                 Button("SDK 接口") {
-                    if IngeekKit.isLoaded {
+                    if IngeekKit.isLoaded || IngeekKit.loadFrameworks().contains("dlopen(IngeekDK): 成功") {
                         sdkNote = "已复制 SDK 接口清单"
                         IngeekKit.copyDump()
                     } else {

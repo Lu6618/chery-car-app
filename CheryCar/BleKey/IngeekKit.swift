@@ -9,6 +9,11 @@ import UIKit
 @MainActor
 enum IngeekKit {
 
+    /// 运行时载入框架（资源拷贝方式，没有链接依赖）
+    static func loadFrameworks() -> String {
+        IGKLoadFrameworks()
+    }
+
     /// framework 是否可见
     static var isLoaded: Bool {
         NSClassFromString("IngeekDigitalKeyKit") != nil
@@ -21,7 +26,7 @@ enum IngeekKit {
 
     /// dump 关键类的全部方法
     static func dumpAll() -> String {
-        IGKDumpAll()
+        loadFrameworks() + "\n" + IGKDumpAll()
     }
 
     /// 把 dump 结果复制到剪贴板

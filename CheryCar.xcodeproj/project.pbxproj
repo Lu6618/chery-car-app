@@ -47,8 +47,6 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
-				C00000000000000000000001 /* IngeekDK.framework in Frameworks */,
-				C00000000000000000000002 /* Ares.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -95,7 +93,7 @@
 				AA0000000000000000000003 /* Frameworks */,
 				AA0000000000000000000009 /* Resources */,
 				BB00000000000000000000D3 /* Embed App Extensions */,
-				C00000000000000000000023 /* Embed Frameworks */,
+				C00000000000000000000023 /* Copy Vendor Frameworks */,
 			);
 			buildRules = (
 			);
@@ -212,8 +210,8 @@
 		BB00000000000000000000D4 /* CheryCarWidgets.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = BB00000000000000000000A1 /* CheryCarWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C00000000000000000000001 /* IngeekDK.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* IngeekDK.framework */; };
 		C00000000000000000000002 /* Ares.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000012 /* Ares.framework */; };
-		C00000000000000000000003 /* IngeekDK.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* IngeekDK.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		C00000000000000000000004 /* Ares.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000012 /* Ares.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		C00000000000000000000003 /* IngeekDK.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* IngeekDK.framework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		C00000000000000000000004 /* Ares.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000012 /* Ares.framework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -238,16 +236,16 @@
 			name = "Embed App Extensions";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
-		C00000000000000000000023 /* Embed Frameworks */ = {
+		C00000000000000000000023 /* Copy Vendor Frameworks */ = {
 			isa = PBXCopyFilesBuildPhase;
 			buildActionMask = 2147483647;
-			dstPath = "";
-			dstSubfolderSpec = 10;
+			dstPath = Frameworks;
+			dstSubfolderSpec = 1;
 			files = (
 				C00000000000000000000003 /* IngeekDK.framework in Embed Frameworks */,
 				C00000000000000000000004 /* Ares.framework in Embed Frameworks */,
 			);
-			name = "Embed Frameworks";
+			name = "Copy Vendor Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXCopyFilesBuildPhase section */
