@@ -93,7 +93,7 @@
 				AA0000000000000000000003 /* Frameworks */,
 				AA0000000000000000000009 /* Resources */,
 				BB00000000000000000000D3 /* Embed App Extensions */,
-				C00000000000000000000023 /* Copy Vendor Frameworks */,
+				C00000000000000000000031 /* Vendor Frameworks */,
 			);
 			buildRules = (
 			);
@@ -188,6 +188,28 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		C00000000000000000000031 /* Vendor Frameworks */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Vendor Frameworks";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "set -e\nmkdir -p \"$CODESIGNING_FOLDER_PATH/Frameworks\"\nfor f in IngeekDK Ares; do\n  if [ -d \"$SRCROOT/Frameworks/$f.framework\" ]; then\n    ditto \"$SRCROOT/Frameworks/$f.framework\" \"$CODESIGNING_FOLDER_PATH/Frameworks/$f.framework\"\n    echo \"copied $f.framework\"\n  else\n    echo \"missing $f.framework\"\n  fi\ndone\nls -la \"$CODESIGNING_FOLDER_PATH/Frameworks\"\n";
+		};
+/* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		AA0000000000000000000008 /* Sources */ = {
