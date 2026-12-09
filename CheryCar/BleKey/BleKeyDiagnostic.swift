@@ -8,6 +8,7 @@ import UIKit
 /// - **不外传其他东西**：不带手机号、不带 sdk_token、不带 VCK 令牌、不带 Authorization；
 /// - 复制到剪贴板后由你自己决定发给谁 —— 这段文本里有 rootKey 与 encKey 明文，
 ///   属于敏感材料，平时不要随手贴。
+@MainActor
 enum BleKeyDiagnostic {
 
     static func make(session: BleKeySession, config: BleKeyConfig?) -> String {
