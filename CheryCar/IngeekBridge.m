@@ -41,7 +41,7 @@ NSString *IGKDumpClass(NSString *className) {
         for (unsigned int i = 0; i < n; i++) {
             SEL sel = method_getName(methods[i]);
             const char *types = method_getTypeEncoding(methods[i]);
-            [out appendFormat:@"  - %@  %s\n", NSStringFromSelector(sel), types ? types : "?");
+            [out appendFormat:@"  - %@  %s\n", NSStringFromSelector(sel), types ? types : "?"];
         }
         free(methods);
     }
