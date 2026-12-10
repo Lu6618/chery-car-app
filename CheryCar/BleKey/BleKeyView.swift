@@ -143,6 +143,16 @@ struct BleKeyView: View {
         }
     }
 
+    /// 模板里的六项是奇瑞/Ingeek 的固定互操作常量（2026-12-10 抓包+二进制三重证实，
+    /// 不是个人凭据——钥匙材料仍按账号+设备+车辆现取）：
+    /// appId = 官方 iOS appId（op 110 明文 publicData、App 二进制字面量、旧代码三重证实）；
+    /// companyId = 001014006（IngeekDK 二进制字面量 + zhilian fallback 双证实）；
+    /// apiBase/apiPath = 官方 App 实调的 DKtrans 通道；
+    /// dkParamKey = 16 位 ASCII 传输密钥的 base64（旧代码 DkProbe 的 aesKey，
+    /// AES-128-CBC 零 IV，已用两份抓包验证可解密全部 DKtrans 报文）；
+    /// dkFingerprint = 官方 App 叶签名证书 SHA-1（候选值；iOS 抓包参数里本无 sign 字段，
+    /// 服务端在 iOS 上可能不校验它，若 op 00 因此被拒，下一步是按旧代码的 8 字段形态去掉 sign）。
+    /// 模板是可见的默认值，用户仍可在草稿里改；云端填入只补车辆字段，不动这六项。
     private func templateJSON() -> String {
         let exp = Int(Date().addingTimeInterval(365 * 24 * 3600).timeIntervalSince1970)
         return """
@@ -154,17 +164,17 @@ struct BleKeyView: View {
           "rssiThreshold": -78,
           "statusOffset": 8,
           "statusLength": 4,
-          "appId": "",
-          "companyId": "",
-          "apiBase": "",
-          "apiPath": "",
+          "appId": "cb54653a1e3d6f6e",
+          "companyId": "001014006",
+          "apiBase": "https://cloudrivechery.mychery.com",
+          "apiPath": "/cheryAppData/DKtrans/business",
           "model": null,
           "keyId": null,
           "rawBLEIdentifier": "请填已核实的原始6字节BLE ID",
           "pairCodeType": 2,
           "bleNameType": 2,
-          "dkFingerprint": null,
-          "dkParamKey": null,
+          "dkFingerprint": "11be9804df01ae44c02bf434ce9278e26728945d",
+          "dkParamKey": "MTIzNDU2Nzg4NzY1NDMyMQ==",
           "exp": \(exp)
         }
         """
@@ -286,11 +296,10 @@ struct BleKeyView: View {
     }
 
     /// 从服务端拉取互操作配置（实验性实测）：用本机登录态调
-    /// getAuthorizedRecordStatus，在返回字典里找六项（多键名拼写），
-    /// 找到的填进草稿，不自动保存。六项一项都没命中时，只显示返回的
-    /// 顶层 key 名（不显示值），并提示该接口可能不含配置、下一步是
-    /// 手机抓包。六项的值、accessToken、sdkToken 任何情况下不输出
-    /// 到界面或日志。
+    /// getAuthorizedRecordStatus（蓝牙授权记录状态），在返回字典里
+    /// 找六项（多键名拼写），找到的填进草稿，不自动保存。没命中时，只
+    /// 显示返回的顶层 key 名（不显示值），并提示下一步是手机抓包。
+    /// 六项的值、accessToken、sdkToken 任何情况下不输出到界面或日志。
     private func fetchInteropConfig() {
         guard let session = CheryAPI.loadSession() else {
             configNote = "本机没有登录态，先回主界面登录。"
@@ -307,24 +316,35 @@ struct BleKeyView: View {
         fetchingInterop = true
         Task { @MainActor in
             defer { fetchingInterop = false }
-            do {
-                let dict = try await CheryAPI.fetchBleAuthorizedRecordStatus(session)
-                guard var profile = draftProfile() else {
-                    configNote = "草稿解析失败，先点「填入模板」再试。"
-                    return
+            guard var profile = draftProfile() else {
+                configNote = "草稿解析失败，先点「填入模板」再试。"
+                return
+            }
+            var found: [String] = []
+            var keyReports: [String] = []
+            var lastError: Error?
+            func absorb(_ dict: [String: Any], label: String) {
+                for f in applyInteropDict(dict, to: &profile) where !found.contains(f) {
+                    found.append(f)
                 }
-                let found = applyInteropDict(dict, to: &profile)
                 if found.isEmpty {
                     let keys = dict.keys.sorted().joined(separator: "、")
-                    applyDraft(profile, note: "该接口返回里没有六项中的任何一项。返回的顶层 key 有：\(keys.isEmpty ? "无" : keys)。配置可能不在这个接口里，下一步是手机抓包官方 App 打开数字钥匙页时的流量。")
-                } else {
-                    let filledText = found.joined(separator: "、")
-                    let missing = ["appId", "companyId", "apiBase", "apiPath", "dkFingerprint", "dkParamKey"].filter { !found.contains($0) }
-                    let missingText = missing.isEmpty ? "无" : missing.joined(separator: "、")
-                    applyDraft(profile, note: "已填：\(filledText)。未填：\(missingText)。检查无误后点「保存配置」。")
+                    keyReports.append("\(label)顶层 key：\(keys.isEmpty ? "无" : keys)")
                 }
-            } catch {
-                configNote = "互操作配置拉取失败：\(error.localizedDescription)"
+            }
+            // 蓝牙授权记录状态
+            do {
+                absorb(try await CheryAPI.fetchBleAuthorizedRecordStatus(session), label: "授权记录接口")
+            } catch let e { lastError = e }
+            if !found.isEmpty {
+                let filledText = found.joined(separator: "、")
+                let missing = ["appId", "companyId", "apiBase", "apiPath", "dkFingerprint", "dkParamKey"].filter { !found.contains($0) }
+                let missingText = missing.isEmpty ? "无" : missing.joined(separator: "、")
+                applyDraft(profile, note: "已填：\(filledText)。未填：\(missingText)。检查无误后点「保存配置」。")
+            } else if !keyReports.isEmpty {
+                applyDraft(profile, note: "授权记录接口返回里没有六项。\(keyReports.joined(separator: "；"))。下一步是手机抓包官方 App 打开数字钥匙页时的流量。")
+            } else {
+                configNote = "互操作配置拉取失败：\(lastError?.localizedDescription ?? "未知错误")"
             }
         }
     }
