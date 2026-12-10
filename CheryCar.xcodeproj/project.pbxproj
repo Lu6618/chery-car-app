@@ -47,6 +47,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				DF8B9BDE5FD74E346F8FC02B /* CheryBLEKeySDK in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -105,6 +106,7 @@
 			);
 			name = CheryCar;
 			packageProductDependencies = (
+				4D4A2A55ED054BE766C8DDF2 /* CheryBLEKeySDK */,
 			);
 			productName = CheryCar;
 			productReference = AA0000000000000000000001 /* CheryCar.app */;
@@ -161,6 +163,7 @@
 			);
 			mainGroup = AA0000000000000000000004;
 			packageReferences = (
+				BA55FFD92F03267AAC059809 /* CheryBLEKeySDK */,
 			);
 			productRefGroup = AA0000000000000000000005 /* Products */;
 			projectDirPath = "";
@@ -234,6 +237,7 @@
 		C00000000000000000000002 /* Ares.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000012 /* Ares.framework */; };
 		C00000000000000000000003 /* IngeekDK.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000011 /* IngeekDK.framework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		C00000000000000000000004 /* Ares.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C00000000000000000000012 /* Ares.framework */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		DF8B9BDE5FD74E346F8FC02B /* CheryBLEKeySDK in Frameworks */ = {isa = PBXBuildFile; productRef = 4D4A2A55ED054BE766C8DDF2 /* CheryBLEKeySDK */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -280,6 +284,21 @@
 		};
 /* End PBXTargetDependency section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		BA55FFD92F03267AAC059809 /* CheryBLEKeySDK */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = Packages/CheryBLEKeySDK;
+		};
+/* End XCLocalSwiftPackageReference section */
+
+/* Begin XCSwiftPackageProductDependency section */
+		4D4A2A55ED054BE766C8DDF2 /* CheryBLEKeySDK */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = BA55FFD92F03267AAC059809;
+			productName = CheryBLEKeySDK;
+		};
+/* End XCSwiftPackageProductDependency section */
+
 /* Begin XCBuildConfiguration section */
 		AA000000000000000000000C /* Debug */ = {
 			isa = XCBuildConfiguration;
@@ -313,6 +332,7 @@
 				CODE_SIGNING_STYLE = Manual;
 				CURRENT_PROJECT_VERSION = 255;
 				ENABLE_PREVIEWS = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "BLUETOOTH_KEYS_ENABLED $(inherited)";
 				CODE_SIGN_ENTITLEMENTS = CheryCar.entitlements;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AppInfo.plist;
@@ -325,7 +345,6 @@
 					"$(inherited)",
 					"$(SRCROOT)/Frameworks",
 				);
-				SWIFT_OBJC_BRIDGING_HEADER = "CheryCar/Bridging-Header.h";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -347,6 +366,7 @@
 				CURRENT_PROJECT_VERSION = 255;
 				DEPLOYMENT_POSTPROCESSING = YES;
 				CODE_SIGN_ENTITLEMENTS = CheryCar.entitlements;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "BLUETOOTH_KEYS_ENABLED $(inherited)";
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = AppInfo.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "瑞云智行";
@@ -358,7 +378,6 @@
 					"$(inherited)",
 					"$(SRCROOT)/Frameworks",
 				);
-				SWIFT_OBJC_BRIDGING_HEADER = "CheryCar/Bridging-Header.h";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -389,7 +408,6 @@
 					"$(inherited)",
 					"$(SRCROOT)/Frameworks",
 				);
-				SWIFT_OBJC_BRIDGING_HEADER = "CheryCar/Bridging-Header.h";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
@@ -420,7 +438,6 @@
 					"$(inherited)",
 					"$(SRCROOT)/Frameworks",
 				);
-				SWIFT_OBJC_BRIDGING_HEADER = "CheryCar/Bridging-Header.h";
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
