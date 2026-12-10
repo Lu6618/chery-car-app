@@ -226,3 +226,28 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
   2. 断开后落锁：断开会话后，车是否在自身超时（十几秒到一分钟，未证实）
      内自己落锁；若不落锁，需抓包（iOS PacketLogger 优先）找主动上锁帧，
      再决定下一步。
+
+## 9. 从服务端拉取互操作配置（实验性实测，2026-12-10，未验证）
+
+- **按钮**：蓝牙钥匙页「从服务端拉取互操作配置」，在「从云端车辆资料填入」
+  旁边。只改草稿，不自动保存；点「保存配置」后才进钥匙串。
+- **端点**：`GET /web/car-service/ble-authorized/getAuthorizedRecordStatus`，
+  挂在 consumer 域名（mobile-consumer-sapp）下，走
+  `CheryAPI.fetchBleAuthorizedRecordStatus`：明文段（vin）→ 加密段（vin）→
+  加密段（phone，换参数重试，一次只带一种身份参数）。返回 data 字典原文；
+  data 不是字典时返回整个顶层信封。失败抛最后一段带服务端原文的 APIError。
+- **端点不确定含配置**：官方 App 里这四个接口是授权记录管理（增/删/查状态/
+  按手机号更新 accountId），配置下发的确切接口尚未定位；本次就是实测
+  getAuthorizedRecordStatus 的返回体里有没有六项。六项一项都没命中时，页面
+  只显示返回的顶层 key 名（不显示值），并提示下一步是手机抓包。
+- **键名容错**：appId/appID、companyId/companyID、apiBase/baseUrl/url、
+  apiPath/path、dkFingerprint/fingerprint、dkParamKey/paramKey/secretKey；
+  顶层找不到时再往下一层字典找一层。
+- **值不落盘、不输出**：六项的值、accessToken、sdkToken 不出现在界面、日志
+  或代码注释里；只填草稿，不自动保存。
+- **后备路线**：若该接口不含配置，下一步是手机抓包——Loon 对
+  mobile-consumer.chery.cn 开 MITM，打开官方 App 数字钥匙页，抓下发配置
+  的那次请求/响应。
+- **已知不确定**：本仓库车辆列表路径是 /web/chery/car-service/v2/...，而
+  官方 App 的 ble-authorized 路径是 /web/car-service/...（无 /chery/ 段）；
+  若该端点在 consumer 域名上 404，/web/chery/ 变体是下一个候选。
