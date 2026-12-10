@@ -274,12 +274,24 @@ public final class DigitalKeyService: ObservableObject {
         do {
             let identity = try identity()
             let store = try IngeekAuthorizedKeyStore(namespace: DigitalKeyConstants.authorizedNamespace)
-            let receipt = try await client.downloadAndSave(vin: vin, identity: identity, store: store)
-            hasMaterial = true
-            let status = await client.status()
-            apply(status)
-            step = .saved
-            message = "✅ 钥匙材料已下载并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
+            do {
+                let receipt = try await client.downloadAndSave(vin: vin, identity: identity, store: store)
+                hasMaterial = true
+                let status = await client.status()
+                apply(status)
+                step = .saved
+                message = "✅ 钥匙材料已下载并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
+            } catch IngeekProvisioningError.business(2017) {
+                // 31 被服务端拒绝（2017）：服务端那把钥匙是官方 App 的临时钥匙，
+                // 绑的是官方 App 的设备身份，领不到。改走 op 01，给本机身份新取
+                // 一把 24 小时临时钥匙（见 PORTING_NOTES §11）。
+                let receipt = try await client.fetchTempKey(vin: vin, identity: identity, store: store)
+                hasMaterial = true
+                let status = await client.status()
+                apply(status)
+                step = .saved
+                message = "✅ 31 被服务端拒绝（2017），已改走 01 取到临时钥匙并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)，24 小时有效）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
+            }
         } catch {
             message = Self.explain(error)
         }
