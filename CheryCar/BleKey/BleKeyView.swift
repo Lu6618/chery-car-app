@@ -17,6 +17,7 @@ struct BleKeyView: View {
     @State private var configNote = ""
     @State private var savedProfile: DKProfile?
     @State private var fillingCloud = false
+    @State private var fetchingInterop = false
     @State private var scanning = false
     @State private var scanResults: [NamedBroadcast] = []
     @State private var scanNote = ""
@@ -105,6 +106,9 @@ struct BleKeyView: View {
                 Button(fillingCloud ? "正在拉取…" : "从云端车辆资料填入") { fillFromCloud() }
                     .buttonStyle(.bordered)
                     .disabled(fillingCloud || vin.isEmpty)
+                Button(fetchingInterop ? "正在拉取…" : "从服务端拉取互操作配置") { fetchInteropConfig() }
+                    .buttonStyle(.bordered)
+                    .disabled(fetchingInterop)
                 Button(scanning ? "正在扫描…" : "扫描附近车机") { scanNearbyCars() }
                     .buttonStyle(.bordered)
                     .disabled(scanning)
@@ -279,6 +283,92 @@ struct BleKeyView: View {
                 configNote = "车辆资料拉取失败：\(error.localizedDescription)"
             }
         }
+    }
+
+    /// 从服务端拉取互操作配置（实验性实测）：用本机登录态调
+    /// getAuthorizedRecordStatus，在返回字典里找六项（多键名拼写），
+    /// 找到的填进草稿，不自动保存。六项一项都没命中时，只显示返回的
+    /// 顶层 key 名（不显示值），并提示该接口可能不含配置、下一步是
+    /// 手机抓包。六项的值、accessToken、sdkToken 任何情况下不输出
+    /// 到界面或日志。
+    private func fetchInteropConfig() {
+        guard let session = CheryAPI.loadSession() else {
+            configNote = "本机没有登录态，先回主界面登录。"
+            return
+        }
+        guard let draftVIN = draftProfile()?.vin, !draftVIN.isEmpty else {
+            configNote = "没有当前车辆 VIN：先在草稿里填 VIN，或回主界面刷新一次车辆列表。"
+            return
+        }
+        guard draftVIN == session.vin else {
+            configNote = "草稿 VIN 与登录态车辆不一致，先回主界面刷新一次车辆列表。"
+            return
+        }
+        fetchingInterop = true
+        Task { @MainActor in
+            defer { fetchingInterop = false }
+            do {
+                let dict = try await CheryAPI.fetchBleAuthorizedRecordStatus(session)
+                guard var profile = draftProfile() else {
+                    configNote = "草稿解析失败，先点「填入模板」再试。"
+                    return
+                }
+                let found = applyInteropDict(dict, to: &profile)
+                if found.isEmpty {
+                    let keys = dict.keys.sorted().joined(separator: "、")
+                    applyDraft(profile, note: "该接口返回里没有六项中的任何一项。返回的顶层 key 有：\(keys.isEmpty ? "无" : keys)。配置可能不在这个接口里，下一步是手机抓包官方 App 打开数字钥匙页时的流量。")
+                } else {
+                    let filledText = found.joined(separator: "、")
+                    let missing = ["appId", "companyId", "apiBase", "apiPath", "dkFingerprint", "dkParamKey"].filter { !found.contains($0) }
+                    let missingText = missing.isEmpty ? "无" : missing.joined(separator: "、")
+                    applyDraft(profile, note: "已填：\(filledText)。未填：\(missingText)。检查无误后点「保存配置」。")
+                }
+            } catch {
+                configNote = "互操作配置拉取失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// 在响应字典里找六项（接受多种键名拼写；顶层找不到时再往
+    /// 下一层字典里找一层）。只返回命中的字段名，不输出值。
+    private func applyInteropDict(_ dict: [String: Any], to profile: inout DKProfile) -> [String] {
+        var found: [String] = []
+        let candidates: [(field: String, keys: [String])] = [
+            ("appId", ["appId", "appID"]),
+            ("companyId", ["companyId", "companyID"]),
+            ("apiBase", ["apiBase", "baseUrl", "url"]),
+            ("apiPath", ["apiPath", "path"]),
+            ("dkFingerprint", ["dkFingerprint", "fingerprint"]),
+            ("dkParamKey", ["dkParamKey", "paramKey", "secretKey"]),
+        ]
+        func pick(_ d: [String: Any], keys: [String]) -> String? {
+            for key in keys {
+                if let v = d[key] as? String, !v.isEmpty { return v }
+            }
+            return nil
+        }
+        var layers: [[String: Any]] = [dict]
+        for value in dict.values {
+            if let nested = value as? [String: Any] { layers.append(nested) }
+        }
+        for item in candidates {
+            for layer in layers {
+                if let v = pick(layer, keys: item.keys) {
+                    switch item.field {
+                    case "appId": profile.appId = v
+                    case "companyId": profile.companyId = v
+                    case "apiBase": profile.apiBase = v
+                    case "apiPath": profile.apiPath = v
+                    case "dkFingerprint": profile.dkFingerprint = v
+                    case "dkParamKey": profile.dkParamKey = v
+                    default: break
+                    }
+                    found.append(item.field)
+                    break
+                }
+            }
+        }
+        return found
     }
 
     /// 扫描附近车机：约 10 秒，列出 CHR + 12 位十六进制的广播名。
