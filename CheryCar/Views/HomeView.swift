@@ -26,6 +26,14 @@ struct HomeView: View {
     // 同款的更新说明 sheet；无新版时整条不渲染、布局无变化
     @ObservedObject private var updater = UpdateChecker.shared
     @State private var updateSheetInfo: UpdateChecker.Info?
+    #if BLUETOOTH_KEYS_ENABLED
+    /// 首页蓝牙按钮订阅的钥匙通道（与蓝牙钥匙页共用同一个 shared 实例）。
+    @StateObject private var bleChannel = SelfKeyChannel.shared
+    /// 已验证会话点按后弹出的会话状态页。
+    @State private var bleSessionSheet = false
+    /// 未保存蓝牙配置时点按钮的提示。
+    @State private var bleConfigAlert = false
+    #endif
 
     /// v201：PRO 导入防砖回退提示——上次启动死在 PRO 导入
     /// 回合里、冷启已由 ProImportGuard 自动把展示车型切回
@@ -151,6 +159,13 @@ struct HomeView: View {
                     proFallbackPill
                         .padding(.top, 8)
                 }
+                #if BLUETOOTH_KEYS_ENABLED
+                // 蓝牙配对码横幅：系统配对框弹出时用户要照着输，码必须挂在顶栏下面
+                if let code = bleChannel.pairingCode {
+                    blePairingBanner(code: code)
+                        .padding(.top, 8)
+                }
+                #endif
                 // 顶部信息槽（v126，Lu 定）：油量状态卡与胎压条同槽互换
                 // ——收起态只显油量卡；展开态（layerProgress → 1）胎压条
                 // 在同一位置替换油量卡。两条同 ZStack 叠放、槽高恒为两
@@ -194,6 +209,15 @@ struct HomeView: View {
         .sheet(item: $updateSheetInfo) { info in
             updateSheet(info)
         }
+        #if BLUETOOTH_KEYS_ENABLED
+        .sheet(isPresented: $bleSessionSheet) { bleSessionSheetView }
+        .alert("蓝牙配置未保存", isPresented: $bleConfigAlert) {
+            Button("去设置") { go(.settings) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("请先去「设置 → 蓝牙钥匙」保存当前车辆的本地配置，再点蓝牙按钮连接。")
+        }
+        #endif
         .onChange(of: layerOpen) { _, open in
             // 收起控制层时面板若还开着，一并收起（防御：任何路径收起
             // 都不留悬空面板）
@@ -228,11 +252,152 @@ struct HomeView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(PressableButtonStyle())
+            #if BLUETOOTH_KEYS_ENABLED
+            // 车名旁蓝牙按钮（自研会话在场模型）：未连接点按自动建会话，
+            // 已验证点按弹会话状态页。状态见 bleHomeButton。
+            bleHomeButton
+            #endif
             Spacer()
             // 设置键：液态玻璃圆钮 + 44pt 命中区（v48，治点不准/点空穿透到 3D 视图）
             GlassIconButton(systemName: "gearshape") { go(.settings) }
         }
     }
+
+    // MARK: 首页蓝牙按钮（自研会话在场模型）
+
+    /// 车名旁的蓝牙按钮，状态分四档：未连接（灰）/ 连接中（白）/
+    /// 等待配对（琥珀）/ 已验证·已放行（绿）。
+    /// 未连接时点按自动走「扫描→连接→配对→已验证会话」；已验证或连接中
+    /// 时点按弹出会话状态页（可断开、可开启常驻）。
+    /// 会话在场 = 钥匙在场：会话保持时拉门即开，不发解锁指令。
+    #if BLUETOOTH_KEYS_ENABLED
+    private var bleHomeButton: some View {
+        Button(action: bleButtonTapped) {
+            HStack(spacing: 5) {
+                Image(systemName: "bluetooth")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(bleStatusText)
+                    .font(.system(size: 12, weight: .semibold))
+            }
+            .foregroundStyle(bleStatusTint)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .frostedPanel(radius: 14)
+            .contentShape(RoundedRectangle(cornerRadius: 14))
+        }
+        .buttonStyle(PressableButtonStyle())
+    }
+
+    private var bleStatusText: String {
+        if bleChannel.isConnectionVerified { return bleChannel.vehicleReleased ? "已放行" : "已验证" }
+        if bleChannel.needsPairing || bleChannel.phase == .pairing { return "等待配对" }
+        if bleChannel.running { return "连接中" }
+        return "未连接"
+    }
+
+    private var bleStatusTint: Color {
+        if bleChannel.isConnectionVerified { return Color.mint }
+        if bleChannel.needsPairing || bleChannel.phase == .pairing { return Color.amberSoft }
+        if bleChannel.running { return Color.softWhite }
+        return Color.dimText
+    }
+
+    private func bleButtonTapped() {
+        // 已验证或正在连接：弹出会话状态页（可断开、可开常驻）。
+        if bleChannel.isConnectionVerified || bleChannel.running {
+            bleSessionSheet = true
+            return
+        }
+        startBleFlow()
+    }
+
+    /// 自动建会话：有已保存的本地配置才动手；需要系统配对时先跑单次
+    /// （配对窗口与配对码都在这一轮里），配对完成后走常驻保持会话。
+    private func startBleFlow() {
+        let vin = store.session?.vin ?? ""
+        guard !vin.isEmpty,
+              let profile = DKProfileStore.authorizedProfile(vin: vin) else {
+            bleConfigAlert = true
+            return
+        }
+        if bleChannel.needsPairing {
+            bleChannel.start(expectedName: profile.bleFullName, vin: vin)
+        } else {
+            bleChannel.startDaemon(expectedName: profile.bleFullName, vin: vin)
+        }
+    }
+
+    /// 配对码横幅（与蓝牙钥匙页同款）：系统配对框弹出时用户照着输码，
+    /// 所以码出现时就挂在顶栏下面，不等人切页面。
+    private func blePairingBanner(code: String) -> some View {
+        HStack(spacing: 10) {
+            Text(code)
+                .font(.system(size: 22, weight: .bold, design: .monospaced))
+                .textSelection(.enabled)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("系统配对框弹出时输入这个")
+                    .font(.system(size: 12)).foregroundStyle(Color.softWhite)
+                if !bleChannel.pairingNonce.isEmpty {
+                    Text("新鲜数 \(bleChannel.pairingNonce)")
+                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(Color.dimText)
+                }
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Color.amberSoft.opacity(0.14), in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    /// 已验证会话的状态页：会话状态、已验证帧数、状态字、放行状态；
+    /// 提供「断开会话」与「开启常驻保持」入口。
+    private var bleSessionSheetView: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("蓝牙钥匙会话")
+                .font(.system(size: 17, weight: .semibold))
+                .foregroundStyle(Color.softWhite)
+            VStack(alignment: .leading, spacing: 6) {
+                bleSheetRow("会话", bleChannel.isConnectionVerified ? "已验证" : bleChannel.phase.title)
+                bleSheetRow("已验证帧", "\(bleChannel.verifiedFrameCount)")
+                bleSheetRow("状态字", bleChannel.lastStatusWord ?? "未收到")
+                bleSheetRow("放行", bleChannel.vehicleReleased ? "车端已放行（拉门即开）" : "车端未放行")
+            }
+            .font(.system(size: 14))
+            .foregroundStyle(Color.softWhite)
+            Text("会话在场 = 钥匙在场：会话保持时拉门即开，不发解锁指令。落锁 = 断开会话后车辆按自身超时落锁（实车观察），本页不显示「已上锁」。")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.dimText)
+            HStack(spacing: 10) {
+                if bleChannel.isConnectionVerified, !bleChannel.daemonRunning {
+                    Button("开启常驻保持") {
+                        let vin = store.session?.vin ?? ""
+                        if let profile = DKProfileStore.authorizedProfile(vin: vin) {
+                            bleChannel.startDaemon(expectedName: profile.bleFullName, vin: vin)
+                        }
+                        bleSessionSheet = false
+                    }
+                    .buttonStyle(.bordered)
+                }
+                Button("断开会话") {
+                    bleChannel.stop()
+                    bleSessionSheet = false
+                }
+                .buttonStyle(.borderedProminent)
+                Spacer()
+            }
+        }
+        .padding(20)
+        .presentationDetents([.medium])
+    }
+
+    private func bleSheetRow(_ label: String, _ value: String) -> some View {
+        HStack {
+            Text(label).foregroundStyle(Color.dimText)
+            Spacer()
+            Text(value)
+        }
+    }
+    #endif
 
     // MARK: PRO 防砖回退提示（v201）
 
