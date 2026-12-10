@@ -89,9 +89,14 @@ public struct IngeekProvisioningStatus: Sendable, Equatable {
     public let keyStatus: Int?
     public let allowsDownload: Bool
     public let message: String
-    init(_ stage: String, vin: String? = nil, keyStatus: Int? = nil, message: String, allowsDownloadOverride: Bool? = nil) {
+    /// True when the saved material came via the op 01 fallback after op 31 was
+    /// refused with business code 2017 (see PORTING_NOTES §11). The UI shows it
+    /// so the user can tell a direct 31 claim from a fallback temp key.
+    public let fallbackUsed: Bool
+    init(_ stage: String, vin: String? = nil, keyStatus: Int? = nil, message: String, allowsDownloadOverride: Bool? = nil, fallbackUsed: Bool = false) {
         self.stage = stage; vinSuffix = vin.map { String($0.suffix(4)) }; self.keyStatus = keyStatus
         allowsDownload = allowsDownloadOverride ?? (stage == "statusRead" && [1,2].contains(keyStatus ?? -1)); self.message = message
+        self.fallbackUsed = fallbackUsed
     }
 }
 
