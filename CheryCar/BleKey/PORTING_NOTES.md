@@ -1,0 +1,164 @@
+# 蓝牙重建 · 移植说明（rebuild/ble-zhilian）
+
+- 基准：`Lu6618/chery-car-app` main @ `bfb1f4f`；zhilian 方为
+  `q10283245/zhilian-car-control` @ `c26482f`（2026-12-07 开源的蓝牙钥匙实现）。
+- 原则：严格按 zhilian 文档（`docs/BLUETOOTH_KEY.md`）重建；旧蓝牙栈整删，
+  包括三处旧扩展（ta 三件套手动导入、0A/A1 VIN 回显尾巴取挑战、notify + 轮询读
+  FFF2），一律没有加回来。
+
+## 1. 删除清单
+
+- `CheryCar/BleKey/` 全目录 11 文件：BleKeyAutoConnect、BleKeyConfigBuilder、
+  BleKeyCore、BleKeyDiagnostic、BleKeyMaterialBridge、BleKeyMaterialImport、
+  BleKeyScanOnce、BleKeyService、BleKeySession、BleKeyView、IngeekKit。
+- `CheryCar/BleProbe.swift`、`CheryCar/DkProbe.swift`（旧探针；领料的 HTTP
+  `op 102/00/01/62/64` 流程随 DkProbe 一起删，不再保留）。
+- `CheryCar/IngeekBridge.h`、`.m` 与 `CheryCar/Bridging-Header.h`（整个 ObjC
+  桥接层删除；`SWIFT_OBJC_BRIDGING_HEADER` 设置已从 4 个 target 配置里去掉）。
+- `CheryCar/Views/BleKeyProbeView.swift`、`docs/blekey/`、
+  `.github/workflows/blekey-smoke.yml`。
+- `SettingsView` 的 `.bleKey` / `.bleProbe` 入口改接新页面（见 §5）。
+
+保留：`Frameworks/IngeekDK.framework` + `Ares.framework`（厂商桥接仍需）、
+`AppInfo.plist` 的 `NSBluetoothAlwaysUsageDescription`、
+`.github/workflows/ios.yml`。
+
+## 2. 移植清单
+
+### 2.1 SDK 包 → `Packages/CheryBLEKeySDK/`
+
+`sdk/chery-vehicle-sdk/apple-ble` 原样 vendoring：`Package.swift` +
+`Sources/CheryBLEKeySDK/` 下 26 个源文件，**不带 Tests**，`Package.swift`
+里的 `testTarget` 已删。swift-tools 5.9、iOS 15+、零依赖。
+含规范分片器 `IngeekBLERequestFragmenter`、严格应答重组器
+`IngeekBLEResponseAssembler`、帧定义 `IngeekBLEFrame`、串行握手
+`IngeekClassicHandshake`、领料客户端 `IngeekProvisioningClient` 等。
+本 App target 通过本地 Swift 包依赖它（见 project.pbxproj 的
+`XCLocalSwiftPackageReference`）。
+
+### 2.2 App target → `CheryCar/BleKey/`
+
+| 文件 | 来源 | 适配 |
+|---|---|---|
+| `LocalBLEConfiguration.swift` | zhilian 同名文件 | Keychain 服务名改成 `com.lu6618.cherycar.blekey.config`（用户原命名空间，不用 zhilian 的 `zhilian.ble.local-config.v1`） |
+| `SelfPairing.swift` | 同名文件 | 原样 |
+| `PairCode.swift` | 同名文件 | 原样（类型 2 公式，与旧 `BleKeyCore.pairCode` 逐字一致） |
+| `SelfKeyChannel.swift` | 同名文件 | 见 §3（P0 适配） |
+| `DigitalKeyService.swift` | 同名文件 | 会话来源改用 `CherySessionBridge`（见 §4）；`import CheryVehicleSDK` 已删 |
+| `IngeekVendorBridge.swift` | 同名文件 | 两处登录态读取改用 `CherySessionBridge`（见 §4） |
+| `PairingAttempt.swift` | 同名文件 | 原样 |
+| `PairingWatcher.swift` | 同名文件 | 原样 |
+| `SelfKeyFlowPolicy.swift` | 同名文件 | 原样 |
+| `KeyMaterialReset.swift` | 同名文件 | 原样（含 wipe 会删 `Documents/ta/`——这是 zhilian 自带的排障清理，不是旧的手动导入） |
+| `BroadcastSniffer.swift` | 同名文件 | 原样 |
+| `GATTDump.swift` | 同名文件 | 原样 |
+| `BLETrafficTap.swift` | 同名文件 | 原样 |
+| `BleProbe.swift` | zhilian 同名诊断文件 | 原样（只读信号探测；与旧的同名探针不是同一个文件） |
+| `NearbyKeeper.swift` | zhilian 同名文件 | 原样（GATTDump 与 IngeekVendorBridge 都依赖它，常驻近场扫描） |
+| `SelfPairingConfigurationStore.swift` | 同名文件 | 去掉 `VehicleBLEMetadata`（见 §4）；`expectedName` 不再接受 metadata 参数，`record(metadata:)` 已删 |
+| `VehicleShortcutError.swift` | 从 `VehicleShortcutPolicy.swift` 只抽错误类型 | 该文件其余部分依赖 CheryVehicleSDK 的 Vehicle/VehicleSnapshot，不移植 |
+| `CherySessionBridge.swift` | 新写 | 见 §4 |
+| `BleKeyView.swift` | 新写 | 见 §5 |
+| `BleKeyDiagnosticsView.swift` | 新写 | 见 §5 |
+
+**没有移植的：**
+- `VehicleBLEMetadata.swift`——依赖 CheryVehicleSDK 的 `JSON` 类型，且在本
+  移植集里只有 `SelfPairingConfigurationStore.record` / `expectedName` 的
+  metadata 参数用到。云端车辆资料自动填配置的路暂时断掉，配置只走 DKProfile
+  JSON + 已保存缓存 + 手动 `save`。以后要接回车辆列表时再补一个本地 JSON 类型。
+- `VehicleShortcutPolicy.swift` 除错误类型外的部分、zhilian 的 UI
+ （`SelfKeyView` / `DigitalKeyView` / `DigitalKeyBLEView` /
+  `IngeekVendorView`，依赖 zhilian 的 AppModel）、`CheryVehicleSDK` 整包。
+- `IngeekBLEFragmentation.swift` 与 `IngeekClassicHandshake.swift` 已在 SDK
+  包里，App target 不重复放。
+
+## 3. P0 修正（比对报告 §5 的两项，做到新实现里）
+
+1. **认证分片走规范分片器。** `SelfKeyChannel.authenticate` 原来手写切片、
+   首片写死 `0xF2`（只在恰好 2 片时与规范一致；单片也不走 `0xA1`）。
+   现改走 SDK 的 `IngeekBLERequestFragmenter.fragment(body:messageID:serial:mtu:)`
+   （单片 `0xA1`、首片 `0xF0+总数`、后续倒数），`mtu` 取
+   `peripheral.maximumWriteValueLength(for: .withResponse) + 3`（ATT MTU），
+   serial 用新增的 `frameSerial` 计数器（1 起，32767 后回 1）。
+   **行为变化**：切片大小从固定 122B 改成 MTU-9（MTU 185 时 176B）；
+   508B 满载荷从 5 片变成 3 片，首片标记随之从 `0xF5` 变成 `0xF3`。
+   无 SDK 包时回落到原作者的手动分片（`#else` 分支，仅保证可编译）。
+   会话请求（80B，`0x03/a1`）本来就是单片 `0xA1`，不动。
+2. **应答重组（宽松版）。** `SelfKeyChannel` 新增 `responseAssembler`
+   （SDK 的严格组装器）与两个入口：
+   - `tryAssemble`：通知级先过组装器——组好了交付、首片已缓存就吞下等后
+     续片；组装器拒绝（常见于 ATT 层半包）时返回 false，落到原有缓冲拼包。
+   - `deliverPacket`：缓冲拼包出口再过一次组装器；严格校验拒绝时把组装
+     器复位、按单帧原样交付，不丢包。
+   每轮连接开始（`prepareForCycle` / `reset`）清空 `pendingFrames` 时一并
+   `responseAssembler.reset()`。不校验顺序、不拒孤片：第一版只组包。
+3. **配对码连上后刷新**：zhilian 原版 `authenticate` 开头已有
+   `observePairingWindow`（配对时等 2.5 秒看车端换发的新鲜数），原样保留。
+   旧 `BleKeyConfigBuilder.autoScanned` 的「广播名后缀当原始 ID」备选口径
+   随旧栈一起删了（zhilian 明确禁止，不再提供）。
+4. **重试前清缓冲**：`prepareForCycle` / `reset` 本来就清 `pendingFrames`，
+   核实无改动；本重建没有方言重试循环（单次规范分片，无三方言穷举）。
+
+## 4. 适配点：CheryVehicleSDK 依赖
+
+zhilian 的 `DigitalKeyService` 与 `IngeekVendorBridge` 用
+`KeychainStore.loadActiveCherySession()` 拿 `Session`（`sdk` / `app` 两本
+JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新写的
+`CherySessionBridge.loadActive()`，直接读本 App 现有登录态
+（`CheryAPI.loadSession()`，Keychain 账号 `chery.session.v1`）：
+`phone` → `Session.phone`，`sdkToken` → `Session.sdkToken`，
+`dtspUserId` → `Session.dtspId`，`accessToken` → `Session.accessToken`。
+`DigitalKeyService` 两处与 `IngeekVendorBridge` 两处调用点已按此改写；
+找不到会话时返回 nil，调用方按「未登录」处理，不编造。
+
+编号提醒：zhilian 的领料操作码 `00` 初始化 / `35` 状态查询 / `31` 下载
+是 SDK 层编号；旧 DkProbe 的 HTTP `op 102/00/01/62/64` 是另一套编号，
+不要按数字对号（见比对报告 §3）。新 `DigitalKeyService` 直接调 SDK 的
+`IngeekProvisioningClient`，不再经过旧 HTTP 流。
+
+## 5. UI
+
+- `BleKeyView.swift`（新）：配置 JSON 粘贴 → 解码 DKProfile → 校验
+  VIN / 12 位后缀 / 有效期 → `DKProfileStore.saveLocal`；领料三步
+  （读账号 → 00 初始化 → 35 查询 → 31 领取）状态展示；自研通道启动 /
+  常驻 / 停止 + 阶段 + 日志。状态只分 提交 / 回执 / 已验证 三档。
+  模板 JSON 的 `exp` 取保存时起一年后的时间戳（用户可见、可改），
+  **没有引入 2100 年默认过期**；`DKProfile.exp` 必填，过期配置保存时拒绝。
+- `BleKeyDiagnosticsView.swift`（新）：信号探测、广播观察、GATT 导出、
+  配对观察、连接触发观察、GATT 抓包开关。只观察，不发控车指令。
+- `SettingsView`：`.bleKey` 接 `BleKeyView`，`.bleProbe` 接
+  `BleKeyDiagnosticsView`，标题「领证探针」改成「蓝牙诊断」。
+- 旧 UI 里的 `appId` 字面量、ta 导入入口、SDK 体检按钮等随旧栈全部删除；
+  新代码里不含任何密钥、字面量凭据与个人数据——`appId` / `companyId` /
+  `dkFingerprint` / `dkParamKey` 一律来自用户自己粘贴的 DKProfile 配置。
+
+## 6. 工程接线（project.pbxproj）
+
+- 本项目用 `PBXFileSystemSynchronizedRootGroup`（同步组）：`CheryCar/` 下
+  的 Swift 文件增删自动进编译，不用逐个加 fileRef / buildFile。
+- 新增本地 Swift 包：`XCLocalSwiftPackageReference`（相对路径
+  `Packages/CheryBLEKeySDK`）+ `XCSwiftPackageProductDependency`
+  （`CheryBLEKeySDK`），产品已加进 app target 的 Frameworks 阶段与
+  `packageProductDependencies`。
+- `CheryCar` target 的 Debug / Release 加 `BLUETOOTH_KEYS_ENABLED`
+  编译条件（`SWIFT_ACTIVE_COMPILATION_CONDITIONS`，跟现有写法一致）。
+- 删 Bridging Header 文件的同时，去掉了 4 个 target 配置里的
+  `SWIFT_OBJC_BRIDGING_HEADER` 设置（app 与 widgets 各两档）。
+- 构建走 `.github/workflows/ios.yml`（macOS runner，编无签名 IPA）。
+
+## 7. 仍需验证（未验证，不宣称已验证）
+
+- **无实车测试**：本机无 Xcode、无法本地编译，构建以 GitHub Actions
+  为准；配对、握手、会话、状态帧一律要在真车上跑过才算数。
+- **首片标记边界**：508B 满载荷现在是 3 片、首片 `0xF3`（MTU 185 时）；
+  旧实现是 5 片、首片 `0xF2`。车端到底认哪个、单片认证是否走 `0xA1`，
+  只能实车或抓包确认。
+- **切片容量**：从固定 122B 改成 MTU-9。车端是否接受 176B 单片，需实车确认。
+- **领料**：需要真实官方账号 + DKProfile 配置里的 `appId` / `companyId` /
+  `apiBase` / `apiPath` / `dkFingerprint` / `dkParamKey`（须由主人自己的
+  互操作配置提供）；`00/35/31` 与旧 HTTP `op` 编号的对应关系未实测。
+- **厂商桥接**：`IngeekVendorBridge` 是运行时适配（`NSClassFromString`），
+  以 `IngeekDK.framework` / `Ares.framework` 实际链入为准；zhilian 文档
+  里的原生逆向地址与二进制 SHA256 未用本仓库的 framework 核对过。
+- **配置有效期**：`DKProfile.exp` 由使用者维护；模板给一年，过期需重新下发。
+- **诊断日志脱敏**：诊断页的日志可能含 VIN、广播原文与报文，对外分享前检查脱敏。
