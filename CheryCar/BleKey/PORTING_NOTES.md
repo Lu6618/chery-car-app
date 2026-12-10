@@ -315,16 +315,29 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
   keyId 与官方 App 第二次抓包里 op 01 的临时钥匙 keyId **完全一致**。结论：
   服务端现在只有官方 App 创建的那把临时钥匙（24 小时有效，绑官方 App 的
   设备身份），op 31 用我们 App 的不同设备身份去领，服务端不给（2017）。
-- **回退做法（偏离 zhilian SDK 的 00→35→31-only 设计）**：`claimKey` 里 31 抛
-  `.business(2017)` 时，自动改走 op 01（`IngeekProvisioningClient.fetchTempKey`）。
-  op 01 的入参就是 targetParameters + vin（与 31 完全相同），返回的
-  df / encKey / vckInfo 与 31 的材料格式相同，由请求方设备的 RSA 公钥加密，
-  所以存法、校验（RSA 解包、载体完整性、手机号）与 31 完全一致；这是官方 App
-  每次点蓝牙标志取钥匙的路子。`request()` 的操作白名单因此加了 "01"。
-  回退只在 2017 时触发，其他业务码仍原样报错。
-- **刻意不碰 downloadAttempts**：op 01 是“新签发一把钥匙”，不是 31 的
-  “一次性下载”；`fetchTempKey` 的失败处理只写会话 stage，不写
-  downloadAttempts——一次失败的 01 不应堵死以后的 31，反之亦然。
+- **回退做法（偏离 zhilian SDK 的 00→35→31-only 设计）**：回退做在
+  `IngeekProvisioningClient.downloadAndSave` 内部，不做独立的公开入口。
+  31 抛 `.business(2017)` 时，在同一次尝试内（`recordFailure` 记账之前，
+  `downloadAttempts[vin]` 仍是 "attempting"）用**完全相同的 parameters**
+  改走 op 01 再请求一次；后续的载荷校验（vin、userid、deviceId 若有）、
+  vckInfo/df/encKey 取字段、`IngeekAuthorizedKeyImport` 校验、store.save、
+  receipt 返回全部复用同一段代码。op 01 的入参就是 targetParameters + vin
+  （与 31 完全相同，官方 App 第二次抓包实测），返回的 df / encKey /
+  vckInfo 与 31 的材料格式相同，由请求方设备的 RSA 公钥加密，所以存法、
+  校验（RSA 解包、载体完整性、手机号）与 31 完全一致；这是官方 App 每次
+  点蓝牙标志取钥匙的路子。`request()` 的操作白名单因此加了 "01"。
+  回退只在业务码 == 2017 时触发，其他错误（网络、校验失败、别的业务码）
+  保持原样抛错，不自动重试。
+- **不绕过前置检查**：回退仍在 `downloadAndSave` 的同一道关卡内，
+  freshStatus（35 新鲜状态 1/2）、`downloadAttempts[vin]` 未尝试过、
+  本机无已存材料这三项前置检查一个不少；op 01 成功后
+  `downloadAttempts[vin]` 照常记 "saved"，op 01 也失败则照常走
+  `recordFailure` 记 "rejected"——一次失败的回退不会留出第二次 31 的口子。
+- **状态文案能区分两种成功**：`IngeekProvisioningStatus` 加了
+  `fallbackUsed`，走回退成功时 saved 文案写明“31 直领被服务端拒绝
+  （业务码 2017），已改走 op 01 为本机身份新取到临时钥匙（24 小时有效）”，
+  `DigitalKeyService.claimKey` 的成功提示同样区分；回退也失败时 2017
+  的错误提示写明“31 直领与 op 01 回退均被服务端拒绝”。
 - **临时钥匙的代价**：op 01 取到的是 24 小时临时钥匙（vckInfo 窗口），与官方 App
   每次点标志重新取的同一类；过期后需重新取（后续：按 downloadedAt + 24h
   判断过期并自动重取）。31 的永久钥匙路径仍保留为首选，2017 之外不触发回退。
