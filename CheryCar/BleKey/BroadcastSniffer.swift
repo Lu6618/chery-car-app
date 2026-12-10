@@ -3,6 +3,14 @@
 import Foundation
 import CoreBluetooth
 
+/// 扫描到的车机广播名（CHR + 12 位十六进制后缀），只取名字和信号，
+/// 不推导原始 ID、不连接。点选它只能填广播名，不能反推原始 BLE ID。
+struct NamedBroadcast: Identifiable, Equatable {
+    let name: String
+    let rssi: Int
+    var id: String { name }
+}
+
 /// 车端广播采样。只被动接收，不连接、不配对、不读写任何特征。
 ///
 /// 存在的理由：官方 SDK 里有一整条 `startReceivePairCodeAdvertisement` →
@@ -17,9 +25,12 @@ final class BroadcastSniffer: NSObject, CBCentralManagerDelegate {
 
     static let shared = BroadcastSniffer()
 
-    private enum Mode { case report, probe }
+    private enum Mode { case report, probe, names }
     private var mode: Mode = .report
     private var probeBest: (rssi: Int, data: Data, name: String)?
+    /// names 模式每轮扫到的广播名 → 最强信号，只收 CHR + 12 位十六进制。
+    private var namesBest: [String: Int] = [:]
+    private var namesCompletion: (([NamedBroadcast], String?) -> Void)?
     /// 这一轮扫到的所有不同报文（最多 4 种），给「对表」页原样列出来。
     ///
     /// 必须全留：车端在空闲时会发一种只有厂商标识、后面全 0 的短包
@@ -61,6 +72,8 @@ final class BroadcastSniffer: NSObject, CBCentralManagerDelegate {
         pairingConfiguration = nil
         probeBest = nil
         probeCompletion = nil
+        namesBest = [:]
+        namesCompletion = nil
         self.completion = completion
         order = []
         names = [:]
@@ -93,6 +106,33 @@ final class BroadcastSniffer: NSObject, CBCentralManagerDelegate {
         probeSeen = []
         self.completion = nil
         probeCompletion = completion
+        namesBest = [:]
+        namesCompletion = nil
+        startedAt = Date()
+        central?.stopScan()
+        central = CBCentralManager(
+            delegate: self,
+            queue: .main,
+            options: [CBCentralManagerOptionShowPowerAlertKey: false]
+        )
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: false) { [weak self] _ in
+            self?.stop(note: nil)
+        }
+    }
+
+    /// 只扫广播名：约 10 秒，列出附近 CHR + 12 位十六进制的车机广播
+    /// （带最强信号），供界面点选填入草稿。只取名字，不推导原始 ID、
+    /// 不连接、不读写。扫不到返回空数组；蓝牙未开时 note 带原因。
+    func scanNames(seconds: TimeInterval = 10, completion: @escaping ([NamedBroadcast], String?) -> Void) {
+        guard !finished else { return }
+        mode = .names
+        pairingConfiguration = nil
+        probeBest = nil
+        probeCompletion = nil
+        self.completion = nil
+        namesBest = [:]
+        namesCompletion = completion
         startedAt = Date()
         central?.stopScan()
         central = CBCentralManager(
@@ -130,6 +170,20 @@ final class BroadcastSniffer: NSObject, CBCentralManagerDelegate {
         let manufacturer = (advertisementData[CBAdvertisementDataManufacturerDataKey] as? Data) ?? Data()
         let rssi = RSSI.intValue
         guard rssi != 127 else { return }
+
+        if mode == .names {
+            // 只收 CHR + 12 位十六进制的广播名；近场兜底不要，免得把
+            // 别的设备当成车填进配置。
+            let upper = name.uppercased()
+            guard upper.hasPrefix("CHR"), upper.count == 15,
+                  upper.dropFirst(3).allSatisfy({ $0.isASCII && $0.isHexDigit }) else { return }
+            if let best = namesBest[upper] {
+                if rssi > best { namesBest[upper] = rssi }
+            } else {
+                namesBest[upper] = rssi
+            }
+            return
+        }
 
         let upper = name.uppercased()
         let looksLikeCar = upper.hasPrefix("CHR")
@@ -192,6 +246,16 @@ final class BroadcastSniffer: NSObject, CBCentralManagerDelegate {
         timer = nil
         central?.stopScan()
         central = nil
+
+        if mode == .names {
+            let list = namesBest.map { NamedBroadcast(name: $0.key, rssi: $0.value) }
+                .sorted { $0.rssi > $1.rssi }
+            namesCompletion?(list, note)
+            namesCompletion = nil
+            namesBest = [:]
+            finished = false
+            return
+        }
 
         if mode == .probe {
             let best = probeBest
