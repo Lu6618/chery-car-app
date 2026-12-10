@@ -231,15 +231,20 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
 
 - **按钮**：蓝牙钥匙页「从服务端拉取互操作配置」，在「从云端车辆资料填入」
   旁边。只改草稿，不自动保存；点「保存配置」后才进钥匙串。
-- **端点**：`GET /web/car-service/ble-authorized/getAuthorizedRecordStatus`，
+- **端点 1**：`GET /web/car-service/ble-authorized/getAuthorizedRecordStatus`，
   挂在 consumer 域名（mobile-consumer-sapp）下，走
   `CheryAPI.fetchBleAuthorizedRecordStatus`：明文段（vin）→ 加密段（vin）→
   加密段（phone，换参数重试，一次只带一种身份参数）。返回 data 字典原文；
   data 不是字典时返回整个顶层信封。失败抛最后一段带服务端原文的 APIError。
-- **端点不确定含配置**：官方 App 里这四个接口是授权记录管理（增/删/查状态/
-  按手机号更新 accountId），配置下发的确切接口尚未定位；本次就是实测
-  getAuthorizedRecordStatus 的返回体里有没有六项。六项一项都没命中时，页面
-  只显示返回的顶层 key 名（不显示值），并提示下一步是手机抓包。
+- **端点 2 已排除（2026-12-10 夜，抓包证实）**：`GET /web/chery/car-service/v2/car-manage/vehicleType/config`
+  曾是 Dart 二进制里除 ble-authorized 外唯一的配置类端点，按钮一度改成
+  依次试两个接口；用户当晚的 Loon 抓包证实官方 App 调它返回的是充电配置
+  （vin、oilConsume、chargeSignal*、chargeStatusConfig），无六项字段。
+  相关代码（`fetchVehicleTypeConfig`、按钮的第二次尝试）已全部删掉，不再试。
+- **端点不确定含配置**：官方 App 里 ble-authorized 四个接口是授权记录管理
+  （增/删/查状态/按手机号更新 accountId），配置下发的确切接口尚未定位；
+  Dart 二进制里也再无其他配置类端点。若该接口不含六项，下一步是手机
+  抓包（见后备路线），而不是继续猜接口。
 - **键名容错**：appId/appID、companyId/companyID、apiBase/baseUrl/url、
   apiPath/path、dkFingerprint/fingerprint、dkParamKey/paramKey/secretKey；
   顶层找不到时再往下一层字典找一层。
@@ -251,3 +256,49 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
 - **已知不确定**：本仓库车辆列表路径是 /web/chery/car-service/v2/...，而
   官方 App 的 ble-authorized 路径是 /web/car-service/...（无 /chery/ 段）；
   若该端点在 consumer 域名上 404，/web/chery/ 变体是下一个候选。
+- **类型 1 仍未解（2026-12-10 夜复核）**：zhilian 全库、旧代码、官方
+  IngeekDK 二进制里都没有 bleNameType=1 的命名规则定义，只有类型 2
+  （SHA-256 派生后缀）是已恢复的方案；厂商 SDK 只把 bleNameType 当参数
+  透传，不在二进制里解释它。决定性实验仍是车边扫描：扫到的后缀若等于
+  88FE9CA0BE65（原始 ID 的 SHA-256 派生），就把类型改成 2 再保存；是别
+  的值再想办法。没扫出来之前不放宽校验，不猜类型 1 的算法。
+
+## 10. 六项做成模板默认值（2026-12-10 夜，用户决定：做成默认配置，一键可用）
+
+- **决定**：六项作为「填入模板」的默认值写进草稿（可见、可改），不再留空。
+  云端填入只补车辆字段，不动六项；「从服务端拉取互操作配置」按钮保留，
+  若接口返回六项则覆盖默认值。分享出去的 IPA：别人登录后点「填入模板」
+  →「从云端车辆资料填入」→保存→领料（00/35/31）→首页蓝牙按钮连接。
+- **六项的来源（2026-12-10 夜，两份 Loon 抓包 + 二进制证实）**：
+  - appId `cb54653a1e3d6f6e`：op 110 明文 publicData、App 二进制字面量、
+    旧代码 DkProbe 三重证实；旧的 fallback appId `9b1668a095ad05c7` 在官方
+    二进制里 0 次，是作者调试值，不用。
+  - companyId `001014006`：IngeekDK 二进制字面量 + zhilian fallback 双证实。
+  - apiBase `https://cloudrivechery.mychery.com`、apiPath
+    `/cheryAppData/DKtrans/business`：官方 App 点蓝牙标志后实调的 DKtrans
+    通道（不是 mobile-consumer）；SDK fallbackAPIPath 亦同。
+  - dkParamKey：旧代码 DkProbe 的 16 位 ASCII aesKey（base64 存模板），
+    AES-128-CBC 零 IV、PKCS7，已用两份抓包验证可解密全部 DKtrans 报文
+    （op 04/96/01/110/102 的 parameters 与 resData）。它已在用户公开仓库
+    main 分支里，不当作秘密。
+  - dkFingerprint：候选值 = 官方 App 叶签名证书 SHA-1
+    `11be9804df01ae44c02bf434ce9278e26728945d`（Apple 通用 App Store 签名证书）。
+    iOS 抓包参数里本无 sign 字段，服务端在 iOS 上可能不校验它；若 op 00
+    因此被拒，下一步是按旧代码的 8 字段形态去掉 sign（改 SDK 的 op 00 入参），
+    而不是换一个猜来的指纹。
+- **DKtrans 操作码（厂商 SDK 的，点蓝牙标志即发，车不在身边也会发）**：
+  op 04 = 按 VIN 查状态（返回 {"status":0}）；op 96 = 取车型
+  （{"vehicleModel":"M1E","vin":…}）；op 110 = 报 appId；op 102 = 空；
+  op 01 = 上报设备身份（deviceId / teeUUID=RSA 公钥 / taUUID）换钥匙材料，
+  返回 keyId + INGEEK 头 encKey（RSA 加密，只能由本机私钥解）+ vckInfo
+  （24 小时有效期）。keyId 按会话签发、每次点标志都换（两次抓包不同），
+  不进配置；自研领料走另一套 op 00→35→31。
+- **类型 1 与领料解耦（已确认）**：`DigitalKeyService.resolve` 只校验
+  六项 + exp，不校验 bleNameType，所以类型 1 的车也能领料（00/35/31）。
+  类型 1 只卡在配对路径（`SelfPairingConfigurationStore` 的 validateProfile /
+  validateCloud / derivedName 只接受 2）。领料可在手机上先测；蓝牙连接
+  仍需车边扫描决定性实验（见 §9 末），没扫出来之前不放宽校验。
+- **安全性说明**：六项是全车通用的固定互操作常量，不是个人凭据。
+  真正的钥匙材料仍按账号+设备+车辆现取（op 01/31 返回的 encKey 由本机
+  RSA 私钥解，keyId 按会话签发、24 小时过期）；没有登录会话和车辆授权，
+  光有六项连不上任何车。
