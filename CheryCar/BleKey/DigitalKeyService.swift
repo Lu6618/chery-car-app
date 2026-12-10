@@ -274,24 +274,16 @@ public final class DigitalKeyService: ObservableObject {
         do {
             let identity = try identity()
             let store = try IngeekAuthorizedKeyStore(namespace: DigitalKeyConstants.authorizedNamespace)
-            do {
-                let receipt = try await client.downloadAndSave(vin: vin, identity: identity, store: store)
-                hasMaterial = true
-                let status = await client.status()
-                apply(status)
-                step = .saved
-                message = "✅ 钥匙材料已下载并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
-            } catch IngeekProvisioningError.business(2017) {
-                // 31 被服务端拒绝（2017）：服务端那把钥匙是官方 App 的临时钥匙，
-                // 绑的是官方 App 的设备身份，领不到。改走 op 01，给本机身份新取
-                // 一把 24 小时临时钥匙（见 PORTING_NOTES §11）。
-                let receipt = try await client.fetchTempKey(vin: vin, identity: identity, store: store)
-                hasMaterial = true
-                let status = await client.status()
-                apply(status)
-                step = .saved
-                message = "✅ 31 被服务端拒绝（2017），已改走 01 取到临时钥匙并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)，24 小时有效）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
-            }
+            let receipt = try await client.downloadAndSave(vin: vin, identity: identity, store: store)
+            hasMaterial = true
+            let status = await client.status()
+            apply(status)
+            step = .saved
+            // downloadAndSave 内部已处理回退：31 被 2017 拒绝时自动改走 op 01
+            // （见 PORTING_NOTES §11），status.fallbackUsed 区分两种成功路径。
+            message = status.fallbackUsed
+                ? "✅ 31 被服务端拒绝（业务码 2017），已改走 op 01 为本机身份新取到临时钥匙（24 小时有效），材料已下载并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
+                : "✅ 钥匙材料已下载并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
         } catch {
             message = Self.explain(error)
         }
@@ -317,7 +309,11 @@ public final class DigitalKeyService: ObservableObject {
         if let value = error as? IngeekProvisioningError {
             switch value {
             case .http(let code): return "钥匙服务 HTTP \(code)。"
-            case .business(let code): return "钥匙服务业务码 \(code)（可能是登录态失效，回主界面刷新车辆列表后再试）。"
+            case .business(let code):
+                // 2017：31 直领被拒后，downloadAndSave 已在同一次尝试内自动改走
+                // op 01 再试过一次（见 PORTING_NOTES §11），到这里说明回退也失败了。
+                if code == 2017 { return "钥匙服务业务码 2017：31 直领与 op 01 回退均被服务端拒绝。请先清理开通会话，再回主界面刷新车辆列表后重试。" }
+                return "钥匙服务业务码 \(code)（可能是登录态失效，回主界面刷新车辆列表后再试）。"
             case .transport: return "网络请求失败，检查网络后重试。"
             case .invalidVIN: return "VIN 不合法。"
             case .alreadyAttempted: return "这台车在本机已有领取记录，不会重复领取。"
