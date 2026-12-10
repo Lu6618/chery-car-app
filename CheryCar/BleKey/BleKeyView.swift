@@ -16,6 +16,10 @@ struct BleKeyView: View {
     @State private var json = ""
     @State private var configNote = ""
     @State private var savedProfile: DKProfile?
+    @State private var fillingCloud = false
+    @State private var scanning = false
+    @State private var scanResults: [NamedBroadcast] = []
+    @State private var scanNote = ""
 
     var body: some View {
         ScrollView {
@@ -97,6 +101,34 @@ struct BleKeyView: View {
                     .buttonStyle(.borderedProminent)
                 Spacer()
             }
+            HStack(spacing: 10) {
+                Button(fillingCloud ? "正在拉取…" : "从云端车辆资料填入") { fillFromCloud() }
+                    .buttonStyle(.bordered)
+                    .disabled(fillingCloud || vin.isEmpty)
+                Button(scanning ? "正在扫描…" : "扫描附近车机") { scanNearbyCars() }
+                    .buttonStyle(.bordered)
+                    .disabled(scanning)
+                Spacer()
+            }
+            if !scanNote.isEmpty {
+                Text(scanNote).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if !scanResults.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(scanResults) { item in
+                        Button {
+                            pickScanned(item)
+                        } label: {
+                            HStack {
+                                Text(item.name).font(.system(size: 12, design: .monospaced))
+                                Spacer()
+                                Text("\(item.rssi) dBm").font(.system(size: 11)).foregroundStyle(.secondary)
+                            }
+                        }
+                        .buttonStyle(.bordered)
+                    }
+                }
+            }
             if let p = savedProfile {
                 Text("已保存：\(p.bleFullName)　有效期至 \(expiryText(p.exp))\(p.needsRenew ? "（快过期）" : "")")
                     .font(.system(size: 11)).foregroundStyle(p.needsRenew ? .orange : .secondary)
@@ -162,6 +194,125 @@ struct BleKeyView: View {
         if savedProfile == nil, let data = json.data(using: .utf8) {
             savedProfile = try? JSONDecoder().decode(DKProfile.self, from: data)
         }
+    }
+
+    // MARK: - ①a 自动填入（只改草稿，不保存）
+
+    /// 当前草稿解成 DKProfile；解不开就从模板起一份，保证自动填总有地方写。
+    private func draftProfile() -> DKProfile? {
+        if let data = json.data(using: .utf8),
+           let profile = try? JSONDecoder().decode(DKProfile.self, from: data) {
+            return profile
+        }
+        guard let data = templateJSON().data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(DKProfile.self, from: data)
+    }
+
+    private func applyDraft(_ profile: DKProfile, note: String) {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .withoutEscapingSlashes]
+        guard let data = try? encoder.encode(profile),
+              let text = String(data: data, encoding: .utf8) else { return }
+        json = text
+        configNote = note
+    }
+
+    /// 从云端车辆资料填入：拉一次车辆列表原始条目，用本地
+    /// VehicleBLEMetadata 解析本车行的蓝牙字段，写进草稿。
+    /// 车辆列表里没有服务地址、AppId、应用指纹、请求密钥，那几项
+    /// 永远填不出来，仍需手填；云端没返回原始 ID 时后缀也填不了。
+    private func fillFromCloud() {
+        guard let session = CheryAPI.loadSession() else {
+            configNote = "本机没有登录态，先回主界面登录。"
+            return
+        }
+        guard !vin.isEmpty else {
+            configNote = "没有当前车辆 VIN，先回主界面刷新一次车辆列表。"
+            return
+        }
+        fillingCloud = true
+        Task { @MainActor in
+            defer { fillingCloud = false }
+            do {
+                let rows = try await CheryAPI.vehicleListRaw(session)
+                guard var profile = draftProfile() else {
+                    configNote = "草稿解析失败，先点「填入模板」再试。"
+                    return
+                }
+                guard let meta = VehicleBLEMetadata(rows: rows, expectedVIN: vin) else {
+                    configNote = "云端车辆资料里没有本车的蓝牙字段（原始 BLE ID、配对类型、名称类型、车型都没返回），仍需手填。"
+                    return
+                }
+                var filled: [String] = []
+                var still: [String] = []
+                profile.vin = meta.vin
+                if let model = meta.modelCode {
+                    profile.model = model
+                    filled.append("车型")
+                }
+                if let raw = meta.rawIdentifier {
+                    profile.rawBLEIdentifier = raw
+                    filled.append("原始 BLE ID")
+                    if meta.bleNameType == 2 {
+                        profile.blePrefix = "CHR"
+                        profile.bleSuffix = SelfKeyTarget.derivedSuffix(forRaw: raw)
+                        filled.append("广播名后缀")
+                    } else {
+                        still.append("广播名后缀（名称类型不是 2，无法从原始 ID 派生）")
+                    }
+                } else {
+                    still.append("原始 BLE ID（云端没有返回）")
+                    still.append("广播名后缀")
+                }
+                if let type = meta.pairCodeType {
+                    profile.pairCodeType = type
+                    filled.append("配对码类型")
+                }
+                if let type = meta.bleNameType {
+                    profile.bleNameType = type
+                    filled.append("名称类型")
+                }
+                still.append(contentsOf: ["应用指纹", "请求密钥", "服务地址/AppId"])
+                let filledText = filled.isEmpty ? "无" : filled.joined(separator: "、")
+                applyDraft(profile, note: "已自动填：\(filledText)。仍需手填：\(still.joined(separator: "、"))。检查无误后点「保存配置」。")
+            } catch {
+                configNote = "车辆资料拉取失败：\(error.localizedDescription)"
+            }
+        }
+    }
+
+    /// 扫描附近车机：约 10 秒，列出 CHR + 12 位十六进制的广播名。
+    /// 扫不到不假装扫到；点选只填广播名，不推导原始 ID。
+    private func scanNearbyCars() {
+        scanning = true
+        scanResults = []
+        scanNote = ""
+        BroadcastSniffer.shared.scanNames(seconds: 10) { results, note in
+            scanning = false
+            if let note {
+                scanNote = note
+                scanResults = []
+                return
+            }
+            if results.isEmpty {
+                scanNote = "附近没扫到车机广播，靠近车再试。"
+                return
+            }
+            scanResults = results
+            scanNote = "扫到 \(results.count) 台，点一个把广播名填进草稿（只填名字，不推导原始 ID）。"
+        }
+    }
+
+    private func pickScanned(_ item: NamedBroadcast) {
+        guard var profile = draftProfile() else {
+            configNote = "草稿解析失败，先点「填入模板」再试。"
+            return
+        }
+        profile.blePrefix = "CHR"
+        profile.bleSuffix = String(item.name.dropFirst(3))
+        scanResults = []
+        scanNote = ""
+        applyDraft(profile, note: "已填入广播名 \(item.name)（\(item.rssi) dBm）。原始 BLE ID 不能从广播名反推，仍以互操作配置为准。")
     }
 
     // MARK: - ② 领料
