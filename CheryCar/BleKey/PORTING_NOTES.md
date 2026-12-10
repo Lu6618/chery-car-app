@@ -58,14 +58,16 @@
 | `SelfPairingConfigurationStore.swift` | 同名文件 | 去掉 `VehicleBLEMetadata`（见 §4）；`expectedName` 不再接受 metadata 参数，`record(metadata:)` 已删；`expectedName` 内原 `if let metadata, canonicalVIN(metadata.vin) != vin` 云端 VIN 交叉校验随 metadata 参数一起去掉（2026-12-10 构建 2 报错 `cannot find 'metadata' in scope` 后删，VIN 仍由 `canonicalVIN` + profile/缓存校验） |
 | `VehicleShortcutError.swift` | 从 `VehicleShortcutPolicy.swift` 只抽错误类型 | 该文件其余部分依赖 CheryVehicleSDK 的 Vehicle/VehicleSnapshot，不移植 |
 | `CherySessionBridge.swift` | 新写 | 见 §4 |
+| `VehicleBLEMetadata.swift` | 新写（2026-12-10 自动化补回） | 本地 JSON 类型，不依赖 CheryVehicleSDK；解析车辆列表原始条目（`CheryAPI.vehicleListRaw`）里的 bleMac/rawBLEIdentifier、pairCodeType、bleNameType、modelCode/customerData，语义与 zhilian 原版一致（只认当前 VIN、来源冲突作废、至少一个蓝牙字段）；只给 BleKeyView 的「从云端车辆资料填入」用 |
 | `BleKeyView.swift` | 新写 | 见 §5 |
 | `BleKeyDiagnosticsView.swift` | 新写 | 见 §5 |
 
 **没有移植的：**
-- `VehicleBLEMetadata.swift`——依赖 CheryVehicleSDK 的 `JSON` 类型，且在本
-  移植集里只有 `SelfPairingConfigurationStore.record` / `expectedName` 的
-  metadata 参数用到。云端车辆资料自动填配置的路暂时断掉，配置只走 DKProfile
-  JSON + 已保存缓存 + 手动 `save`。以后要接回车辆列表时再补一个本地 JSON 类型。
+- `VehicleBLEMetadata.swift` 的 zhilian 原版（依赖 CheryVehicleSDK 的
+  `JSON` 类型）没有原样搬；2026-12-10 已用本地 `[String: Any]` 类型
+  补回（`CheryCar/BleKey/VehicleBLEMetadata.swift`，见 §5 自动填入），
+  云端车辆资料自动填配置的路已接回——但只填车辆列表实际返回的字段，
+  服务地址、AppId、应用指纹、请求密钥车辆列表里没有，仍需手填。
 - `VehicleShortcutPolicy.swift` 除错误类型外的部分、zhilian 的 UI
  （`SelfKeyView` / `DigitalKeyView` / `DigitalKeyBLEView` /
   `IngeekVendorView`，依赖 zhilian 的 AppModel）、`CheryVehicleSDK` 整包。
@@ -124,6 +126,21 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
   常驻 / 停止 + 阶段 + 日志。状态只分 提交 / 回执 / 已验证 三档。
   模板 JSON 的 `exp` 取保存时起一年后的时间戳（用户可见、可改），
   **没有引入 2100 年默认过期**；`DKProfile.exp` 必填，过期配置保存时拒绝。
+- `BleKeyView.swift` 的自动填入（2026-12-10，**只改草稿，不保存**，
+  仍由用户点「保存配置」落盘）：
+  - 「从云端车辆资料填入」：拉一次 `CheryAPI.vehicleListRaw`，用本地
+    `VehicleBLEMetadata` 解析本车行的 bleMac/rawBLEIdentifier、
+    pairCodeType、bleNameType、modelCode/customerData，写进草稿 JSON。
+    能填：VIN、车型、原始 BLE ID、配对码类型、名称类型；原始 ID +
+    名称类型 2 时按 SHA256 派生 bleSuffix（blePrefix CHR）。
+    填完在提示里写清实际填了什么、仍需手填什么。仍需手填：
+    appId/companyId/apiBase/apiPath/dkFingerprint/dkParamKey（车辆列表
+    里没有）；云端没返回原始 ID 时后缀也填不了。只认当前 VIN 的行，
+    找不到该车不替用户挑另一辆。
+  - 「扫描附近车机」：`BroadcastSniffer.scanNames` 扫约 10 秒，列出
+    CHR + 12 位十六进制的广播名（带最强 RSSI），点选填 blePrefix /
+    bleSuffix。明确不推导 rawBLEIdentifier；扫不到显示「附近没扫到
+    车机广播，靠近车再试」，不假装扫到。
 - `BleKeyDiagnosticsView.swift`（新）：信号探测、广播观察、GATT 导出、
   配对观察、连接触发观察、GATT 抓包开关。只观察，不发控车指令。
 - `SettingsView`：`.bleKey` 接 `BleKeyView`，`.bleProbe` 接
@@ -161,4 +178,12 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
   以 `IngeekDK.framework` / `Ares.framework` 实际链入为准；zhilian 文档
   里的原生逆向地址与二进制 SHA256 未用本仓库的 framework 核对过。
 - **配置有效期**：`DKProfile.exp` 由使用者维护；模板给一年，过期需重新下发。
+- **云端自动填入**：车辆列表实际是否返回 bleMac / rawBLEIdentifier /
+  pairCodeType / bleNameType 未实测——取决于官方接口；没返回时按钮会
+  如实提示「没有本车的蓝牙字段」，不编造。派生后缀（SHA256 前 6 字节）
+  与 `SelfKeyTarget` 的校验口径一致，但云端返回的原始 ID 本身是否
+  就是车端认的那一个，只能实车确认。
+- **扫描点选**：未实测——附近广播名是否确为 CHR + 12 位十六进制、
+  RSSI 排序、多台车同时在场时点选是否唯一。点选只填名字，不碰
+  原始 ID 与配对参数。
 - **诊断日志脱敏**：诊断页的日志可能含 VIN、广播原文与报文，对外分享前检查脱敏。
