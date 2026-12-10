@@ -689,6 +689,11 @@ final class SelfKeyChannel: NSObject, ObservableObject {
     /// Only status frames whose CMAC was verified; diagnostic fallback decodes
     /// must not make the user-facing connection appear confirmed.
     @Published private(set) var verifiedFrameCount = 0
+    /// 车端状态字解析结果（只对 CMAC 已验证的明文帧解析，见 parseStatusWord）：
+    /// 状态字第 3 个字节为放行位，0x04 = 车端已放行。只解析、不据此宣称车已开锁。
+    @Published private(set) var vehicleReleased = false
+    /// 最近一次解析到的状态字原文（十六进制，如 10010411），未解析到时为 nil。
+    @Published private(set) var lastStatusWord: String?
     @Published private(set) var lines: [String] = []
     @Published private(set) var running = false
 
@@ -1320,6 +1325,8 @@ final class SelfKeyChannel: NSObject, ObservableObject {
         candidateAdvertisements = [:]
         sessionEstablished = false
         verifiedFrameCount = 0
+        vehicleReleased = false
+        lastStatusWord = nil
         sessionKey = nil
         sessionCounter = nil
         cracker = nil
@@ -1383,6 +1390,8 @@ final class SelfKeyChannel: NSObject, ObservableObject {
         frameCount = 0
         verifiedFrameCount = 0
         sessionEstablished = false
+        vehicleReleased = false
+        lastStatusWord = nil
         buffer = Data()
         candidates = [:]
         candidateAdvertisements = [:]
@@ -2297,7 +2306,10 @@ final class SelfKeyChannel: NSObject, ObservableObject {
         note += "\n    密文 \(frame.payload.dkHex)"
         if let cracker {
             if let plain = cracker.open(frame.payload) {
-                if cracker.lastFrameVerified { verifiedFrameCount += 1 }
+                if cracker.lastFrameVerified {
+                    verifiedFrameCount += 1
+                    parseStatusWord(plain)
+                }
                 note += "\n    ✓ 命中算法 \(cracker.winner ?? "?")"
                 note += "\n    明文 \(plain.dkHex)"
                 if let described = cracker.describe(plain) { note += "\n    \(described)" }
@@ -2306,6 +2318,25 @@ final class SelfKeyChannel: NSObject, ObservableObject {
             }
         }
         log(note)
+    }
+
+    /// 车端状态字解析（与厂商路径同口径，见 IngeekVendorBridge.parseStatusFrame）：
+    /// 取明文 data[statusOffset ..< statusOffset+statusLength]，位置随 DKProfile
+    /// 下发（默认 offset 8、length 4）；第 3 个字节为放行位，0x04 = 车端已放行。
+    /// 只解析、不据此宣称车已开锁——放行是车端事件（拉门/按启动键）触发的状态。
+    /// 只对 CMAC 已验证的明文调用（调用方保证）。
+    private func parseStatusWord(_ plain: Data) {
+        let profile = DKProfileStore.authorizedProfile(vin: vehicleVIN)
+        let offset = profile?.statusOffset ?? 8
+        let length = max(1, profile?.statusLength ?? 4)
+        guard offset >= 0, offset + length <= plain.count else { return }
+        let word = Array(plain[offset..<(offset + length)])
+        let hex = word.map { String(format: "%02x", $0) }.joined()
+        guard hex != lastStatusWord else { return }
+        lastStatusWord = hex
+        let flag = word.count > 2 ? word[2] : 0
+        vehicleReleased = (flag == 0x04)
+        log("· 车端状态字 \(hex)（\(flag == 0x04 ? "车端已放行" : "车端未放行")）")
     }
 }
 
@@ -3084,6 +3115,8 @@ extension SelfKeyChannel: CBCentralManagerDelegate {
         // A fast system reconnect must not inherit the previous connection's
         // authenticated-state indicator before a new frame is verified.
         verifiedFrameCount = 0
+        // 链路已断：放行状态随会话失效，不再宣称。
+        vehicleReleased = false
         writeReceipts.reset()
         bareWriteInFlight = false
         deferredPairCodeReason = nil
