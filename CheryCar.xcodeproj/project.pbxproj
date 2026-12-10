@@ -100,6 +100,7 @@
 			);
 			dependencies = (
 				BB00000000000000000000D2 /* PBXTargetDependency */,
+				64CDDC3E3ECEAF3C76A182C2 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				AA0000000000000000000002 /* CheryCar */,
@@ -248,6 +249,14 @@
 			remoteGlobalIDString = BB00000000000000000000C1;
 			remoteInfo = CheryCarWidgets;
 		};
+
+		C5B3478AD52EB4E9938534BB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = BA55FFD92F03267AAC059809 /* CheryBLEKeySDK */;
+			proxyType = 1;
+			remoteGlobalIDString = 4D4A2A55ED054BE766C8DDF2;
+			remoteInfo = CheryBLEKeySDK;
+		};
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXCopyFilesBuildPhase section */
@@ -281,6 +290,11 @@
 			isa = PBXTargetDependency;
 			target = BB00000000000000000000C1 /* CheryCarWidgets */;
 			targetProxy = BB00000000000000000000D1 /* PBXContainerItemProxy */;
+		};
+
+		64CDDC3E3ECEAF3C76A182C2 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			targetProxy = C5B3478AD52EB4E9938534BB /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
