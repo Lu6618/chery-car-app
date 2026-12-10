@@ -603,6 +603,61 @@ enum CheryAPI {
         return try await fetchVehicleListOfficialEnc(sess.accessToken)
     }
 
+    /// 蓝牙钥匙用（实验性实测，2026-12-10）：查蓝牙授权记录状态。
+    ///
+    /// 端点是官方 App Dart 侧的相对路径
+    /// /web/car-service/ble-authorized/getAuthorizedRecordStatus，
+    /// 挂在 consumer 域名下；官方 App 里这四个接口是授权记录管理，
+    /// 返回体里是否含互操作配置字段未实测——本次就是实测它。
+    /// 走三段兜底：明文段（vin）→ 加密段（vin）→ 加密段（phone，
+    /// 换参数重试，一次只带一种身份参数）。返回 data 字典原文；
+    /// data 不是字典时返回整个顶层信封。失败抛最后一段带服务端
+    /// 原文的 APIError。
+    static func fetchBleAuthorizedRecordStatus(_ sess: Session) async throws -> [String: Any] {
+        var lastError: Error?
+        do {
+            return try await bleAuthorizedRecordStatusPlain(vin: sess.vin, accessToken: sess.accessToken)
+        } catch let e { lastError = e }
+        do {
+            return try await bleAuthorizedRecordStatusEnc(identity: (K.vin, sess.vin), accessToken: sess.accessToken)
+        } catch let e { lastError = e }
+        if !sess.phone.isEmpty {
+            do {
+                return try await bleAuthorizedRecordStatusEnc(identity: (K.phone, sess.phone), accessToken: sess.accessToken)
+            } catch let e { lastError = e }
+        }
+        throw lastError ?? APIError(message: "蓝牙授权记录状态获取失败")
+    }
+
+    /// getAuthorizedRecordStatus 响应 data → 字典原文；data 不是
+    /// 字典时返回整个顶层信封（让调用方自己看顶层 key）。
+    private static func bleAuthorizedRecordStatusData(from json: [String: Any]) -> [String: Any] {
+        if let d = json[K.dataKey] as? [String: Any] { return d }
+        return json
+    }
+
+    /// getAuthorizedRecordStatus 明文段：GET <path>?vin=…&
+    /// access_token=…&terminal=3，明文头组（与车辆列表明文段同口径）。
+    private static func bleAuthorizedRecordStatusPlain(vin: String, accessToken: String) async throws -> [String: Any] {
+        let r = try await http("\(consumer)\(K.bleAuthorizedRecordStatusPath)?\(K.vin)=\(consumerQuote(vin))&\(K.accessTokenEq)\(consumerQuote(accessToken))\(K.terminalSuffix)",
+                               method: "GET", headers: officialPlainHeaders, body: nil)
+        guard r.status == 200, let json = r.json, is200(json[K.status]) else {
+            throw APIError(message: "蓝牙授权记录状态获取失败 HTTP \(r.status): \(short(r.text))")
+        }
+        return bleAuthorizedRecordStatusData(from: json)
+    }
+
+    /// getAuthorizedRecordStatus 加密段：查询串明文整体加密作
+    /// encryptParam（与车辆列表加密段同口径）；identity 一次只带
+    /// 一种身份参数（vin 或 phone），不一次发两种。
+    private static func bleAuthorizedRecordStatusEnc(identity: (String, String), accessToken: String) async throws -> [String: Any] {
+        let q = "\(identity.0)=\(identity.1)&\(K.accessTokenEq)\(accessToken)\(K.terminalSuffix)"
+        let json = try await officialEncCall(consumer, K.bleAuthorizedRecordStatusPath, method: "GET",
+                                             queryPlain: q, bodyPairs: nil,
+                                             step: "蓝牙授权记录状态获取（加密段）")
+        return bleAuthorizedRecordStatusData(from: json)
+    }
+
     /// 发码（v195 自 v194 移植；v254 传输形态按官方抓包
     /// 复刻）：服务端已收紧为滑块硬门——无有效票据回
     /// status 400 / error slide.verify.failed。body 明文与
