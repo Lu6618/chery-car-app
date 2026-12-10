@@ -220,7 +220,10 @@ enum SelfPairingConfigurationStore {
 
     private static func validateCloud(_ record: CloudRecord, expectedName: String) throws {
         guard record.target.advertisedName == expectedName else { throw ConfigurationError.targetMismatch }
-        if let type = record.bleNameType, type != 2 { throw ConfigurationError.unsupportedNameType }
+        // 云端记录的广播名是明确写死的（缓存的 expectedName），不需要靠名称类型推导；
+        // bleNameType 只在需要从原始 ID 推导广播名时才受限（见 derivedName）。
+        // 配对码算法另由 pairCodeType 把关（本车为 2，已支持）。
+        if let type = record.bleNameType, type != 1 && type != 2 { throw ConfigurationError.unsupportedNameType }
         if let type = record.pairCodeType, type != 2 { throw PairCode.Failure.unsupportedType }
     }
 
@@ -233,7 +236,12 @@ enum SelfPairingConfigurationStore {
     }
     private static func validateProfile(_ profile: DKProfile, expectedName: String) throws {
         if let knownName = try profileTargetName(profile), knownName != expectedName { throw ConfigurationError.targetMismatch }
-        if let type = profile.bleNameType, type != 2 { throw ConfigurationError.unsupportedNameType }
+        // 后缀已明确写死时广播名不需要推导，bleNameType 不挡路；只有后缀为空、
+        // 需要从原始 ID 推导名称时，type 1 才确实不支持（见 derivedName）。
+        // 后缀本身对不对由实车扫描验证，不由这个类型字段说了算。
+        if nonempty(profile.bleSuffix) == nil, let type = profile.bleNameType, type != 2 {
+            throw ConfigurationError.unsupportedNameType
+        }
         if let type = profile.pairCodeType, type != 2 { throw PairCode.Failure.unsupportedType }
     }
     private static func profileTargetName(_ profile: DKProfile) throws -> String? {
