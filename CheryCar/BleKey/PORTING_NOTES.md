@@ -345,3 +345,25 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
   （哪怕是失败的一次）就会让 35 的 `allowsDownloadOverride=false`，31 永久变灰，
   直到点「清理开通会话」清掉会话（不动私钥与已领材料）再重走读账号→00→35→31。
   00 本身重跑是通的（清会话后重走 00/35 均成功），2017 只发生在 31。
+
+## 12. bleNameType=1 不再挡住已明确后缀的配对（2026-12-11 凌晨，用户实测报错）
+
+- **现象**：本车服务端字段 `bleNameType='1'`，点「连接」时抛
+  「这辆车的蓝牙名称类型尚未支持，不能套用现有配对算法。」
+  （`SelfPairingConfigurationStore.ConfigurationError.unsupportedNameType`），
+  在做任何蓝牙扫描之前就被拦下。
+- **原因**：`validateProfile` / `validateCloud` 原来对 bleNameType 做硬性
+  `== 2` 检查。但 `profileTargetName` 在后缀已明确写死时直接返回
+  `blePrefix + bleSuffix`，根本不走需要类型规则的 `derivedName` 推导；
+  真正决定配对码算法的是 `pairCodeType`（本车为 2，已支持），另有独立检查。
+  也就是说，名称类型只在“后缀为空、必须从原始 ID 推导广播名”时才起作用，
+  硬拦属于过度校验。
+- **改动（偏离 zhilian 的严格 type 2 校验）**：
+  `validateProfile` 只有在 `bleSuffix` 为空（名称需推导）时才要求
+  `bleNameType == 2`；`validateCloud` 接受 1 或 2（云端记录的广播名同样是
+  明确写死的 expectedName，不靠类型推导），其他未知类型仍抛错。
+  `derivedName` 本身保持严格，type 1 仍无法从原始 ID 推导名称。
+- **未断言的东西**：这个改动没有断言 type 1 的广播名就是 type 2 的规则，
+  只是放行“用已保存的明确后缀去试”。后缀本身对不对仍由实车扫描验证：
+  到车边扫到的后缀若与 `88FE9CA0BE65` 一致，说明命名规则与 type 2 相同；
+  若不一致，type 1 有自己的命名规则，需另行处理。
