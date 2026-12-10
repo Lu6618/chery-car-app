@@ -367,3 +367,30 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
   只是放行“用已保存的明确后缀去试”。后缀本身对不对仍由实车扫描验证：
   到车边扫到的后缀若与 `88FE9CA0BE65` 一致，说明命名规则与 type 2 相同；
   若不一致，type 1 有自己的命名规则，需另行处理。
+
+## 13. 点「连接」立刻闪退：缺 bluetooth-central 后台模式（2026-12-11 凌晨，用户实测崩溃日志定位）
+
+- **现象**：type-1 放行后（§12），点「连接（单次）」和首页蓝牙按钮都立刻闪退。
+  用户提供的崩溃日志 `CheryCar-2026-12-11-015930.ips`：`EXC_CRASH` / `SIGABRT`，
+  `abort() called`，主线程，`objc_exception_throw` ← `NSAssertionHandler` ←
+  `-[CBCentralManager initWithDelegate:queue:options:].cold.2`。
+- **定位方法**：崩溃偏移是剥离符号的二进制地址，用 capstone 反汇编定位——
+  最内层调用点 `0xc57ac` 的 `bl` 落在 `objc_msgSend` stub 上，调用前
+  `x3 = 0`（queue=nil）、`x4` 为选项字典，确认是 `SelfKeyChannel.ensureCentral`
+  的创建点（`PairingAttempt.begin` 传的是 `queue: .main`，可排除）。
+- **根因**：`ensureCentral` 传了 `CBCentralManagerOptionRestoreIdentifierKey`
+  （恢复标识 `cn.local.CheryControl.selfkey.central`，用于系统杀掉后被 BLE
+  事件拉起来），但 `AppInfo.plist` 的 `UIBackgroundModes` 只有 `fetch`，
+  没有 `bluetooth-central`。CoreBluetooth 要求：用恢复标识必须声明
+  `bluetooth-central` 后台模式，否则 `initWithDelegate:queue:options:` 在断言处
+  抛 NSException。官方 App 的 Info.plist 里就有 `bluetooth-central`，
+  重建时只搬了代码、没搬这项声明。
+- **为什么之前没崩**：§12 之前校验把流程拦在 `resolve`，`ensureCentral` 在用户
+  手机上一次都没跑过；§12 放行后第一次走到创建点就触发。这是重建引入的
+  配置缺失，不是 zhilian 代码本身的问题。
+- **改动**：`AppInfo.plist` 的 `UIBackgroundModes` 增加 `bluetooth-central`
+  （与 `fetch` 并列）。`NearbyKeeper` 的恢复标识（`...nearby`）同样受益。
+  不改代码、不动恢复标识：后台常驻拉起仍需要它。
+- **验证**：新包需确认内置 `Info.plist` 的 `UIBackgroundModes` 含
+  `bluetooth-central`，再点连接应进入扫描（车不在身边时报“未发现设备”，
+  不再闪退）。
