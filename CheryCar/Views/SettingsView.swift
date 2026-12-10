@@ -152,7 +152,7 @@ struct SettingsView: View {
             case .widgetPhoto: return "组件车图"
             case .modelCache: return "模型选择"
             case .bleKey: return "蓝牙钥匙"
-            case .bleProbe: return "领证探针"
+            case .bleProbe: return "蓝牙诊断"
             }
         }
     }
@@ -321,7 +321,7 @@ struct SettingsView: View {
             menuRow("car.side.fill", "蓝牙钥匙", value: "扫描 · 配对码 · 会话") {
                 activeSheet = .bleKey
             }
-            menuRow("key.viewfinder", "领证探针", value: "领数字钥匙 · 本地解 encKey") {
+            menuRow("key.viewfinder", "蓝牙诊断", value: "信号 · 配对观察 · GATT") {
                 activeSheet = .bleProbe
             }
         }
@@ -582,8 +582,8 @@ struct SettingsView: View {
             case .carPose: carPoseCard
             case .widgetPhoto: WidgetPhotoCard()
             case .modelCache: modelCacheCard
-            case .bleKey: BleKeyKeyCard()
-            case .bleProbe: BleKeyProbeView()
+            case .bleKey: BleKeyView()
+            case .bleProbe: BleKeyDiagnosticsView()
             }
             Spacer(minLength: 0)
         }
