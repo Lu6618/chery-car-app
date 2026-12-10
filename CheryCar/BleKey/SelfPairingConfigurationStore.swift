@@ -49,7 +49,6 @@ enum SelfPairingConfigurationStore {
     /// name is an error, not permission to pick another nearby CHR peripheral.
     static func expectedName(vin: String, explicitName: String = "") throws -> String {
         let vin = try canonicalVIN(vin)
-        if let metadata, try canonicalVIN(metadata.vin) != vin { throw ConfigurationError.targetMismatch }
         if let explicit = nonempty(explicitName) { return try canonicalName(explicit) }
         let profile = freshProfile(vin: vin)
         if let profile, let target = try profileTargetName(profile) { return target }
