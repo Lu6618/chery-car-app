@@ -915,6 +915,20 @@ final class AppStore: ObservableObject {
 
     /// 点上锁/解锁（控制确认开时先弹确认）：PIN 有效期内直接执行；预存了 PIN 就静默自动验证；都没有才弹 PIN 输入
     func requestDoor(lock: Bool) {
+        #if BLUETOOTH_KEYS_ENABLED
+        // 蓝牙接管（自研会话在场模型）：已验证会话在时，车控不走云端。
+        // 解锁不发任何指令——会话在场即放行；落锁只断开会话，绝不宣称
+        // 已上锁（落锁是断连后车辆按自身超时落锁，实车观察）。
+        if SelfKeyChannel.shared.isConnectionVerified {
+            if lock {
+                SelfKeyChannel.shared.stop()
+                setTerminalPhase(.success("已断开蓝牙会话，等待车辆按自身超时落锁（实车观察）"), clearAfter: 4)
+            } else {
+                setTerminalPhase(.success("蓝牙已连接，拉门即开"), clearAfter: 2.5)
+            }
+            return
+        }
+        #endif
         confirmGate(lock ? "上锁" : "解锁") { [weak self] in self?.performDoor(lock: lock) }
     }
 
