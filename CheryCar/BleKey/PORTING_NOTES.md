@@ -302,3 +302,33 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
   真正的钥匙材料仍按账号+设备+车辆现取（op 01/31 返回的 encKey 由本机
   RSA 私钥解，keyId 按会话签发、24 小时过期）；没有登录会话和车辆授权，
   光有六项连不上任何车。
+
+## 11. op 31 被 2017 拒绝 → op 01 取临时钥匙回退（2026-12-11 凌晨，实测）
+
+- **实测经过**：2026-12-11 00:06 用户截图，00/35 跑通、钥匙状态 2，31 点亮；
+  点 31 后服务端返回业务码 2017（DKtrans 信封 `code`，SDK 抛 `.business(2017)`），
+  领取失败，`downloadAttempts[vin]` 记为 rejected，31 重新变灰。SDK 里没有 2017
+  的对照表；App 的“可能是登录态失效”只是通用猜测，不是 2017 的确切含义。
+- **决定性证据**：用户 Loon 第三次抓包（`official/capture-2026-12-11-35/`，
+  解密脚本 `official/dkdec.py`）显示 op 35 返回
+  `{"keyId":"fc40f4386c5543959adf910b8abf8f20","type":3,"needUpdate":0,"status":2}`，
+  keyId 与官方 App 第二次抓包里 op 01 的临时钥匙 keyId **完全一致**。结论：
+  服务端现在只有官方 App 创建的那把临时钥匙（24 小时有效，绑官方 App 的
+  设备身份），op 31 用我们 App 的不同设备身份去领，服务端不给（2017）。
+- **回退做法（偏离 zhilian SDK 的 00→35→31-only 设计）**：`claimKey` 里 31 抛
+  `.business(2017)` 时，自动改走 op 01（`IngeekProvisioningClient.fetchTempKey`）。
+  op 01 的入参就是 targetParameters + vin（与 31 完全相同），返回的
+  df / encKey / vckInfo 与 31 的材料格式相同，由请求方设备的 RSA 公钥加密，
+  所以存法、校验（RSA 解包、载体完整性、手机号）与 31 完全一致；这是官方 App
+  每次点蓝牙标志取钥匙的路子。`request()` 的操作白名单因此加了 "01"。
+  回退只在 2017 时触发，其他业务码仍原样报错。
+- **刻意不碰 downloadAttempts**：op 01 是“新签发一把钥匙”，不是 31 的
+  “一次性下载”；`fetchTempKey` 的失败处理只写会话 stage，不写
+  downloadAttempts——一次失败的 01 不应堵死以后的 31，反之亦然。
+- **临时钥匙的代价**：op 01 取到的是 24 小时临时钥匙（vckInfo 窗口），与官方 App
+  每次点标志重新取的同一类；过期后需重新取（后续：按 downloadedAt + 24h
+  判断过期并自动重取）。31 的永久钥匙路径仍保留为首选，2017 之外不触发回退。
+- **前置教训**：31 每 VIN 只允许一次领取尝试，`downloadAttempts[vin]` 一旦写入
+  （哪怕是失败的一次）就会让 35 的 `allowsDownloadOverride=false`，31 永久变灰，
+  直到点「清理开通会话」清掉会话（不动私钥与已领材料）再重走读账号→00→35→31。
+  00 本身重跑是通的（清会话后重走 00/35 均成功），2017 只发生在 31。
