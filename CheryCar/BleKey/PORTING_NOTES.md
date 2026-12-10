@@ -55,7 +55,7 @@
 | `BLETrafficTap.swift` | 同名文件 | 原样 |
 | `BleProbe.swift` | zhilian 同名诊断文件 | 原样（只读信号探测；与旧的同名探针不是同一个文件） |
 | `NearbyKeeper.swift` | zhilian 同名文件 | 原样（GATTDump 与 IngeekVendorBridge 都依赖它，常驻近场扫描） |
-| `SelfPairingConfigurationStore.swift` | 同名文件 | 去掉 `VehicleBLEMetadata`（见 §4）；`expectedName` 不再接受 metadata 参数，`record(metadata:)` 已删 |
+| `SelfPairingConfigurationStore.swift` | 同名文件 | 去掉 `VehicleBLEMetadata`（见 §4）；`expectedName` 不再接受 metadata 参数，`record(metadata:)` 已删；`expectedName` 内原 `if let metadata, canonicalVIN(metadata.vin) != vin` 云端 VIN 交叉校验随 metadata 参数一起去掉（2026-12-10 构建 2 报错 `cannot find 'metadata' in scope` 后删，VIN 仍由 `canonicalVIN` + profile/缓存校验） |
 | `VehicleShortcutError.swift` | 从 `VehicleShortcutPolicy.swift` 只抽错误类型 | 该文件其余部分依赖 CheryVehicleSDK 的 Vehicle/VehicleSnapshot，不移植 |
 | `CherySessionBridge.swift` | 新写 | 见 §4 |
 | `BleKeyView.swift` | 新写 | 见 §5 |
