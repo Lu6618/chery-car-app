@@ -2,7 +2,12 @@ import Foundation
 import CryptoKit
 import CoreFoundation
 
-/// Explicit operations00→35→31 only. No BLE, activation, key sharing or operation32.
+/// Explicit operations 00→35→31, with a narrow op 01 fallback inside the same
+/// download attempt: when op 31 is refused with business code 2017 (the server
+/// key is the official app's op 01 temp key and cannot be claimed under this
+/// device identity), the attempt re-requests via op 01 with identical parameters
+/// to mint a fresh 24h temp key for this identity. No BLE, activation, key
+/// sharing or operation32. See PORTING_NOTES §11.
 /// A session is bound to one account, application configuration and locally owned target identity.
 public actor IngeekProvisioningClient {
     public typealias SessionPersistence = @Sendable (IngeekProvisioningSession) async throws -> Void
@@ -126,7 +131,22 @@ public actor IngeekProvisioningClient {
         do {
             try await persist()
             var parameters = targetParameters(target); parameters["vin"] = vin
-            let response = try await request(operation:"31",parameters:parameters)
+            // op 31 claims the key the server currently holds, but that key is the
+            // official app's op 01 temp key: the server refuses it for this device
+            // identity with business code 2017. Only then, inside this same attempt
+            // (before recordFailure writes downloadAttempts), re-request via op 01
+            // with identical parameters to mint a fresh 24h temp key for this
+            // identity. Payload validation, verification, storage and the receipt
+            // below are shared by both paths. No other error falls back.
+            var usedFallback = false
+            let response: [String:Any]
+            do {
+                response = try await request(operation:"31",parameters:parameters)
+            } catch IngeekProvisioningError.business(let code) where code == 2017 {
+                usedFallback = true
+                currentStatus = .init("downloading",vin:vin,message:"31 领取被服务端拒绝（业务码 2017），改走 op 01 为本机身份新取临时钥匙")
+                response = try await request(operation:"01",parameters:parameters)
+            }
             let payload = try clearPayload(response)
             guard payload["vin"] as? String == vin,
                   Self.userIDString(payload["userid"]) == credentials.dtspUserID else { throw IngeekProvisioningError.bindingMismatch }
@@ -143,7 +163,11 @@ public actor IngeekProvisioningClient {
             _ = try credential.verify(using:identity)
             let receipt = try store.save(credential,identity:identity)
             session?.downloadAttempts[vin] = "saved"; session?.stage = "saved"
-            currentStatus = .init("saved",vin:vin,message:"本机材料校验并保存完成；尚未验证实车钥匙会话")
+            currentStatus = .init("saved",vin:vin,
+                message: usedFallback
+                    ? "31 直领被服务端拒绝（业务码 2017），已改走 op 01 为本机身份新取到临时钥匙（24 小时有效），校验并保存完成；尚未验证实车钥匙会话"
+                    : "本机材料校验并保存完成；尚未验证实车钥匙会话",
+                fallbackUsed: usedFallback)
             try await persist()
             return receipt
         } catch {
@@ -179,7 +203,7 @@ public actor IngeekProvisioningClient {
          "system":configuration.system,"model":configuration.model,"brand":configuration.brand]
     }
     private func request(operation: String, parameters: [String:String], publicData: [String:String]? = nil) async throws -> [String:Any] {
-        guard ["00","35","31"].contains(operation), let saved = session, let credentials else { throw IngeekProvisioningError.notInitialized }
+        guard ["00","35","31","01"].contains(operation), let saved = session, let credentials else { throw IngeekProvisioningError.notInitialized }
         let generation = saved.binding
         let protected = try cipher.encryptUTF8(Self.encode(parameters))
         var body: [String:Any] = ["operation":operation,"parameters":protected]
