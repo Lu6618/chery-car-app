@@ -1957,7 +1957,12 @@ final class SelfKeyChannel: NSObject, ObservableObject {
         // ② 认证：按规范分片（单片 0xA1、首片 0xF0+总数；容量 MTU-9）。
         // 总长不是固定的：info 恒 147，df 可变，所以整条可能 217 / 218 …，分片数按实际算。
         #if canImport(CheryBLEKeySDK)
-        let mtu = (peripheral?.maximumWriteValueLength(for: .withResponse) ?? 125) + 3
+        // 车端在车辆资料里报的 iOS MTU 是 180（vendor bridge 里也是写死的 180）；
+        // iOS 协商出来的可能更大（实测 ≥227），但车端应用层接不住超过 180 的单包——
+        // 218B 认证包一次性 224B 写过去会被应用层直接拒掉（Unknown ATT error）。
+        // 分片按 180 封顶，218B 拆成两片（171 + 47），走标准多片格式（首片 F2、续片倒数）。
+        let negotiatedMTU = (peripheral?.maximumWriteValueLength(for: .withResponse) ?? 125) + 3
+        let mtu = min(negotiatedMTU, 180)
         let authFrames = try IngeekBLERequestFragmenter.fragment(body: payload, messageID: 0x02, serial: frameSerial, mtu: mtu)
         frameSerial = frameSerial == 32767 ? 1 : frameSerial + 1
         let pieces = authFrames.count
@@ -3336,7 +3341,13 @@ extension SelfKeyChannel: CBPeripheralDelegate {
 
     nonisolated func peripheral(_ peripheral: CBPeripheral,
                                 didWriteValueFor characteristic: CBCharacteristic, error: Error?) {
-        let note = error?.localizedDescription
+        // 只记文案会丢信息：Unknown ATT error 背后可能是 0x80（应用层拒包）、
+        // 0x05/0x0F（要配对/加密）、0x0D（长度不对）——数字码才能定位。
+        let note: String? = {
+            guard let error else { return nil }
+            let ns = error as NSError
+            return "\(error.localizedDescription)（\(ns.domain) code=\(ns.code) 0x\(String(format: "%02x", ns.code))）"
+        }()
         let pairing = Self.isPairingFailure(error)
         let uuid = characteristic.uuid.uuidString
         let identifier = peripheral.identifier
