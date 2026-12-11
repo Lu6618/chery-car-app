@@ -204,14 +204,6 @@ struct HomeView: View {
                         .allowsHitTesting(layerProgress >= 0.5)
                 }
                 .padding(.top, 10)
-                // 播放胶囊：车辆信息条始终在顶部，胶囊排在它下面、
-                // 天气胶囊上面。专管切歌/暂停，点开 CD 播放页，
-                // 左滑关闭播放
-                if musicPlayer.hasCurrent {
-                    MusicCapsuleView()
-                        .padding(.top, 10)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
                 // 天气胶囊：有数据才出现，点按展开详情；占位只吃
                 // Spacer 的空间，底部控制层位置不变
                 if weatherEnabled, let weather = weatherStore.weather {
@@ -926,6 +918,13 @@ struct HomeView: View {
     private var bottomStack: some View {
         VStack(spacing: 0) {
             feedback
+            // 播放胶囊（Lu 定）：车辆位置/行程记录快捷行上方，
+            // 专管切歌/暂停，点开 CD 播放页，左滑关闭播放
+            if musicPlayer.hasCurrent {
+                MusicCapsuleView()
+                    .padding(.top, 10)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
             // 快捷入口行：随展开进度被挤没（高度/间距/透明度同步归零），
             // 展开态由控制层盖住（sheet 式覆盖），收起恢复
             quickNavRow
