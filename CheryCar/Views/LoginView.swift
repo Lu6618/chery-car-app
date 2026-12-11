@@ -17,8 +17,6 @@ struct LoginView: View {
     /// 发码滑块（v195）：发码前先浮起腾讯云验证码取票据
     @State private var showCaptcha = false
     @State private var captchaHandled = false
-    /// 本机号码填入提示（「使用本机号码登录」的结果文案）
-    @State private var localNumberHint: String?
 
     var body: some View {
         ZStack {
@@ -40,9 +38,6 @@ struct LoginView: View {
                     loginButton
                         .padding(.horizontal, Space.pagePad)
                         .padding(.top, 22)
-                    localNumberButton
-                        .padding(.horizontal, Space.pagePad)
-                        .padding(.top, 14)
                     Text("使用奇瑞汽车 App 同一手机号登录 · 登录后自动初始化车控凭证")
                         .font(.system(size: 12))
                         .foregroundStyle(Color.dimText)
@@ -56,7 +51,6 @@ struct LoginView: View {
             // 全屏：主视觉顶到屏幕顶边（状态栏下方不再露底色带）
             .ignoresSafeArea(edges: .top)
         }
-        .onAppear { prefillSavedPhone() }
         // 滑块浮层（v195）：背景压暗，只浮出验证码卡片本体，
         // 不弹整页——与官方 App 的 popup 观感一致
         .overlay {
@@ -194,73 +188,9 @@ struct LoginView: View {
         .disabled(store.isLoggingIn)
     }
 
-    /// 「使用本机号码登录」：点一下自动填入手机号（先取上次登录
-    /// 保存的号码，没有则读通讯录「我的名片」）
-    private var localNumberButton: some View {
-        VStack(spacing: 8) {
-            Button {
-                fillLocalNumber()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "iphone")
-                        .font(.system(size: 14, weight: .medium))
-                    Text("使用本机号码登录")
-                        .font(.system(size: 15, weight: .medium))
-                }
-                .foregroundStyle(Color.softWhite)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 13)
-                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
-                }
-            }
-            .buttonStyle(PressableButtonStyle())
-            if let localNumberHint {
-                Text(localNumberHint)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.mint)
-            }
-        }
-    }
-
     /// 点空白收键盘
     private func hideKeyboard() {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-    }
-
-    /// 进登录页时若有保存的号码（上次登录 / 钥匙串残留会话），直接预填
-    private func prefillSavedPhone() {
-        guard phone.isEmpty else { return }
-        if let saved = UserDefaults.standard.string(forKey: "app.lastLoginPhone"),
-           !saved.isEmpty {
-            phone = saved
-            return
-        }
-        if let stored = CheryAPI.storedSessionPhone() {
-            phone = stored
-        }
-    }
-
-    /// 「使用本机号码登录」：先取上次登录保存的号码；没有则读钥匙串
-    /// 里残留会话的手机号（之前登过就会留着，登出才清）；再没有就
-    /// 提示手动输入。iOS 不开放直接读本机号码的接口（Xcode 26 的
-    /// 通讯录「我的名片」接口也已不可用），运营商一键登录要接第三
-    /// 方 SDK（极光/秒验等），这里用本机可取的两路。
-    private func fillLocalNumber() {
-        if let saved = UserDefaults.standard.string(forKey: "app.lastLoginPhone"),
-           !saved.isEmpty {
-            phone = saved
-            localNumberHint = "已填入上次登录的手机号"
-            return
-        }
-        if let stored = CheryAPI.storedSessionPhone() {
-            phone = stored
-            localNumberHint = "已填入本机号码"
-            return
-        }
-        localNumberHint = "首次使用请手动输入手机号，登录成功后会自动记住，下次一点就能填入"
     }
 
     private func field<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
