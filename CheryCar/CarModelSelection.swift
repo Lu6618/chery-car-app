@@ -12,11 +12,13 @@ import UIKit
 enum CarModelKind: String, CaseIterable {
     case arrizo8
     case arrizo8pro
+    case tiggo8
 
     var displayName: String {
         switch self {
         case .arrizo8: return "艾瑞泽8"
         case .arrizo8pro: return "艾瑞泽8 PRO"
+        case .tiggo8: return "瑞虎8"
         }
     }
 
@@ -46,6 +48,7 @@ enum CarModelKind: String, CaseIterable {
         switch self {
         case .arrizo8: return 10_991_055
         case .arrizo8pro: return 14_405_131
+        case .tiggo8: return 5_950_044
         }
     }
 
@@ -76,7 +79,11 @@ enum CarModelKind: String, CaseIterable {
     /// 从已加载的模型 URL 反推车型（渲染管线内部按 URL 携带，
     /// 保证 rig 门控与实际所载模型一致）：按缓存文件名判断
     static func from(url: URL) -> CarModelKind {
-        url.lastPathComponent == "arrizo8pro.usdz" ? .arrizo8pro : .arrizo8
+        switch url.lastPathComponent {
+        case "arrizo8pro.usdz": return .arrizo8pro
+        case "tiggo8.usdz": return .tiggo8
+        default: return .arrizo8
+        }
     }
 
     /// 当前应展示的车型（调用方传登录会话的 carName / modelLine）。
@@ -102,7 +109,9 @@ enum CarModelKind: String, CaseIterable {
         let squashed = (carName + " " + modelLine)
             .filter { !$0.isWhitespace }
             .uppercased()
-        return squashed.contains("艾瑞泽8PRO") ? .arrizo8pro : .arrizo8
+        if squashed.contains("艾瑞泽8PRO") { return .arrizo8pro }
+        if squashed.contains("瑞虎8") { return .tiggo8 }
+        return .arrizo8
     }
 }
 
