@@ -1,4 +1,5 @@
 import SwiftUI
+import Contacts
 
 /// 登录页 v5：近黑底极简 + 银色车图（显式宽度容器，底部渐隐）+ 白色主按钮（黑字）。
 /// 与官方 App 同一账号（手机号 + 短信验证码），登录链与凭证初始化沿用现有实现。
@@ -17,30 +18,46 @@ struct LoginView: View {
     /// 发码滑块（v195）：发码前先浮起腾讯云验证码取票据
     @State private var showCaptcha = false
     @State private var captchaHandled = false
+    /// 本机号码填入提示（「使用本机号码登录」的结果文案）
+    @State private var localNumberHint: String?
 
     var body: some View {
-        ScrollView {
-            VStack(spacing: 0) {
-                hero
-                titleBlock
-                    .padding(.horizontal, Space.pagePad)
-                    .padding(.top, 24)
-                formBlock
-                    .padding(.horizontal, Space.pagePad)
-                    .padding(.top, 26)
-                loginButton
-                    .padding(.horizontal, Space.pagePad)
-                    .padding(.top, 22)
-                Text("使用奇瑞汽车 App 同一手机号登录 · 登录后自动初始化车控凭证")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.dimText)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal, 44)
-                    .padding(.top, 18)
+        ZStack {
+            // 全屏底色 + 点空白收键盘（空白处点按落到底色，不与
+            // 输入框/按钮冲突；输入框点按仍由输入框自己接管）
+            Color.bg0
+                .ignoresSafeArea()
+                .onTapGesture { hideKeyboard() }
+            ScrollView {
+                VStack(spacing: 0) {
+                    hero
+                        .onTapGesture { hideKeyboard() }
+                    titleBlock
+                        .padding(.horizontal, Space.pagePad)
+                        .padding(.top, 24)
+                    formBlock
+                        .padding(.horizontal, Space.pagePad)
+                        .padding(.top, 26)
+                    loginButton
+                        .padding(.horizontal, Space.pagePad)
+                        .padding(.top, 22)
+                    localNumberButton
+                        .padding(.horizontal, Space.pagePad)
+                        .padding(.top, 14)
+                    Text("使用奇瑞汽车 App 同一手机号登录 · 登录后自动初始化车控凭证")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.dimText)
+                        .multilineTextAlignment(.center)
+                        .padding(.horizontal, 44)
+                        .padding(.top, 18)
+                }
+                .padding(.bottom, 30)
             }
-            .padding(.bottom, 30)
+            .scrollDismissesKeyboard(.interactively)
+            // 全屏：主视觉顶到屏幕顶边（状态栏下方不再露底色带）
+            .ignoresSafeArea(edges: .top)
         }
-        .scrollDismissesKeyboard(.interactively)
+        .onAppear { prefillSavedPhone() }
         // 滑块浮层（v195）：背景压暗，只浮出验证码卡片本体，
         // 不弹整页——与官方 App 的 popup 观感一致
         .overlay {
@@ -74,17 +91,13 @@ struct LoginView: View {
             .clipped()
     }
 
+    /// 标题：只有「瑞云智行」四个字（用户 2026-12-11 要求删掉
+    /// 下面的「雄狮智云 · 远程车控」8 个小字）
     private var titleBlock: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("瑞云智行")
-                .font(.system(size: 26, weight: .semibold))
-                .foregroundStyle(Color.softWhite)
-            Text("雄狮智云 · 远程车控")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color.titanium)
-                .tracking(2)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        Text("瑞云智行")
+            .font(.system(size: 26, weight: .semibold))
+            .foregroundStyle(Color.softWhite)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     // MARK: 表单（无盒子：发丝线分隔的输入行）
@@ -180,6 +193,86 @@ struct LoginView: View {
         }
         .buttonStyle(PressableButtonStyle())
         .disabled(store.isLoggingIn)
+    }
+
+    /// 「使用本机号码登录」：点一下自动填入手机号（先取上次登录
+    /// 保存的号码，没有则读通讯录「我的名片」）
+    private var localNumberButton: some View {
+        VStack(spacing: 8) {
+            Button {
+                fillLocalNumber()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "iphone")
+                        .font(.system(size: 14, weight: .medium))
+                    Text("使用本机号码登录")
+                        .font(.system(size: 15, weight: .medium))
+                }
+                .foregroundStyle(Color.softWhite)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 13)
+                .background(Color.white.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 14, style: .continuous)
+                        .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.8)
+                }
+            }
+            .buttonStyle(PressableButtonStyle())
+            if let localNumberHint {
+                Text(localNumberHint)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Color.mint)
+            }
+        }
+    }
+
+    /// 点空白收键盘
+    private func hideKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+
+    /// 进登录页时若有上次登录保存的号码，直接预填
+    private func prefillSavedPhone() {
+        guard phone.isEmpty,
+              let saved = UserDefaults.standard.string(forKey: "app.lastLoginPhone"),
+              !saved.isEmpty else { return }
+        phone = saved
+    }
+
+    /// 「使用本机号码登录」：先取上次登录保存的号码；没有则读通讯录
+    /// 「我的名片」里的电话（需通讯录权限，用户点按钮时才弹授权）；
+    /// 再没有就提示手动输入。iOS 不开放直接读本机号码的接口，运营商
+    /// 一键登录要接第三方 SDK（极光/秒验等），这里用本机可取的两路。
+    private func fillLocalNumber() {
+        if let saved = UserDefaults.standard.string(forKey: "app.lastLoginPhone"),
+           !saved.isEmpty {
+            phone = saved
+            localNumberHint = "已填入上次登录的手机号"
+            return
+        }
+        let store = CNContactStore()
+        store.requestAccess(for: .contacts) { granted, _ in
+            DispatchQueue.main.async {
+                guard granted else {
+                    self.localNumberHint = "未允许读取通讯录，请手动输入手机号"
+                    return
+                }
+                let keys = [CNContactPhoneNumbersKey] as [CNKeyDescriptor]
+                guard let me = try? store.unifiedMeContact(withKeysToFetch: keys),
+                      let raw = me.phoneNumbers.first?.value.stringValue else {
+                    self.localNumberHint = "通讯录里没有本机号码，请手动输入手机号"
+                    return
+                }
+                let digits = raw.filter(\.isNumber)
+                let tail = String(digits.suffix(11))
+                guard tail.count == 11 else {
+                    self.localNumberHint = "通讯录里的号码不是 11 位手机号，请手动输入"
+                    return
+                }
+                self.phone = tail
+                self.localNumberHint = "已填入本机号码"
+            }
+        }
     }
 
     private func field<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
