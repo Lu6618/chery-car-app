@@ -99,7 +99,21 @@ public final class DigitalKeyService: ObservableObject {
     @Published public private(set) var busy = false
     @Published public private(set) var fingerprint = ""
     @Published public private(set) var hasMaterial = false
+    @Published public private(set) var materialDownloadedAt: Date?
     @Published public private(set) var accountTail = ""
+
+    /// 临时钥匙有效期：op 01 每次新取的钥匙 24 小时有效。
+    static let tempKeyValidity: TimeInterval = 24 * 3600
+
+    /// 已领临时钥匙的过期时间（领取时间 + 24 小时），无材料时为 nil。
+    public var materialExpiresAt: Date? {
+        materialDownloadedAt.map { $0.addingTimeInterval(Self.tempKeyValidity) }
+    }
+
+    /// 已领临时钥匙是否已过期。过期后车端不会认这把钥匙，须重新领取。
+    public var materialExpired: Bool {
+        materialExpiresAt.map { $0 <= Date() } ?? false
+    }
 
     private var client: IngeekProvisioningClient?
     private var clientPhone = ""
@@ -149,9 +163,12 @@ public final class DigitalKeyService: ObservableObject {
             fingerprint = ""
         }
         if let store = try? IngeekAuthorizedKeyStore(namespace: DigitalKeyConstants.authorizedNamespace) {
-            hasMaterial = (try? store.load()) != nil
+            let material = try? store.load()
+            hasMaterial = material != nil
+            materialDownloadedAt = material?.downloadedAt
         } else {
             hasMaterial = false
+            materialDownloadedAt = nil
         }
     }
 
@@ -276,6 +293,7 @@ public final class DigitalKeyService: ObservableObject {
             let store = try IngeekAuthorizedKeyStore(namespace: DigitalKeyConstants.authorizedNamespace)
             let receipt = try await client.downloadAndSave(vin: vin, identity: identity, store: store)
             hasMaterial = true
+            materialDownloadedAt = (try? store.load())?.downloadedAt
             let status = await client.status()
             apply(status)
             step = .saved
@@ -286,6 +304,53 @@ public final class DigitalKeyService: ObservableObject {
                 : "✅ 钥匙材料已下载并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
         } catch {
             message = Self.explain(error)
+        }
+    }
+
+    // MARK: - 重新领取（临时钥匙 24 小时过期后）
+
+    /// 删掉已过期的旧材料，重新取一把 24 小时临时钥匙。
+    ///
+    /// 顺序是刻意的：先查 35 确认服务端仍允许领取（状态 1/2），查不到或不允许
+    /// 就停手，旧材料原样保留；确认能领才删旧材料、清领取记录、再走一次下载
+    /// （31 → 2017 → op 01 新取）。本机身份与开通会话都不动，不用重走 00。
+    /// 注意：这里不用 `allowsDownload` 判断——它在已有领取记录时会被强制关掉，
+    /// 直接看 35 返回的钥匙状态。
+    public func refreshKey(vin: String) async {
+        guard !busy else { return }
+        guard requireAuthorization(vin: vin, boundClient: true) else { return }
+        guard let client else { message = "先读取账号。"; return }
+        busy = true
+        defer { busy = false }
+        var didDelete = false
+        do {
+            let store = try IngeekAuthorizedKeyStore(namespace: DigitalKeyConstants.authorizedNamespace)
+            guard try store.load() != nil else { message = "本机没有已领取的材料，直接点「31 领取」。"; return }
+            // ① 先确认服务端仍允许领取；不允许或查不到时旧材料原样保留。
+            let checked = try await client.keyStatus(vin: vin)
+            guard let ks = checked.keyStatus, [1, 2].contains(ks) else {
+                apply(checked)
+                message = "旧材料还在，当前钥匙状态不允许重新领取：\(checked.message)"
+                return
+            }
+            apply(checked)
+            // ② 删旧材料 + 清领取记录，再走一次下载。
+            try store.delete()
+            didDelete = true
+            try await client.clearDownloadAttempt(vin: vin)
+            let identity = try identity()
+            let receipt = try await client.downloadAndSave(vin: vin, identity: identity, store: store)
+            hasMaterial = true
+            materialDownloadedAt = (try? store.load())?.downloadedAt
+            let status = await client.status()
+            apply(status)
+            step = .saved
+            message = "✅ 已重新领取临时钥匙（24 小时有效），材料已下载并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
+        } catch {
+            message = Self.explain(error)
+            if didDelete {
+                message += "\n旧的临时钥匙已删除；确认登录态有效后，再点一次「重新领取临时钥匙」。"
+            }
         }
     }
 
