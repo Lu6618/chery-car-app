@@ -367,11 +367,41 @@ public final class DigitalKeyService: ObservableObject {
             apply(status)
             step = .saved
             message = "✅ 已重新领取临时钥匙（24 小时有效），材料已下载并通过本机校验（\(receipt.keyBits) 位，VIN 尾号 \(receipt.vinSuffix)）。\n还没有和车做过蓝牙握手，也不代表能解锁。"
+        } catch IngeekAuthorizedKeyImport.Failure.accountMismatch {
+            // 材料绑的不是登录手机号：以登录手机号为准，整套重建后重新领取
+            message = "材料绑定的不是登录手机号，正在以登录手机号重新获取蓝牙钥匙…"
+            needsRebuildWithLoginPhone = true
         } catch {
             message = Self.explain(error)
             if didDelete {
                 message += "\n旧的临时钥匙已删除；确认登录态有效后，再点一次「重新领取临时钥匙」。"
             }
+        }
+        if needsRebuildWithLoginPhone {
+            needsRebuildWithLoginPhone = false
+            busy = false
+            await rebuildWithLoginPhone(vin: vin)
+        }
+    }
+
+    private var needsRebuildWithLoginPhone = false
+
+    /// 以登录手机号为准整套重建：擦旧身份/旧材料/开通会话（不动登录态），
+    /// 用登录手机号重新 00 初始化 → 35 查状态 → 31 领取（2017 自动回退 op 01）。
+    public func rebuildWithLoginPhone(vin: String) async {
+        guard !busy else { return }
+        _ = KeyMaterialReset.wipe()
+        resetProvisioningSession()
+        hasMaterial = false
+        materialDownloadedAt = nil
+        await syncAccount(vin: vin)
+        guard client != nil else { return }
+        await initializeIdentity(vin: vin)
+        await queryKeyStatus(vin: vin)
+        if allowsDownload {
+            await claimKey(vin: vin)
+        } else if message.isEmpty || !message.contains("✅") {
+            message += "\n当前状态不允许领取（钥匙状态 \(keyStatus.map(String.init) ?? "未知")），稍后再点「重新领取临时钥匙」。"
         }
     }
 
