@@ -55,9 +55,9 @@ enum CarModelKind: String, CaseIterable {
         case .arrizo8: return 10_991_055
         case .arrizo8pro: return 14_405_131
         case .tiggo8: return 28_089_807
-        case .tiggo8pro: return 27_506_050
-        case .tiggo9: return 15_210_998
-        case .fulwina9: return 7_766_242
+        case .tiggo8pro: return 27_512_942
+        case .tiggo9: return 15_211_750
+        case .fulwina9: return 7_766_450
         }
     }
 
