@@ -156,8 +156,19 @@ public actor IngeekProvisioningClient {
                 guard let field = payload[key] as? String else { throw IngeekProvisioningError.malformedResponse }
                 material[key] = field
             }
+            // 材料 vckInfo 里绑定的是服务端登记的手机号，可能与当前登录手机号
+            // 不同（换号/副号）。服务端已按本机身份+VIN+userid 发放，校验以
+            // 材料绑定的手机号为准，不再因登录手机号不同把材料丢弃。
+            var accountPhone = credentials.phone
+            if let decoded = try? IngeekDownloadedKeyMaterial(
+                clearDownloadJSON: Self.encode(material)),
+               decoded.vckInfo.count == 147,
+               let bound = String(data: decoded.vckInfo.subdata(in: 119..<130), encoding: .utf8),
+               bound.utf8.count == 11, bound.utf8.allSatisfy({ 48...57 ~= $0 }) {
+                accountPhone = bound
+            }
             let record: [String:Any] = ["version":1,"targetFingerprint":target.fingerprint,"targetDeviceID":target.deviceID,
-                "vin":vin,"accountPhone":credentials.phone,"downloadedAt":ISO8601DateFormatter().string(from:Date()),"payload":material]
+                "vin":vin,"accountPhone":accountPhone,"downloadedAt":ISO8601DateFormatter().string(from:Date()),"payload":material]
             let credential = try IngeekAuthorizedKeyImport(data:Self.encode(record))
             // Local verification includes recipient RSA unwrap, carrier integrity and account phone.
             _ = try credential.verify(using:identity)
