@@ -468,8 +468,8 @@ struct BleKeyView: View {
             if !keyService.message.isEmpty {
                 Text(keyService.message).font(.system(size: 11)).foregroundStyle(.secondary)
             }
-            if keyService.hasMaterial {
-                if let exp = keyService.materialExpiresAt {
+            if true {
+                if keyService.hasMaterial, let exp = keyService.materialExpiresAt {
                     Text("临时钥匙有效期至 \(keyExpiryText(exp))（24 小时）\(keyService.materialExpired ? "——已过期，连接前请先重新领取" : "")")
                         .font(.system(size: 11)).foregroundStyle(keyService.materialExpired ? .orange : .secondary)
                 }
