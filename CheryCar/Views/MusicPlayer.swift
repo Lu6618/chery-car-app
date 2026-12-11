@@ -519,10 +519,10 @@ enum KuwoAPI {
                 ]
             default:
                 providers = [
-                    ("星海", { await resolveXinghai(platform: "kuwo", songId: song.rawId, quality: q) }),
+                    ("念心", { await resolveTemplate(nianxin["kw"]!, song: song, quality: q) }),
                     ("溯音酷我", { await resolveSuyinKw(song: song, quality: q) }),
                     ("长青", { await resolveTemplate(changqing["kw"]!, song: song, quality: q) }),
-                    ("念心", { await resolveTemplate(nianxin["kw"]!, song: song, quality: q) }),
+                    ("星海", { await resolveXinghai(platform: "kuwo", songId: song.rawId, quality: q) }),
                 ]
             }
             for (name, provider) in providers {
@@ -616,8 +616,16 @@ enum KuwoAPI {
             .init(name: "br", value: "\(br)"),
         ]
         guard let url = comps.url?.absoluteString,
-              let json = await getJSON(url),
-              let data = json["data"] as? [String: Any],
+              let json = await getJSON(url) else { return nil }
+        // oiapi 返回 data 为文本：歌名：X&歌手\n歌手：Y\n音乐链接：http...
+        if let text = json["data"] as? String {
+            guard text.contains(song.title),
+                  let range = text.range(of: "音乐链接：") else { return nil }
+            let rest = String(text[range.upperBound...])
+            let link = rest.split(whereSeparator: { $0.isWhitespace }).first.map(String.init) ?? ""
+            return link.hasPrefix("http") ? URL(string: link) : nil
+        }
+        guard let data = json["data"] as? [String: Any],
               let u = data["url"] as? String, u.hasPrefix("http") else { return nil }
         let name = (data["song"] as? String ?? "").lowercased()
         let singer = (data["singer"] as? String ?? "").lowercased()
@@ -657,28 +665,32 @@ enum KuwoAPI {
         return URL(string: u)
     }
 
-    /// 模板接口（长青/念心）：JSON 取 url，取不到再当直链探活
+    /// 模板接口（长青/念心）：先 Range 探活，通了直接用模板地址
+    /// （AVPlayer 跟随 302 到 CDN）；不通再按 JSON 取 url。
+    /// 绝不能先 getJSON——那会把整首歌当 JSON 全量下载到超时。
     private static func resolveTemplate(_ template: String, song: Song, quality: MusicQuality) async -> URL? {
         let urlString = template
             .replacingOccurrences(of: "{id}", with: song.rawId)
             .replacingOccurrences(of: "{level}", with: quality.nxinxzLevel)
+        guard let url = URL(string: urlString) else { return nil }
+        if await probe(url) { return url }
         if let json = await getJSON(urlString) {
             if let u = json["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
             if let data = json["data"] as? [String: Any],
                let u = data["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
         }
-        if let url = URL(string: urlString), await probe(url) { return url }
         return nil
     }
 
-    /// HEAD 探活：跟随重定向后 200 且是音频才算通
+    /// Range 探活：只要 1 字节，跟随重定向后 200/206 且是音频才算通
     private static func probe(_ url: URL) async -> Bool {
         var req = URLRequest(url: url)
-        req.httpMethod = "HEAD"
         req.timeoutInterval = 8
         req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        req.setValue("bytes=0-0", forHTTPHeaderField: "Range")
         guard let (_, resp) = try? await URLSession.shared.data(for: req),
-              let http = resp as? HTTPURLResponse, http.statusCode == 200 else { return false }
+              let http = resp as? HTTPURLResponse,
+              [200, 206].contains(http.statusCode) else { return false }
         let type = http.value(forHTTPHeaderField: "Content-Type") ?? ""
         return type.contains("audio") || type.contains("octet-stream")
     }
