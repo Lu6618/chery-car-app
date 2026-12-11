@@ -212,19 +212,19 @@ enum KuwoAPI {
     // 每路按音质降级链试；返回 (直链, 实际音质, 接口名)。
 
     static func resolve(songId: String, quality: MusicQuality) async -> (url: URL, quality: MusicQuality, source: String)? {
+        // 音源采用 helloworld (pdone/lx-music-source) 的酷我接口链：
+        // 海棠 resolve-url（master/atmos）→ 酷我官方 nmobi；裤佬作最后兜底。
         for q in quality.fallbackChain {
-            // 1) 裤佬：拼 URL 即直链（302 到酷我 CDN），HEAD 探活
+            if q == .lossless,
+               let url = await resolveHaitang(songId: songId, level: "master") {
+                return (url, q, "海棠")
+            }
+            if let url = await resolveNmobi(songId: songId, quality: q) {
+                return (url, q, "酷我官方")
+            }
             if let url = URL(string: "https://music.nxinxz.com/kw.php?id=\(songId)&level=\(q.nxinxzLevel)&type=mp3"),
                await probe(url) {
                 return (url, q, "裤佬")
-            }
-            // 2) 海棠
-            if let url = await resolveHaitang(songId: songId, quality: q) {
-                return (url, q, "海棠")
-            }
-            // 3) 酷我官方
-            if let url = await resolveNmobi(songId: songId, quality: q) {
-                return (url, q, "酷我官方")
             }
         }
         return nil
@@ -242,7 +242,7 @@ enum KuwoAPI {
         return type.contains("audio") || type.contains("octet-stream")
     }
 
-    private static func resolveHaitang(songId: String, quality: MusicQuality) async -> URL? {
+    private static func resolveHaitang(songId: String, level: String) async -> URL? {
         guard let url = URL(string: "https://musicserver.haitangw.cc/v1/music/resolve-url") else { return nil }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -250,7 +250,7 @@ enum KuwoAPI {
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
         req.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "source": "kw", "rid": songId, "level": quality.nxinxzLevel,
+            "source": "kw", "rid": songId, "level": level,
         ])
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -308,6 +308,7 @@ final class MusicPlayer: ObservableObject {
     private var retryCount = 0
     private var lastLyricIndex = -2
     private var nowPlayingArtwork: MPMediaItemArtwork?
+    private var lastNowPlayingSync: Double = -10
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: "app.musicFavorites"),
@@ -356,6 +357,8 @@ final class MusicPlayer: ObservableObject {
         lyrics = []
         lastLyricIndex = -2
         nowPlayingArtwork = nil
+        currentTime = resumeAt
+        duration = song.duration
         Task { [song] in
             let lines = await KuwoAPI.lyrics(songId: song.id)
             if token == playToken { lyrics = lines; lastLyricIndex = -2; updateNowPlaying() }
@@ -419,8 +422,10 @@ final class MusicPlayer: ObservableObject {
                     self.duration = d
                 }
                 let idx = self.lyricIndex(at: self.currentTime)
-                if idx != self.lastLyricIndex {
+                if idx != self.lastLyricIndex
+                    || abs(self.currentTime - self.lastNowPlayingSync) >= 5 {
                     self.lastLyricIndex = idx
+                    self.lastNowPlayingSync = self.currentTime
                     self.updateNowPlaying()
                 }
             }
