@@ -29,6 +29,9 @@ struct HomeView: View {
     /// 首页天气（彩云主源 + Open-Meteo 兜底）：动画层 + 胶囊，
     /// 数据仓库自带 30 分钟缓存，拉不到时整块静默隐藏
     @StateObject private var weatherStore = WeatherStore()
+    /// 首页天气总开关：关时动画与胶囊都不显示、不拉数据，
+    /// 首页与加天气前完全一致
+    @AppStorage("app.weatherEnabled") private var weatherEnabled = true
     @AppStorage("app.weatherAnimation") private var weatherAnimation = true
     #if BLUETOOTH_KEYS_ENABLED
     /// 首页蓝牙按钮订阅的钥匙通道（与蓝牙钥匙页共用同一个 shared 实例）。
@@ -152,7 +155,7 @@ struct HomeView: View {
                 .entrance(1)
             // 天气动画层：车模之上、控制层之下，不挡点按与拖动；
             // 首页被子页盖住或系统减弱动态效果时静止一帧省电
-            if weatherAnimation, let weather = weatherStore.weather {
+            if weatherEnabled, weatherAnimation, let weather = weatherStore.weather {
                 WeatherOverlayView(condition: weather.condition,
                                    active: isActive,
                                    reduceMotion: reduceMotion)
@@ -194,7 +197,7 @@ struct HomeView: View {
                 .padding(.top, 10)
                 // 天气胶囊：有数据才出现，点按展开详情；占位只吃
                 // Spacer 的空间，底部控制层位置不变
-                if let weather = weatherStore.weather {
+                if weatherEnabled, let weather = weatherStore.weather {
                     WeatherCapsuleView(weather: weather)
                         .padding(.top, 10)
                 }
@@ -225,8 +228,8 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.25), value: showProFallbackNotice)
         // 天气刷新：首页在最前时拉一次，之后每 30 分钟一轮；
         // 离开首页任务自动取消，回来重拉（仓库内有缓存防重复请求）
-        .task(id: isActive) {
-            guard isActive else { return }
+        .task(id: "\(isActive)-\(weatherEnabled)") {
+            guard isActive, weatherEnabled else { return }
             await weatherStore.refresh(carCoordinate: store.coordinate)
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 30 * 60 * 1_000_000_000)
