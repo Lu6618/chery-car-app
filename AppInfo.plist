@@ -39,6 +39,7 @@
 	<array>
 		<string>fetch</string>
 		<string>bluetooth-central</string>
+		<string>audio</string>
 	</array>
 	<key>BGTaskSchedulerPermittedIdentifiers</key>
 	<array>
@@ -51,6 +52,13 @@
 		<key>NSExceptionDomains</key>
 		<dict>
 			<key>qiyoujiage.com</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+				<key>NSIncludesSubdomains</key>
+				<true/>
+			</dict>
+			<key>kuwo.cn</key>
 			<dict>
 				<key>NSExceptionAllowsInsecureHTTPLoads</key>
 				<true/>
