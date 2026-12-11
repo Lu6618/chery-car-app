@@ -614,25 +614,32 @@ struct WeatherCapsuleView: View {
 }
 
 // MARK: - 全屏天气动画层（车模之上、控制层之下，不挡交互）
+//
+// 雨 / 雪 / 雾粒子用 Vortex 粒子系统（twostraws/Vortex，MIT，
+// 源码移植在 CheryCar/Vortex/）；天空色调、云层、太阳、月亮、
+// 星星、闪电、风线用 Canvas 绘制。
 
 struct WeatherOverlayView: View {
     let condition: WeatherCondition
     var active: Bool = true
     var reduceMotion: Bool = false
 
+    private var animated: Bool { active && !reduceMotion }
+
     var body: some View {
-        Group {
-            if reduceMotion || !active {
-                Canvas { context, size in
-                    draw(context, size, time: 0, animated: false)
-                }
-            } else {
+        ZStack {
+            if animated {
                 TimelineView(.animation(minimumInterval: 1.0 / 30.0)) { timeline in
                     Canvas { context, size in
-                        draw(context, size,
-                             time: timeline.date.timeIntervalSinceReferenceDate,
-                             animated: true)
+                        drawSky(context, size,
+                                time: timeline.date.timeIntervalSinceReferenceDate,
+                                animated: true)
                     }
+                }
+                particleLayer
+            } else {
+                Canvas { context, size in
+                    drawSky(context, size, time: 0, animated: false)
                 }
             }
         }
@@ -640,229 +647,355 @@ struct WeatherOverlayView: View {
         .ignoresSafeArea()
     }
 
-    /// 确定性伪随机：同一粒子每帧位置可复算，不用维护粒子状态
+    // MARK: Vortex 粒子（雨 / 雪 / 雾）
+
+    @ViewBuilder
+    private var particleLayer: some View {
+        switch condition {
+        case .lightRain:
+            rainParticles(birthRate: 170, speed: 4.0)
+        case .moderateRain:
+            rainParticles(birthRate: 340, speed: 4.5)
+        case .heavyRain:
+            rainParticles(birthRate: 560, speed: 5.0)
+        case .stormRain:
+            rainParticles(birthRate: 760, speed: 5.6)
+        case .lightSnow:
+            snowParticles(birthRate: 45)
+        case .moderateSnow:
+            snowParticles(birthRate: 80)
+        case .heavySnow, .stormSnow:
+            snowParticles(birthRate: 130)
+        case .fog:
+            fogParticles(tint: .white, alpha: 0.20)
+        case .haze:
+            fogParticles(tint: Color(red: 0.88, green: 0.78, blue: 0.58),
+                         alpha: 0.22)
+        default:
+            EmptyView()
+        }
+    }
+
+    private func rainParticles(birthRate: Double, speed: Double) -> some View {
+        VortexView(VortexSystem(
+            tags: ["circle"],
+            position: [0.5, -0.02],
+            shape: .box(width: 1.9, height: 0),
+            birthRate: birthRate,
+            lifespan: 0.55,
+            speed: speed,
+            speedVariation: 1.6,
+            angle: .degrees(193),
+            angleRange: .degrees(3),
+            colors: .random(
+                Color(red: 0.72, green: 0.82, blue: 1, opacity: 0.75),
+                Color(red: 0.72, green: 0.82, blue: 1, opacity: 0.55),
+                Color(red: 0.85, green: 0.90, blue: 1, opacity: 0.40)
+            ),
+            size: 0.085,
+            sizeVariation: 0.05,
+            stretchFactor: 15
+        )) {
+            Circle().fill(.white).frame(width: 16).tag("circle")
+        }
+    }
+
+    private func snowParticles(birthRate: Double) -> some View {
+        VortexView(VortexSystem(
+            tags: ["circle"],
+            position: [0.5, -0.02],
+            shape: .box(width: 1.1, height: 0),
+            birthRate: birthRate,
+            lifespan: 11,
+            speed: 0.15,
+            speedVariation: 0.12,
+            angle: .degrees(183),
+            angleRange: .degrees(26),
+            colors: .random(
+                Color.white.opacity(0.95),
+                Color.white.opacity(0.7),
+                Color.white.opacity(0.45)
+            ),
+            size: 0.24,
+            sizeVariation: 0.45
+        )) {
+            Circle().fill(.white).frame(width: 16)
+                .blur(radius: 1.6).tag("circle")
+        }
+    }
+
+    private func fogParticles(tint: Color, alpha: Double) -> some View {
+        VortexView(VortexSystem(
+            tags: ["circle"],
+            position: [-0.15, 0.52],
+            shape: .box(width: 0, height: 1.15),
+            birthRate: 5,
+            lifespan: 16,
+            speed: 0.06,
+            speedVariation: 0.03,
+            angle: .degrees(90),
+            angleRange: .degrees(5),
+            colors: .ramp(tint.opacity(alpha), tint.opacity(0)),
+            size: 7,
+            sizeVariation: 3.5,
+            sizeMultiplierAtDeath: 1.6
+        )) {
+            Circle().fill(.white).frame(width: 60)
+                .blur(radius: 20).tag("circle")
+        }
+    }
+
+    // MARK: Canvas 天空层
+
+    /// 确定性伪随机：同一元素每帧位置可复算，不用维护状态
     private func rand(_ i: Int, _ salt: Double) -> Double {
         let x = sin(Double(i) * 12.9898 + salt * 78.233) * 43758.5453
         return x - floor(x)
     }
 
-    private func draw(_ context: GraphicsContext, _ size: CGSize,
-                      time: Double, animated: Bool) {
+    private func drawSky(_ context: GraphicsContext, _ size: CGSize,
+                         time: Double, animated: Bool) {
         let t = animated ? time : 0
+        skyTint(context, size)
         switch condition {
         case .clearDay:
             sun(context, size, t, strength: 1)
-            clouds(context, size, t, count: 3, alpha: 0.10, tint: .white)
+            clouds(context, size, t, count: 4, alpha: 0.5,
+                   tint: .white, cover: 0.30)
         case .partlyDay:
-            sun(context, size, t, strength: 0.65)
-            clouds(context, size, t, count: 6, alpha: 0.14, tint: .white)
+            sun(context, size, t, strength: 0.7)
+            clouds(context, size, t, count: 7, alpha: 0.6,
+                   tint: .white, cover: 0.38)
         case .clearNight:
             stars(context, size, t)
             moon(context, size)
         case .partlyNight:
             stars(context, size, t)
             moon(context, size)
-            clouds(context, size, t, count: 5, alpha: 0.10, tint: .white)
+            clouds(context, size, t, count: 6, alpha: 0.4,
+                   tint: Color(red: 0.75, green: 0.80, blue: 0.95),
+                   cover: 0.36)
         case .cloudy:
-            clouds(context, size, t, count: 9, alpha: 0.16, tint: .gray)
-        case .fog:
-            fogBands(context, size, t, tint: .white, alpha: 0.08)
-        case .haze:
-            fogBands(context, size, t, tint: Color(red: 0.85, green: 0.75, blue: 0.55),
-                     alpha: 0.10)
-        case .lightRain:
-            clouds(context, size, t, count: 6, alpha: 0.14, tint: .gray)
-            rain(context, size, t, count: 60, speed: 0.55)
-        case .moderateRain:
-            clouds(context, size, t, count: 7, alpha: 0.16, tint: .gray)
-            rain(context, size, t, count: 110, speed: 0.7)
-        case .heavyRain:
-            clouds(context, size, t, count: 8, alpha: 0.18, tint: .gray)
-            rain(context, size, t, count: 170, speed: 0.85)
-        case .stormRain:
-            clouds(context, size, t, count: 8, alpha: 0.20, tint: .gray)
-            rain(context, size, t, count: 200, speed: 0.95)
-            lightning(context, size, t)
-        case .lightSnow:
-            clouds(context, size, t, count: 5, alpha: 0.12, tint: .gray)
-            snow(context, size, t, count: 50)
-        case .moderateSnow:
-            clouds(context, size, t, count: 6, alpha: 0.14, tint: .gray)
-            snow(context, size, t, count: 90)
-        case .heavySnow, .stormSnow:
-            clouds(context, size, t, count: 7, alpha: 0.16, tint: .gray)
-            snow(context, size, t, count: 150)
+            clouds(context, size, t, count: 11, alpha: 0.72,
+                   tint: Color(red: 0.82, green: 0.85, blue: 0.90),
+                   cover: 0.48)
+        case .fog, .haze:
+            clouds(context, size, t, count: 5, alpha: 0.35,
+                   tint: .white, cover: 0.34)
+        case .lightRain, .moderateRain, .heavyRain, .stormRain:
+            clouds(context, size, t, count: 10, alpha: 0.78,
+                   tint: Color(red: 0.62, green: 0.67, blue: 0.76),
+                   cover: 0.46)
+            if condition == .stormRain {
+                lightning(context, size, t)
+            }
+        case .lightSnow, .moderateSnow, .heavySnow, .stormSnow:
+            clouds(context, size, t, count: 8, alpha: 0.62,
+                   tint: Color(red: 0.86, green: 0.89, blue: 0.95),
+                   cover: 0.42)
         case .dust, .sand:
             windStreaks(context, size, t,
-                        tint: Color(red: 0.85, green: 0.72, blue: 0.45))
+                        tint: Color(red: 0.88, green: 0.74, blue: 0.46))
         case .wind:
-            clouds(context, size, t, count: 5, alpha: 0.12, tint: .white)
+            clouds(context, size, t, count: 6, alpha: 0.55,
+                   tint: .white, cover: 0.34)
             windStreaks(context, size, t, tint: .white)
         }
     }
 
+    /// 顶部天空色调渐变，让天气氛围一眼可辨
+    private func skyTint(_ context: GraphicsContext, _ size: CGSize) {
+        let tint: (color: Color, alpha: Double)
+        switch condition {
+        case .clearDay:
+            tint = (Color(red: 0.30, green: 0.58, blue: 0.95), 0.30)
+        case .partlyDay, .wind:
+            tint = (Color(red: 0.38, green: 0.60, blue: 0.92), 0.24)
+        case .clearNight:
+            tint = (Color(red: 0.08, green: 0.12, blue: 0.38), 0.42)
+        case .partlyNight:
+            tint = (Color(red: 0.12, green: 0.17, blue: 0.42), 0.38)
+        case .cloudy:
+            tint = (Color(red: 0.45, green: 0.50, blue: 0.58), 0.36)
+        case .fog:
+            tint = (Color(red: 0.80, green: 0.84, blue: 0.88), 0.34)
+        case .haze:
+            tint = (Color(red: 0.82, green: 0.70, blue: 0.48), 0.36)
+        case .lightRain, .moderateRain, .heavyRain, .stormRain:
+            tint = (Color(red: 0.28, green: 0.36, blue: 0.50), 0.44)
+        case .lightSnow, .moderateSnow, .heavySnow, .stormSnow:
+            tint = (Color(red: 0.62, green: 0.72, blue: 0.88), 0.30)
+        case .dust, .sand:
+            tint = (Color(red: 0.85, green: 0.66, blue: 0.38), 0.40)
+        }
+        let rect = Path(CGRect(origin: .zero, size: size))
+        context.fill(rect, with: .linearGradient(
+            Gradient(colors: [tint.color.opacity(tint.alpha), .clear]),
+            startPoint: .zero,
+            endPoint: CGPoint(x: 0, y: size.height * 0.62)))
+    }
+
     private func sun(_ context: GraphicsContext, _ size: CGSize,
                      _ t: Double, strength: Double) {
-        let center = CGPoint(x: size.width * 0.82, y: size.height * 0.15)
-        let glow = Path(ellipseIn: CGRect(x: center.x - 130, y: center.y - 130,
-                                          width: 260, height: 260))
+        let center = CGPoint(x: size.width * 0.80, y: size.height * 0.14)
+        let glow = Path(ellipseIn: CGRect(x: center.x - 190, y: center.y - 190,
+                                          width: 380, height: 380))
         context.fill(glow, with: .radialGradient(
-            Gradient(colors: [Color.orange.opacity(0.38 * strength),
-                              Color.yellow.opacity(0.16 * strength),
+            Gradient(colors: [Color.orange.opacity(0.50 * strength),
+                              Color.yellow.opacity(0.22 * strength),
                               .clear]),
-            center: center, startRadius: 0, endRadius: 130))
-        let disc = Path(ellipseIn: CGRect(x: center.x - 26, y: center.y - 26,
-                                          width: 52, height: 52))
-        context.fill(disc, with: .color(Color.yellow.opacity(0.85 * strength)))
+            center: center, startRadius: 0, endRadius: 190))
         // 缓慢旋转的光芒
         for i in 0..<12 {
-            let angle = Double(i) * .pi / 6 + t * 0.05
-            let inner = 38.0, outer = 58.0 + 8 * sin(t * 0.8 + Double(i))
+            let angle = Double(i) * .pi / 6 + t * 0.06
+            let inner = 44.0, outer = 74.0 + 10 * sin(t * 0.9 + Double(i) * 1.3)
             var ray = Path()
             ray.move(to: CGPoint(x: center.x + cos(angle) * inner,
                                  y: center.y + sin(angle) * inner))
             ray.addLine(to: CGPoint(x: center.x + cos(angle) * outer,
                                     y: center.y + sin(angle) * outer))
             context.stroke(ray,
-                           with: .color(Color.orange.opacity(0.35 * strength)),
-                           style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                           with: .color(Color.orange.opacity(0.5 * strength)),
+                           style: StrokeStyle(lineWidth: 4, lineCap: .round))
         }
+        let disc = Path(ellipseIn: CGRect(x: center.x - 30, y: center.y - 30,
+                                          width: 60, height: 60))
+        context.fill(disc, with: .radialGradient(
+            Gradient(colors: [Color(red: 1, green: 0.96, blue: 0.78),
+                              Color(red: 1, green: 0.78, blue: 0.30)]),
+            center: center, startRadius: 0, endRadius: 30))
     }
 
     private func moon(_ context: GraphicsContext, _ size: CGSize) {
-        let center = CGPoint(x: size.width * 0.82, y: size.height * 0.15)
-        let glow = Path(ellipseIn: CGRect(x: center.x - 90, y: center.y - 90,
-                                          width: 180, height: 180))
+        let center = CGPoint(x: size.width * 0.80, y: size.height * 0.14)
+        let glow = Path(ellipseIn: CGRect(x: center.x - 130, y: center.y - 130,
+                                          width: 260, height: 260))
         context.fill(glow, with: .radialGradient(
-            Gradient(colors: [Color.white.opacity(0.20), .clear]),
-            center: center, startRadius: 0, endRadius: 90))
-        let disc = Path(ellipseIn: CGRect(x: center.x - 24, y: center.y - 24,
-                                          width: 48, height: 48))
-        context.fill(disc, with: .color(Color(red: 0.96, green: 0.95, blue: 0.88)
-            .opacity(0.92)))
+            Gradient(colors: [Color(red: 0.82, green: 0.88, blue: 1).opacity(0.34),
+                              .clear]),
+            center: center, startRadius: 0, endRadius: 130))
+        let disc = Path(ellipseIn: CGRect(x: center.x - 27, y: center.y - 27,
+                                          width: 54, height: 54))
+        context.fill(disc, with: .radialGradient(
+            Gradient(colors: [Color(red: 0.99, green: 0.98, blue: 0.92),
+                              Color(red: 0.88, green: 0.88, blue: 0.82)]),
+            center: CGPoint(x: center.x - 8, y: center.y - 8),
+            startRadius: 0, endRadius: 40))
         var cut = context
         cut.blendMode = .destinationOut
-        let shadow = Path(ellipseIn: CGRect(x: center.x - 8, y: center.y - 30,
-                                            width: 44, height: 44))
+        let shadow = Path(ellipseIn: CGRect(x: center.x - 4, y: center.y - 34,
+                                            width: 50, height: 50))
         cut.fill(shadow, with: .color(.black))
     }
 
     private func stars(_ context: GraphicsContext, _ size: CGSize, _ t: Double) {
-        for i in 0..<80 {
+        for i in 0..<140 {
             let x = rand(i, 1) * size.width
-            let y = rand(i, 2) * size.height * 0.55
-            let twinkle = 0.35 + 0.65 * abs(sin(t * (0.6 + rand(i, 3)) + Double(i)))
-            let r = 0.8 + rand(i, 4) * 1.4
+            let y = rand(i, 2) * size.height * 0.58
+            let twinkle = 0.30 + 0.70 * abs(sin(t * (0.5 + rand(i, 3) * 1.4)
+                                                 + Double(i) * 1.7))
+            let r = 0.7 + rand(i, 4) * 1.7
             let star = Path(ellipseIn: CGRect(x: x - r, y: y - r,
                                               width: r * 2, height: r * 2))
-            context.fill(star, with: .color(Color.white.opacity(0.75 * twinkle)))
+            context.fill(star, with: .color(Color.white.opacity(0.9 * twinkle)))
+            // 少数亮星带十字星芒
+            if i % 14 == 0 {
+                let len = 7 + rand(i, 9) * 6
+                var cross = Path()
+                cross.move(to: CGPoint(x: x - len, y: y))
+                cross.addLine(to: CGPoint(x: x + len, y: y))
+                cross.move(to: CGPoint(x: x, y: y - len))
+                cross.addLine(to: CGPoint(x: x, y: y + len))
+                context.stroke(cross,
+                               with: .color(Color.white.opacity(0.45 * twinkle)),
+                               style: StrokeStyle(lineWidth: 1.1, lineCap: .round))
+            }
         }
     }
 
+    /// 双层云：远层小而淡、慢，近层大而浓、快；整层高斯模糊出蓬松感，
+    /// 云底压一层暗色出体积
     private func clouds(_ context: GraphicsContext, _ size: CGSize, _ t: Double,
-                        count: Int, alpha: Double, tint: Color) {
-        for i in 0..<count {
-            let speed = 6 + rand(i, 5) * 10          // pt/s 缓慢漂移
-            let span = size.width + 360
-            let x = (rand(i, 6) * span + t * speed)
-                .truncatingRemainder(dividingBy: span) - 180
-            let y = size.height * (0.06 + rand(i, 7) * 0.26)
-            let scale = 0.7 + rand(i, 8) * 0.9
-            cloudPuff(context, center: CGPoint(x: x, y: y),
-                      scale: scale, alpha: alpha, tint: tint)
+                        count: Int, alpha: Double, tint: Color, cover: Double) {
+        for layer in 0..<2 {
+            let far = layer == 0
+            context.drawLayer { ctx in
+                ctx.addFilter(.blur(radius: far ? 16 : 10))
+                for i in 0..<count {
+                    let seed = i * 2 + layer
+                    let speed = (far ? 7.0 : 15.0) + rand(seed, 5) * (far ? 6 : 12)
+                    let span = size.width + 520
+                    let x = (rand(seed, 6) * span + t * speed)
+                        .truncatingRemainder(dividingBy: span) - 260
+                    let y = size.height * (0.04 + rand(seed, 7) * cover)
+                    let scale = (far ? 0.75 : 1.25) + rand(seed, 8) * 0.8
+                    let a = alpha * (far ? 0.55 : 1.0)
+                    // 云底暗部
+                    cloudPuff(ctx, center: CGPoint(x: x, y: y + 14 * scale),
+                              scale: scale, alpha: a * 0.55,
+                              tint: Color(red: 0.42, green: 0.47, blue: 0.56))
+                    cloudPuff(ctx, center: CGPoint(x: x, y: y),
+                              scale: scale, alpha: a, tint: tint)
+                }
+            }
         }
     }
 
     private func cloudPuff(_ context: GraphicsContext, center: CGPoint,
                            scale: Double, alpha: Double, tint: Color) {
         let puffs: [(dx: Double, dy: Double, r: Double)] = [
-            (-52, 6, 34), (-24, -8, 44), (8, -14, 50), (40, -4, 40), (64, 8, 30),
+            (-64, 10, 38), (-34, -8, 52), (2, -18, 60),
+            (40, -10, 50), (72, 8, 38), (16, 12, 44), (-20, 14, 42),
         ]
         for puff in puffs {
             let r = puff.r * scale
             let rect = CGRect(x: center.x + puff.dx * scale - r,
-                              y: center.y + puff.dy * scale - r * 0.72,
-                              width: r * 2, height: r * 1.44)
+                              y: center.y + puff.dy * scale - r * 0.70,
+                              width: r * 2, height: r * 1.40)
             context.fill(Path(ellipseIn: rect),
                          with: .color(tint.opacity(alpha)))
         }
     }
 
-    private func rain(_ context: GraphicsContext, _ size: CGSize, _ t: Double,
-                      count: Int, speed: Double) {
-        for i in 0..<count {
-            let fall = (rand(i, 11) + t * speed * (0.75 + rand(i, 12) * 0.5))
-                .truncatingRemainder(dividingBy: 1.15)
-            let x = rand(i, 13) * (size.width + 80) - 40 + fall * 30
-            let y = fall * size.height - size.height * 0.08
-            let length = 13 + rand(i, 14) * 13
-            var drop = Path()
-            drop.move(to: CGPoint(x: x, y: y))
-            drop.addLine(to: CGPoint(x: x - length * 0.22, y: y + length))
-            context.stroke(drop,
-                           with: .color(Color(red: 0.65, green: 0.78, blue: 0.95)
-                               .opacity(0.45)),
-                           style: StrokeStyle(lineWidth: 1.4, lineCap: .round))
-        }
-    }
-
-    private func snow(_ context: GraphicsContext, _ size: CGSize, _ t: Double,
-                      count: Int) {
-        for i in 0..<count {
-            let fall = (rand(i, 21) + t * 0.055 * (0.7 + rand(i, 22) * 0.7))
-                .truncatingRemainder(dividingBy: 1.1)
-            let sway = sin(t * (0.7 + rand(i, 23)) + Double(i) * 1.7) * 16
-            let x = rand(i, 24) * size.width + sway
-            let y = fall * size.height - size.height * 0.05
-            let r = 1.4 + rand(i, 25) * 2.4
-            let flake = Path(ellipseIn: CGRect(x: x - r, y: y - r,
-                                               width: r * 2, height: r * 2))
-            context.fill(flake, with: .color(Color.white.opacity(0.85)))
-        }
-    }
-
-    private func fogBands(_ context: GraphicsContext, _ size: CGSize, _ t: Double,
-                          tint: Color, alpha: Double) {
-        for i in 0..<6 {
-            let speed = 10 + rand(i, 31) * 16
-            let span = size.width + 520
-            let x = (rand(i, 32) * span + t * speed)
-                .truncatingRemainder(dividingBy: span) - 260
-            let y = size.height * (0.16 + Double(i) * 0.13)
-            let rect = CGRect(x: x - 240, y: y, width: 480, height: 54)
-            context.fill(Path(ellipseIn: rect), with: .color(tint.opacity(alpha)))
-        }
-    }
-
     private func windStreaks(_ context: GraphicsContext, _ size: CGSize,
                              _ t: Double, tint: Color) {
-        for i in 0..<46 {
-            let speed = 0.35 + rand(i, 41) * 0.45
+        for i in 0..<60 {
+            let speed = 0.35 + rand(i, 41) * 0.5
             let move = (rand(i, 42) + t * speed).truncatingRemainder(dividingBy: 1.25)
-            let x = move * (size.width + 160) - 160
-            let y = rand(i, 43) * size.height * 0.8 + size.height * 0.08
-            let length = 34 + rand(i, 44) * 56
+            let x = move * (size.width + 180) - 180
+            let y = rand(i, 43) * size.height * 0.82 + size.height * 0.06
+            let length = 40 + rand(i, 44) * 70
             var streak = Path()
             streak.move(to: CGPoint(x: x, y: y))
             streak.addLine(to: CGPoint(x: x + length, y: y - length * 0.06))
-            context.stroke(streak, with: .color(tint.opacity(0.28)),
-                           style: StrokeStyle(lineWidth: 1.6, lineCap: .round))
+            context.stroke(streak, with: .color(tint.opacity(0.38)),
+                           style: StrokeStyle(lineWidth: 2, lineCap: .round))
         }
     }
 
     private func lightning(_ context: GraphicsContext, _ size: CGSize, _ t: Double) {
-        let cycle = t.truncatingRemainder(dividingBy: 7)
-        guard cycle < 0.14 else { return }
+        // 双闪：主闪 + 紧跟一次弱闪
+        let cycle = t.truncatingRemainder(dividingBy: 6.5)
+        let flashAlpha: Double
+        if cycle < 0.10 {
+            flashAlpha = 0.30
+        } else if cycle < 0.16 {
+            flashAlpha = 0.06
+        } else if cycle < 0.26 {
+            flashAlpha = 0.20
+        } else {
+            return
+        }
         let flash = Path(CGRect(origin: .zero, size: size))
-        context.fill(flash, with: .color(Color.white.opacity(0.16)))
+        context.fill(flash, with: .color(Color.white.opacity(flashAlpha)))
         var bolt = Path()
-        let x = size.width * 0.76, y = size.height * 0.10
+        let x = size.width * 0.74, y = size.height * 0.08
         bolt.move(to: CGPoint(x: x, y: y))
-        bolt.addLine(to: CGPoint(x: x - 14, y: y + 44))
-        bolt.addLine(to: CGPoint(x: x + 2, y: y + 44))
-        bolt.addLine(to: CGPoint(x: x - 18, y: y + 96))
-        context.stroke(bolt, with: .color(Color.yellow.opacity(0.85)),
-                       style: StrokeStyle(lineWidth: 3, lineCap: .round,
+        bolt.addLine(to: CGPoint(x: x - 16, y: y + 52))
+        bolt.addLine(to: CGPoint(x: x + 3, y: y + 52))
+        bolt.addLine(to: CGPoint(x: x - 22, y: y + 116))
+        context.stroke(bolt, with: .color(Color.yellow.opacity(0.9)),
+                       style: StrokeStyle(lineWidth: 3.5, lineCap: .round,
                                           lineJoin: .round))
     }
 }
