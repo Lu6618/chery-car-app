@@ -257,6 +257,68 @@ enum KuwoAPI {
         }
     }
 
+    /// 各平台热歌榜（推荐/排行榜用）
+    static func chartSongs(source: String) async -> [Song] {
+        switch source {
+        case "wy":
+            guard let json = await getJSON("https://music.163.com/api/playlist/detail?id=3778678",
+                                           referer: "https://music.163.com"),
+                  let result = json["result"] as? [String: Any],
+                  let tracks = result["tracks"] as? [[String: Any]] else { return [] }
+            return tracks.prefix(50).compactMap { item in
+                guard let sid = item["id"] else { return nil }
+                let artists = (item["artists"] as? [[String: Any]] ?? [])
+                    .compactMap { $0["name"] as? String }.joined(separator: "/")
+                let album = item["album"] as? [String: Any]
+                return Song(id: "wy:\(sid)", title: item["name"] as? String ?? "",
+                            artist: artists, album: album?["name"] as? String ?? "",
+                            artwork: album?["picUrl"] as? String,
+                            duration: Double(item["duration"] as? Int ?? 0) / 1000,
+                            source: "wy", platformId: "\(sid)")
+            }
+        case "tx":
+            guard let json = await getJSON("https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg?topid=26&format=json",
+                                           referer: "https://y.qq.com"),
+                  let list = json["songlist"] as? [[String: Any]] else { return [] }
+            return list.prefix(50).compactMap { entry in
+                guard let item = entry["data"] as? [String: Any],
+                      let mid = item["songmid"] as? String else { return nil }
+                let singers = (item["singer"] as? [[String: Any]] ?? [])
+                    .compactMap { $0["name"] as? String }.joined(separator: "/")
+                let albumMid = item["albummid"] as? String ?? ""
+                return Song(id: "tx:\(mid)", title: decodeEntities(item["songname"] as? String ?? ""),
+                            artist: singers, album: item["albumname"] as? String ?? "",
+                            artwork: albumMid.isEmpty ? nil
+                                : "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(albumMid).jpg",
+                            duration: Double(item["interval"] as? Int ?? 0),
+                            source: "tx", platformId: mid)
+            }
+        case "kg":
+            guard let json = await getJSON("http://mobilecdn.kugou.com/api/v3/rank/song?version=9108&ranktype=1&plat=0&pagesize=50&area_code=1&page=1&rankid=8888&with_res_tag=0&show_portrait_mv=1"),
+                  let data = json["data"] as? [String: Any],
+                  let list = data["info"] as? [[String: Any]] else { return [] }
+            return list.compactMap { item in
+                guard let hash = item["hash"] as? String, !hash.isEmpty else { return nil }
+                let img = (item["imgurl"] as? String ?? "")
+                    .replacingOccurrences(of: "{size}", with: "400")
+                return Song(id: "kg:\(hash)", title: decodeEntities(item["songname"] as? String ?? ""),
+                            artist: item["singername"] as? String ?? "",
+                            album: item["album_name"] as? String ?? "",
+                            artwork: img.isEmpty ? nil : img,
+                            duration: Double(item["duration"] as? Int ?? 0),
+                            source: "kg", platformId: hash)
+            }
+        case "mg":
+            return await searchMg("热门歌曲")
+        case "qs":
+            return await searchQs("热门歌曲")
+        default:
+            let lists = await topLists()
+            guard let first = lists.first else { return [] }
+            return await topListSongs(first.id)
+        }
+    }
+
     struct TopList: Identifiable {
         var id: String
         var title: String
@@ -1036,6 +1098,8 @@ struct MusicHomeView: View {
     @State private var openedList: KuwoAPI.TopList?
     @State private var openedSongs: [Song] = []
     @State private var showPlayer = false
+    @State private var chartPlatform = "kw"
+    @State private var chartSongsCache: [String: [Song]] = [:]
 
     var body: some View {
         VStack(spacing: 12) {
@@ -1048,10 +1112,15 @@ struct MusicHomeView: View {
                 case 0:
                     songList(recommendSongs, emptyText: "加载推荐中…")
                 case 1:
-                    if let openedList {
-                        openedListView(openedList)
+                    chartPlatformBar
+                    if chartPlatform == "kw" {
+                        if let openedList {
+                            openedListView(openedList)
+                        } else {
+                            topListGrid
+                        }
                     } else {
-                        topListGrid
+                        songList(chartSongsCache[chartPlatform] ?? [], emptyText: "加载热歌榜中…")
                     }
                 default:
                     songList(player.favorites, emptyText: "还没有收藏，点歌曲右侧的 ♡ 收藏")
@@ -1195,6 +1264,31 @@ struct MusicHomeView: View {
         .onTapGesture { action() }
     }
 
+    private var chartPlatformBar: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach([("kw", "酷我"), ("wy", "网易云"), ("tx", "QQ音乐"),
+                         ("kg", "酷狗"), ("mg", "咪咕"), ("qs", "汽水")], id: \.0) { code, name in
+                    Button {
+                        chartPlatform = code
+                        openedList = nil
+                        if code != "kw", chartSongsCache[code] == nil {
+                            Task { chartSongsCache[code] = await KuwoAPI.chartSongs(source: code) }
+                        }
+                    } label: {
+                        Text(name)
+                            .font(.system(size: 12, weight: chartPlatform == code ? .semibold : .regular))
+                            .foregroundStyle(chartPlatform == code ? Color.bg1 : Color.softWhite)
+                            .padding(.horizontal, 13)
+                            .padding(.vertical, 6)
+                            .background(chartPlatform == code ? Color.softWhite : Color.tile, in: Capsule())
+                    }
+                    .buttonStyle(PressableButtonStyle())
+                }
+            }
+        }
+    }
+
     private var topListGrid: some View {
         ScrollView {
             LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
@@ -1247,8 +1341,26 @@ struct MusicHomeView: View {
         if topLists.isEmpty {
             topLists = await KuwoAPI.topLists()
         }
-        if recommendSongs.isEmpty, let first = topLists.first {
-            recommendSongs = await KuwoAPI.topListSongs(first.id)
+        if recommendSongs.isEmpty {
+            // 推荐：六平台热歌榜混合轮排，不再只有酷我
+            async let kw = KuwoAPI.chartSongs(source: "kw")
+            async let wy = KuwoAPI.chartSongs(source: "wy")
+            async let tx = KuwoAPI.chartSongs(source: "tx")
+            async let kg = KuwoAPI.chartSongs(source: "kg")
+            async let mg = KuwoAPI.chartSongs(source: "mg")
+            async let qs = KuwoAPI.chartSongs(source: "qs")
+            let groups = await [kw, wy, tx, kg, mg, qs]
+            var mixed: [Song] = []
+            var round = 0
+            while mixed.count < 60 {
+                var added = false
+                for group in groups where round < group.count {
+                    mixed.append(group[round]); added = true
+                }
+                if !added { break }
+                round += 1
+            }
+            recommendSongs = mixed
         }
     }
 
@@ -1479,6 +1591,8 @@ struct PlayerView: View {
 struct MusicCapsuleView: View {
     @ObservedObject private var player = MusicPlayer.shared
     @State private var showPlayer = false
+    @State private var chartPlatform = "kw"
+    @State private var chartSongsCache: [String: [Song]] = [:]
     @State private var rotation: Double = 0
     @State private var dragX: CGFloat = 0
 
