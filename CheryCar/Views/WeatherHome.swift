@@ -131,7 +131,8 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
     override init() {
         super.init()
         manager.delegate = self
-        manager.desiredAccuracy = kCLLocationAccuracyKilometer
+        // 精准定位（Lu 定）：胶囊显示街道级地名，精度拉满
+        manager.desiredAccuracy = kCLLocationAccuracyBest
     }
 
     func request(_ completion: @escaping (CLLocationCoordinate2D?) -> Void) {
@@ -143,6 +144,11 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
+            // 模糊定位授权会偏几百米到几公里：请求临时精准授权
+            if manager.accuracyAuthorization == .reducedAccuracy {
+                manager.requestTemporaryFullAccuracyAuthorization(
+                    withPurposeKey: "WeatherPrecise") { _ in }
+            }
             manager.requestLocation()
         default:
             finish(nil)
@@ -180,6 +186,65 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
     }
 }
 
+// MARK: - 坐标系转换（WGS-84 ↔ GCJ-02 火星坐标）
+
+/// 手机 GPS 是 WGS-84；高德、彩云用 GCJ-02，不转换在国内偏几百米。
+/// 车机上报坐标本身就是 GCJ-02。Open-Meteo / CLGeocoder 用 WGS-84。
+enum CoordTransform {
+    private static let a = 6378245.0
+    private static let ee = 0.00669342162296594323
+
+    private static func outOfChina(_ c: CLLocationCoordinate2D) -> Bool {
+        c.longitude < 72.004 || c.longitude > 137.8347
+            || c.latitude < 0.8293 || c.latitude > 55.8271
+    }
+
+    private static func transformLat(x: Double, y: Double) -> Double {
+        var ret = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y
+            + 0.1 * x * y + 0.2 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * .pi) + 20.0 * sin(2.0 * x * .pi)) * 2.0 / 3.0
+        ret += (20.0 * sin(y * .pi) + 40.0 * sin(y / 3.0 * .pi)) * 2.0 / 3.0
+        ret += (160.0 * sin(y / 12.0 * .pi) + 320.0 * sin(y * .pi / 30.0)) * 2.0 / 3.0
+        return ret
+    }
+
+    private static func transformLon(x: Double, y: Double) -> Double {
+        var ret = 300.0 + x + 2.0 * y + 0.1 * x * x
+            + 0.1 * x * y + 0.1 * sqrt(abs(x))
+        ret += (20.0 * sin(6.0 * x * .pi) + 20.0 * sin(2.0 * x * .pi)) * 2.0 / 3.0
+        ret += (20.0 * sin(x * .pi) + 40.0 * sin(x / 3.0 * .pi)) * 2.0 / 3.0
+        ret += (150.0 * sin(x / 12.0 * .pi) + 300.0 * sin(x / 30.0 * .pi)) * 2.0 / 3.0
+        return ret
+    }
+
+    static func wgsToGcj(_ c: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        if outOfChina(c) { return c }
+        var dLat = transformLat(x: c.longitude - 105.0, y: c.latitude - 35.0)
+        var dLon = transformLon(x: c.longitude - 105.0, y: c.latitude - 35.0)
+        let radLat = c.latitude / 180.0 * .pi
+        var magic = sin(radLat)
+        magic = 1 - ee * magic * magic
+        let sqrtMagic = sqrt(magic)
+        dLat = (dLat * 180.0) / ((a * (1 - ee)) / (magic * sqrtMagic) * .pi)
+        dLon = (dLon * 180.0) / (a / sqrtMagic * cos(radLat) * .pi)
+        return CLLocationCoordinate2D(latitude: c.latitude + dLat,
+                                      longitude: c.longitude + dLon)
+    }
+
+    /// 迭代反解，精度足够天气/地名用
+    static func gcjToWgs(_ c: CLLocationCoordinate2D) -> CLLocationCoordinate2D {
+        if outOfChina(c) { return c }
+        var guess = c
+        for _ in 0..<3 {
+            let converted = wgsToGcj(guess)
+            guess = CLLocationCoordinate2D(
+                latitude: guess.latitude + (c.latitude - converted.latitude),
+                longitude: guess.longitude + (c.longitude - converted.longitude))
+        }
+        return guess
+    }
+}
+
 // MARK: - 天气数据仓库
 
 @MainActor
@@ -201,21 +266,30 @@ final class WeatherStore: ObservableObject {
             .trimmingCharacters(in: .whitespacesAndNewlines)
         let useCar = UserDefaults.standard.bool(forKey: "app.weatherUseCarLocation")
 
-        var coord: CLLocationCoordinate2D?
+        // 手机 GPS = WGS-84，车机坐标 = GCJ-02；两种坐标系都备好，
+        // 高德/彩云传 GCJ-02，Open-Meteo/CLGeocoder 传 WGS-84
+        var wgsCoord: CLLocationCoordinate2D?
+        var gcjCoord: CLLocationCoordinate2D?
         var source = "手机定位"
         if useCar, let carCoordinate {
-            coord = carCoordinate
+            gcjCoord = carCoordinate
+            wgsCoord = CoordTransform.gcjToWgs(carCoordinate)
             source = "车辆位置"
         } else {
-            coord = await withCheckedContinuation { cont in
+            let gps = await withCheckedContinuation { cont in
                 locator.request { cont.resume(returning: $0) }
             }
-            if coord == nil, let carCoordinate {
-                coord = carCoordinate
+            if let gps {
+                wgsCoord = gps
+                gcjCoord = CoordTransform.wgsToGcj(gps)
+            } else if let carCoordinate {
+                gcjCoord = carCoordinate
+                wgsCoord = CoordTransform.gcjToWgs(carCoordinate)
                 source = "车辆位置"
             }
         }
-        guard let coord else { return }
+        guard let wgsCoord, let gcjCoord else { return }
+        let coord = wgsCoord
 
         let expectedProvider = key.isEmpty ? "Open-Meteo" : "彩云天气"
         if !force, weather != nil, let lastFetch,
@@ -233,14 +307,28 @@ final class WeatherStore: ObservableObject {
 
         var result: HomeWeather?
         if !key.isEmpty {
-            result = await fetchCaiyun(key: key, coord: coord, source: source)
+            // 彩云坐标系是 GCJ-02
+            result = await fetchCaiyun(key: key, coord: gcjCoord, source: source)
         }
         if result == nil {
-            result = await fetchOpenMeteo(coord: coord, source: source)
+            result = await fetchOpenMeteo(coord: wgsCoord, source: source)
         }
         guard var result else { return }
-        result.placeName = await PlaceName.resolve(lat: coord.latitude,
-                                                   lon: coord.longitude)
+        // 地名：高德（GCJ-02，区县街道级）优先，系统解析（WGS-84）兜底
+        var place = await AmapAPI.regeocodeArea(lat: gcjCoord.latitude,
+                                                lon: gcjCoord.longitude)
+        if place == nil {
+            let placemarks = try? await CLGeocoder().reverseGeocodeLocation(
+                CLLocation(latitude: wgsCoord.latitude,
+                           longitude: wgsCoord.longitude))
+            if let p = placemarks?.first {
+                let parts = [p.subLocality, p.thoroughfare]
+                    .compactMap { $0 }
+                    .filter { !$0.isEmpty }
+                place = parts.isEmpty ? p.locality : parts.joined()
+            }
+        }
+        result.placeName = place
             ?? (source == "车辆位置" ? "车辆位置" : "当前位置")
         weather = result
         lastFetch = Date()
