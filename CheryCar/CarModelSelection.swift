@@ -13,12 +13,16 @@ enum CarModelKind: String, CaseIterable {
     case arrizo8
     case arrizo8pro
     case tiggo8
+    case tiggo9
+    case fulwina9
 
     var displayName: String {
         switch self {
         case .arrizo8: return "艾瑞泽8"
         case .arrizo8pro: return "艾瑞泽8 PRO"
         case .tiggo8: return "瑞虎8"
+        case .tiggo9: return "瑞虎9"
+        case .fulwina9: return "风云A9"
         }
     }
 
@@ -49,6 +53,8 @@ enum CarModelKind: String, CaseIterable {
         case .arrizo8: return 10_991_055
         case .arrizo8pro: return 14_405_131
         case .tiggo8: return 28_089_807
+        case .tiggo9: return 15_210_998
+        case .fulwina9: return 7_766_242
         }
     }
 
@@ -82,6 +88,8 @@ enum CarModelKind: String, CaseIterable {
         switch url.lastPathComponent {
         case "arrizo8pro.usdz": return .arrizo8pro
         case "tiggo8.usdz": return .tiggo8
+        case "tiggo9.usdz": return .tiggo9
+        case "fulwina9.usdz": return .fulwina9
         default: return .arrizo8
         }
     }
@@ -110,7 +118,9 @@ enum CarModelKind: String, CaseIterable {
             .filter { !$0.isWhitespace }
             .uppercased()
         if squashed.contains("艾瑞泽8PRO") { return .arrizo8pro }
+        if squashed.contains("瑞虎9") { return .tiggo9 }
         if squashed.contains("瑞虎8") { return .tiggo8 }
+        if squashed.contains("风云A9") { return .fulwina9 }
         return .arrizo8
     }
 }
