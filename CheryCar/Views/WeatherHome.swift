@@ -128,32 +128,43 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
     private var completion: ((CLLocationCoordinate2D?) -> Void)?
     private var timeout: DispatchWorkItem?
+    /// 收集到的最佳定位点（首个点常是缓存粗定位，等它收敛）
+    private var best: CLLocation?
 
     override init() {
         super.init()
         manager.delegate = self
         // 精准定位（Lu 定）：胶囊显示街道级地名，精度拉满
         manager.desiredAccuracy = kCLLocationAccuracyBest
+        manager.distanceFilter = kCLDistanceFilterNone
     }
 
     func request(_ completion: @escaping (CLLocationCoordinate2D?) -> Void) {
         self.completion = completion
-        let work = DispatchWorkItem { [weak self] in self?.finish(nil) }
+        best = nil
+        // 最多等 8 秒收敛，超时用期间精度最好的点
+        let work = DispatchWorkItem { [weak self] in
+            self?.finish(self?.best?.coordinate)
+        }
         timeout = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 10, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
         switch manager.authorizationStatus {
         case .notDetermined:
             manager.requestWhenInUseAuthorization()
         case .authorizedWhenInUse, .authorizedAlways:
-            // 模糊定位授权会偏几百米到几公里：请求临时精准授权
-            if manager.accuracyAuthorization == .reducedAccuracy {
-                manager.requestTemporaryFullAccuracyAuthorization(
-                    withPurposeKey: "WeatherPrecise") { _ in }
-            }
-            manager.requestLocation()
+            start()
         default:
             finish(nil)
         }
+    }
+
+    private func start() {
+        // 模糊定位授权会偏几百米到几公里：请求临时精准授权
+        if manager.accuracyAuthorization == .reducedAccuracy {
+            manager.requestTemporaryFullAccuracyAuthorization(
+                withPurposeKey: "WeatherPrecise") { _ in }
+        }
+        manager.startUpdatingLocation()
     }
 
     private func finish(_ coord: CLLocationCoordinate2D?) {
@@ -161,6 +172,7 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
         self.completion = nil
         timeout?.cancel()
         timeout = nil
+        manager.stopUpdatingLocation()
         completion(coord)
     }
 
@@ -168,7 +180,7 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
         guard completion != nil else { return }
         switch manager.authorizationStatus {
         case .authorizedWhenInUse, .authorizedAlways:
-            manager.requestLocation()
+            start()
         case .denied, .restricted:
             finish(nil)
         default:
@@ -178,12 +190,27 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
 
     func locationManager(_ manager: CLLocationManager,
                          didUpdateLocations locations: [CLLocation]) {
-        finish(locations.last?.coordinate)
+        for loc in locations {
+            // 只收新鲜点（10 秒内），精度取最优
+            guard loc.horizontalAccuracy >= 0,
+                  abs(loc.timestamp.timeIntervalSinceNow) < 10 else { continue }
+            if best == nil
+                || loc.horizontalAccuracy < best!.horizontalAccuracy {
+                best = loc
+            }
+        }
+        // 精度进 20 米就够街道级地名了，不再等
+        if let best, best.horizontalAccuracy <= 20 {
+            finish(best.coordinate)
+        }
     }
 
     func locationManager(_ manager: CLLocationManager,
                          didFailWithError error: Error) {
-        finish(nil)
+        // 瞬时失败不放弃，等超时用最佳点兜底
+        if best == nil, (error as? CLError)?.code == .denied {
+            finish(nil)
+        }
     }
 }
 
