@@ -255,6 +255,11 @@ public final class DigitalKeyService: ObservableObject {
             let status = try await client.initialize(for: identity, credentials: credentials)
             apply(status)
             message = "✅ " + status.message + "\n本机身份已注册到钥匙服务，接下来查询车辆授权。"
+        } catch IngeekProvisioningError.alreadyAttempted {
+            // 早就初始化过：不是错误，引导直接去重新领取
+            let current = await client.status()
+            apply(current)
+            message = "本机身份早就初始化过了，不用重复点 00。临时钥匙过期就点下方「重新领取临时钥匙」。"
         } catch {
             let current = await client.status()
             apply(current)
@@ -318,8 +323,14 @@ public final class DigitalKeyService: ObservableObject {
     /// 直接看 35 返回的钥匙状态。
     public func refreshKey(vin: String) async {
         guard !busy else { return }
-        guard requireAuthorization(vin: vin, boundClient: true) else { return }
-        guard let client else { message = "先读取账号。"; return }
+        guard requireAuthorization(vin: vin) else { return }
+        if client == nil || clientVIN != vin {
+            await syncAccount(vin: vin)
+        }
+        guard let client else {
+            if message.isEmpty { message = "读账号失败，先回主界面刷新车辆列表再试。" }
+            return
+        }
         busy = true
         defer { busy = false }
         var didDelete = false
@@ -339,7 +350,15 @@ public final class DigitalKeyService: ObservableObject {
             didDelete = true
             try await client.clearDownloadAttempt(vin: vin)
             let identity = try identity()
-            let receipt = try await client.downloadAndSave(vin: vin, identity: identity, store: store)
+            let receipt: IngeekAuthorizedKeyImport.Receipt
+            do {
+                receipt = try await client.downloadAndSave(vin: vin, identity: identity, store: store)
+            } catch IngeekProvisioningError.alreadyAttempted {
+                // 领取记录没清干净挡了路：清掉、重查 35、再领一次
+                try await client.clearDownloadAttempt(vin: vin)
+                _ = try await client.keyStatus(vin: vin)
+                receipt = try await client.downloadAndSave(vin: vin, identity: identity, store: store)
+            }
             hasMaterial = true
             materialDownloadedAt = (try? store.load())?.downloadedAt
             let status = await client.status()
