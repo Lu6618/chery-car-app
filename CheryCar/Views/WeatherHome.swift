@@ -798,9 +798,10 @@ struct WeatherSkyBackground: View {
             .colorEffect(ShaderLibrary.weatherSky(
                 .float2(Float(size.width), Float(size.height)),
                 .float(time),
-                .float4(p.skyTop),
-                .float4(p.skyBottom),
-                .float4(p.cloud),
+                .float4(p.skyTop.x, p.skyTop.y, p.skyTop.z, p.skyTop.w),
+                .float4(p.skyBottom.x, p.skyBottom.y,
+                        p.skyBottom.z, p.skyBottom.w),
+                .float4(p.cloud.x, p.cloud.y, p.cloud.z, p.cloud.w),
                 .float4(p.coverage, p.cloudAlpha, p.drift, p.precipType),
                 .float4(p.precipIntensity, p.stars, p.sunMoon, p.fog)
             ))
