@@ -1680,23 +1680,8 @@ private struct SceneCarView: UIViewRepresentable {
                 plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate)
             }
             setupModelState(pivot)
-            // v172 接地阴影（与旧管线同制同位：rig/材质管线
-            // 之后挂 pivot，不进任何收集口径）
-            // v210：艾瑞泽8 PRO 跳过阴影斑——其地板实时反射
-            // 已回开（v208 修掉真凶后与艾瑞泽8 对齐），接地感
-            // 由反射承担、不再叠静态斑；艾瑞泽8维持原样
-            if !modelKind.usesProPipeline {
-                let shadowMat = SCNMaterial()
-                shadowMat.diffuse.contents = SceneCarView.shadowBlobImage()
-                shadowMat.lightingModel = .constant
-                shadowMat.writesToDepthBuffer = false
-                let groundShadow = SCNNode(geometry: SCNPlane(width: 3.4, height: 5.4))
-                groundShadow.geometry?.materials = [shadowMat]
-                groundShadow.eulerAngles = SCNVector3(-Float.pi / 2, 0, 0)
-                groundShadow.position = SCNVector3(0, 0.01, 0)
-                groundShadow.name = "groundShadow"
-                pivot.addChildNode(groundShadow)
-            }
+            // 车底阴影移除（Lu 定）：不再挂静态阴影斑，
+            // 接地感只靠地板反射
             return (pivot, paintMats, plateMats)
         }
 
@@ -2174,6 +2159,9 @@ private struct SceneCarView: UIViewRepresentable {
                         paintMats.append(m)
                     } else if name.contains("m_ext_glass"), !deferGlass {
                         SceneCarView.applyProGlassOpacity(to: m)
+                    } else if name.contains("carshadow") {
+                        // 车底阴影移除（Lu 定），反射保留
+                        m.transparency = 0
                     }
                     return m
                 }
@@ -2427,7 +2415,7 @@ private struct SceneCarView: UIViewRepresentable {
             bg.getRed(nil, green: nil, blue: nil, alpha: &alpha)
             if alpha < 0.01 {
                 floorMat?.transparency = 0
-                floor?.reflectivity = 0
+                floor?.reflectivity = 0.45
             } else {
                 floorMat?.transparency = 1
                 // v210：与 makeUIView 的地板创建同口径——两车型
