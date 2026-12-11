@@ -211,22 +211,76 @@ enum KuwoAPI {
     // 顺序：裤佬 nxinxz → 海棠 POST → 酷我官方 nmobi。
     // 每路按音质降级链试；返回 (直链, 实际音质, 接口名)。
 
-    static func resolve(songId: String, quality: MusicQuality) async -> (url: URL, quality: MusicQuality, source: String)? {
-        // 音源采用 helloworld (pdone/lx-music-source) 的酷我接口链：
-        // 海棠 resolve-url（master/atmos）→ 酷我官方 nmobi；裤佬作最后兜底。
+    static func resolve(song: Song, quality: MusicQuality) async -> (url: URL, quality: MusicQuality, source: String)? {
+        // 音源采用「非常刀」(Mac-XK/KMusic) 的酷我回退链：
+        // 星海 → 溯音酷我（搜索式）→ 长青 → 念心，逐家试、音质自动降级。
         for q in quality.fallbackChain {
-            if q == .lossless,
-               let url = await resolveHaitang(songId: songId, level: "master") {
-                return (url, q, "海棠")
+            if let url = await resolveXinghai(songId: song.id, quality: q) {
+                return (url, q, "星海")
             }
-            if let url = await resolveNmobi(songId: songId, quality: q) {
-                return (url, q, "酷我官方")
+            if let url = await resolveSuyinKw(song: song, quality: q) {
+                return (url, q, "溯音酷我")
             }
-            if let url = URL(string: "https://music.nxinxz.com/kw.php?id=\(songId)&level=\(q.nxinxzLevel)&type=mp3"),
+            if let url = await resolveTemplate(
+                "https://musicapi.haitangw.net/music/kw.php?type=mp3&id=\(song.id)&level=\(q.nxinxzLevel)") {
+                return (url, q, "长青")
+            }
+            if let url = URL(string: "https://music.nxinxz.com/kw.php?id=\(song.id)&level=\(q.nxinxzLevel)&type=mp3"),
                await probe(url) {
-                return (url, q, "裤佬")
+                return (url, q, "念心")
             }
         }
+        return nil
+    }
+
+    /// 星海 gdstudio：types=url&source=kuwo&id=&br=
+    private static func resolveXinghai(songId: String, quality: MusicQuality) async -> URL? {
+        let br: String
+        switch quality {
+        case .standard: br = "128"
+        case .exhigh: br = "320"
+        case .lossless: br = "740"
+        }
+        let s = "https://music-api.gdstudio.xyz/api.php?use_xbridge3=true&loader_name=forest&need_sec_link=1&sec_link_scene=im&theme=light&types=url&source=kuwo&id=\(songId)&br=\(br)"
+        guard let json = await getJSON(s),
+              let u = json["url"] as? String, u.hasPrefix("http") else { return nil }
+        return URL(string: u)
+    }
+
+    /// 溯音酷我 oiapi：按歌名+歌手搜索，校验歌名歌手匹配才用
+    private static func resolveSuyinKw(song: Song, quality: MusicQuality) async -> URL? {
+        let br: Int
+        switch quality {
+        case .standard: br = 7
+        case .exhigh: br = 5
+        case .lossless: br = 1
+        }
+        var comps = URLComponents(string: "https://oiapi.net/api/Kuwo")!
+        comps.queryItems = [
+            .init(name: "msg", value: "\(song.title) \(song.artist)"),
+            .init(name: "n", value: "1"),
+            .init(name: "br", value: "\(br)"),
+        ]
+        guard let url = comps.url?.absoluteString,
+              let json = await getJSON(url),
+              let data = json["data"] as? [String: Any],
+              let u = data["url"] as? String, u.hasPrefix("http") else { return nil }
+        let name = (data["song"] as? String ?? "").lowercased()
+        let singer = (data["singer"] as? String ?? "").lowercased()
+        guard name.contains(song.title.lowercased())
+                || song.title.lowercased().contains(name),
+              singer.isEmpty || singer.contains(song.artist.lowercased())
+                || song.artist.lowercased().contains(singer)
+        else { return nil }
+        return URL(string: u)
+    }
+
+    /// 模板接口：GET 后从 JSON 的 url / data.url 取直链
+    private static func resolveTemplate(_ urlString: String) async -> URL? {
+        guard let json = await getJSON(urlString) else { return nil }
+        if let u = json["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
+        if let data = json["data"] as? [String: Any],
+           let u = data["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
         return nil
     }
 
@@ -379,7 +433,7 @@ final class MusicPlayer: ObservableObject {
                 }
             }
         }
-        guard let resolved = await KuwoAPI.resolve(songId: song.id, quality: quality) else {
+        guard let resolved = await KuwoAPI.resolve(song: song, quality: quality) else {
             if token == playToken {
                 isLoading = false
                 errorText = "这首歌暂时播不了，接口都没返回直链"
