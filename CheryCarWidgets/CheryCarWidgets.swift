@@ -948,9 +948,12 @@ struct WidgetView: View {
         }
     }
 
+    /// 忙碌时变灰（用户 2026-12-11 要求：点下变灰显示「执行中」）：
+    /// 文字/图标/转圈都走灰色，底面也压一层灰，整格呈不可点状态。
+    /// 之前是青色（cockpitTeal），用户要的是灰色。
     private func actionTint(_ busy: Bool) -> Color {
         guard busy else { return ink }
-        return largeDark ? Color(red: 0.49, green: 0.92, blue: 0.86) : cockpitTeal
+        return Color.gray
     }
 
     private func actionSurface(busy: Bool) -> some View {
@@ -959,10 +962,10 @@ struct WidgetView: View {
             .fill(largeDark ? Color.white.opacity(reduceTransparency ? 0.19 : 0.11)
                             : Color.white.opacity(reduceTransparency ? 0.95 : 0.57))
             .overlay {
-                if busy { shape.fill(cockpitTeal.opacity(largeDark ? 0.42 : 0.22)) }
+                if busy { shape.fill(Color.gray.opacity(largeDark ? 0.35 : 0.18)) }
             }
             .overlay {
-                shape.strokeBorder(busy ? actionTint(true).opacity(0.35)
+                shape.strokeBorder(busy ? actionTint(true).opacity(0.4)
                                          : Color.white.opacity(largeDark ? 0.18 : 0.8), lineWidth: 0.8)
             }
     }
