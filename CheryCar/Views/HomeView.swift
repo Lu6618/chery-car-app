@@ -25,6 +25,8 @@ struct HomeView: View {
     // 时顶栏下出现一条细胶囊（updatePill），点按弹与个人中心
     // 同款的更新说明 sheet；无新版时整条不渲染、布局无变化
     @ObservedObject private var updater = UpdateChecker.shared
+    /// 音乐播放器（顶栏入口 + 播放胶囊）：有歌在播时顶栏下出现胶囊
+    @ObservedObject private var musicPlayer = MusicPlayer.shared
     @State private var updateSheetInfo: UpdateChecker.Info?
     /// 首页天气（彩云主源 + Open-Meteo 兜底）：动画层 + 胶囊，
     /// 数据仓库自带 30 分钟缓存，拉不到时整块静默隐藏
@@ -170,6 +172,13 @@ struct HomeView: View {
             VStack(spacing: 0) {
                 header
                     .entrance(0)
+                // 播放胶囊：有歌在播（或暂停未关）时挂在顶栏下方，
+                // 专管切歌/暂停，点开 CD 播放页，左滑关闭播放
+                if musicPlayer.hasCurrent {
+                    MusicCapsuleView()
+                        .padding(.top, 8)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
                 // v166：更新小提示（仅有新版时出现）
                 if let info = updater.available {
                     updatePill(info)
@@ -366,12 +375,15 @@ struct HomeView: View {
                 .contentShape(RoundedRectangle(cornerRadius: 14))
             }
             .buttonStyle(PressableButtonStyle())
+            Spacer()
             #if BLUETOOTH_KEYS_ENABLED
-            // 车名旁蓝牙按钮（自研会话在场模型）：未连接点按自动建会话，
-            // 已验证点按弹会话状态页。状态见 bleHomeButton。
+            // 蓝牙标志（Lu 定）：只显标志不带文字，未连接灰色、
+            // 已连接蓝色，位于音乐按钮左边。点按行为不变：
+            // 未连接自动建会话，已验证弹会话状态页。
             bleHomeButton
             #endif
-            Spacer()
+            // 音乐入口：设置键左边
+            GlassIconButton(systemName: "music.note") { go(.music) }
             // 设置键：液态玻璃圆钮 + 44pt 命中区（v48，治点不准/点空穿透到 3D 视图）
             GlassIconButton(systemName: "gearshape") { go(.settings) }
         }
@@ -379,40 +391,49 @@ struct HomeView: View {
 
     // MARK: 首页蓝牙按钮（自研会话在场模型）
 
-    /// 车名旁的蓝牙按钮，状态分四档：未连接（灰）/ 连接中（白）/
-    /// 等待配对（琥珀）/ 已验证·已放行（绿）。
+    /// 顶栏蓝牙标志（Lu 定）：圆形玻璃钮只显标志——未连接灰色、
+    /// 连接中蓝色呼吸、等待配对琥珀、已验证蓝色带光晕底。
     /// 未连接时点按自动走「扫描→连接→配对→已验证会话」；已验证或连接中
     /// 时点按弹出会话状态页（可断开、可开启常驻）。
     /// 会话在场 = 钥匙在场：会话保持时拉门即开，不发解锁指令。
     #if BLUETOOTH_KEYS_ENABLED
     private var bleHomeButton: some View {
         Button(action: bleButtonTapped) {
-            HStack(spacing: 5) {
-                Image(systemName: "bluetooth")
-                    .font(.system(size: 13, weight: .semibold))
-                Text(bleStatusText)
-                    .font(.system(size: 12, weight: .semibold))
-            }
-            .foregroundStyle(bleStatusTint)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .frostedPanel(radius: 14)
-            .contentShape(RoundedRectangle(cornerRadius: 14))
+            Image(systemName: "bluetooth")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(bleStatusTint)
+                .frame(width: 40, height: 40)
+                .background(
+                    bleChannel.isConnectionVerified
+                        ? Color(hex: 0x408CFF).opacity(0.25)
+                        : Color.tile,
+                    in: Circle()
+                )
+                .overlay(
+                    Circle().stroke(
+                        bleChannel.isConnectionVerified
+                            ? Color(hex: 0x408CFF).opacity(0.55)
+                            : Color.hairline,
+                        lineWidth: 1
+                    )
+                )
+                .opacity(bleChannel.running && !bleChannel.isConnectionVerified ? 0.55 : 1)
+                .animation(
+                    bleChannel.running && !bleChannel.isConnectionVerified
+                        ? .easeInOut(duration: 0.7).repeatForever(autoreverses: true)
+                        : .default,
+                    value: bleChannel.running
+                )
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(PressableButtonStyle())
     }
 
-    private var bleStatusText: String {
-        if bleChannel.isConnectionVerified { return bleChannel.vehicleReleased ? "已放行" : "已验证" }
-        if bleChannel.needsPairing || bleChannel.phase == .pairing { return "等待配对" }
-        if bleChannel.running { return "连接中" }
-        return "未连接"
-    }
-
     private var bleStatusTint: Color {
-        if bleChannel.isConnectionVerified { return Color.mint }
+        if bleChannel.isConnectionVerified { return Color(hex: 0x4DA3FF) }
         if bleChannel.needsPairing || bleChannel.phase == .pairing { return Color.amberSoft }
-        if bleChannel.running { return Color.softWhite }
+        if bleChannel.running { return Color(hex: 0x4DA3FF) }
         return Color.dimText
     }
 
