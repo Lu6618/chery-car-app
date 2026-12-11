@@ -63,7 +63,13 @@ enum AmapAPI {
         let district = str("district")
         let township = str("township")
         let city = str("city")
-        let parts = [district.isEmpty ? city : district, township]
+        // 细化到路名：streetNumber.street（有才加）
+        var street = ""
+        if let sn = comp["streetNumber"] as? [String: Any],
+           let s = sn["street"] as? String {
+            street = s
+        }
+        let parts = [district.isEmpty ? city : district, township, street]
             .filter { !$0.isEmpty }
         return parts.isEmpty ? nil : parts.joined()
     }
