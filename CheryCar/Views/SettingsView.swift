@@ -469,6 +469,7 @@ struct SettingsView: View {
             displayModelRow
             modelCacheRow(.arrizo8)
             modelCacheRow(.arrizo8pro)
+            modelCacheRow(.tiggo8)
             Text("模型文件不占安装包，首次展示时联网下载到本机缓存，之后离线可用。")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.dimText)
