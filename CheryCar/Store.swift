@@ -157,6 +157,9 @@ final class AppStore: ObservableObject {
         do {
             let sess = try await CheryAPI.loginAndBootstrap(phone: phone, code: code)
             session = sess
+            // 登录成功记下手机号（登录页「使用本机号码登录」/ 预填用，
+            // 与会话分开存，登出后仍在）
+            UserDefaults.standard.set(phone, forKey: "app.lastLoginPhone")
             // v155：登录成功先过授权预检——未授权直接落未授权态，
             // 不再往下打车况与签到
             // v156：硬门——未放行（被拒或服务不可达且无宽限记录）
@@ -179,6 +182,9 @@ final class AppStore: ObservableObject {
         do {
             let sess = try await CheryAPI.loginWithPassword(phone: phone, password: password)
             session = sess
+            // 登录成功记下手机号（登录页「使用本机号码登录」/ 预填用，
+            // 与会话分开存，登出后仍在）
+            UserDefaults.standard.set(phone, forKey: "app.lastLoginPhone")
             await recheckAuthorization()
             guard authPassed, unauthorizedMessage == nil else { return }
             await refresh()
