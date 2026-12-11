@@ -37,6 +37,36 @@ enum AmapAPI {
         }
         return nil
     }
+
+    /// 区县 + 街道级地名（天气胶囊用，不要 POI 店名）。
+    /// 坐标按 GCJ-02 传入。
+    static func regeocodeArea(lat: Double, lon: Double) async -> String? {
+        let k = key
+        guard !k.isEmpty else { return nil }
+        var comps = URLComponents(string: "https://restapi.amap.com/v3/geocode/regeo")
+        comps?.queryItems = [
+            URLQueryItem(name: "key", value: k),
+            URLQueryItem(name: "location", value: "\(lon),\(lat)"),
+            URLQueryItem(name: "extensions", value: "base"),
+            URLQueryItem(name: "output", value: "JSON"),
+        ]
+        guard let url = comps?.url else { return nil }
+        guard let (data, _) = try? await URLSession.shared.data(from: url),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let regeo = json["regeocode"] as? [String: Any],
+              let comp = regeo["addressComponent"] as? [String: Any]
+        else { return nil }
+        func str(_ key: String) -> String {
+            // 高德空字段会给 [] 而不是空字符串
+            (comp[key] as? String) ?? ""
+        }
+        let district = str("district")
+        let township = str("township")
+        let city = str("city")
+        let parts = [district.isEmpty ? city : district, township]
+            .filter { !$0.isEmpty }
+        return parts.isEmpty ? nil : parts.joined()
+    }
 }
 
 /// 地名解析统一入口：高德优先（国内 POI 全），拿不到回退系统 CLGeocoder；
