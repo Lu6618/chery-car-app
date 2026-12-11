@@ -65,6 +65,13 @@ struct SettingsView: View {
     /// 车上预览 PRO 模型；展示与控制分离，不影响车控）
     @AppStorage("app.displayModelOverride") private var displayModelOverride = ""
     @AppStorage("app.amapKey") private var amapKey = ""
+    /// 彩云天气 Key（首页天气动画数据源）：与高德 Key 同口径，
+    /// 只存本机、不内置默认值；不填则首页天气走免 Key 兜底接口
+    @AppStorage("app.caiyunKey") private var caiyunKey = ""
+    /// 首页天气动画开关（默认开）；关时只留天气胶囊
+    @AppStorage("app.weatherAnimation") private var weatherAnimation = true
+    /// 天气位置口径：关 = 手机定位（拒权回退车辆位置），开 = 恒用车辆位置
+    @AppStorage("app.weatherUseCarLocation") private var weatherUseCarLocation = false
     /// 自定义车名（v118）：非空时全 App 显示它（解析出口 CarNameDisplay）
     @AppStorage("app.customCarName") private var customCarName = ""
     /// 控制确认（v118，默认关）：开时 App 内离散命令先弹确认再执行；
@@ -157,15 +164,17 @@ struct SettingsView: View {
         }
     }
 
-    /// v205 居中弹窗输入的三项（替换原 .plate/.pin/.amap sheet 卡）
+    /// v205 居中弹窗输入（替换原 .plate/.pin/.amap sheet 卡；
+    /// 后加彩云天气密钥，同走弹窗）
     private enum InputDialogKind: String, Identifiable {
-        case plate, pin, amap
+        case plate, pin, amap, caiyun
         var id: String { rawValue }
         var title: String {
             switch self {
             case .plate: return "车牌号码"
             case .pin: return "车控密码"
             case .amap: return "高德密钥"
+            case .caiyun: return "彩云天气密钥"
             }
         }
     }
@@ -349,6 +358,19 @@ struct SettingsView: View {
                 modelTile("paintbrush.fill", "App 背景色", kind: .background)
                 moduleTile("checkmark.shield.fill", "控制确认", active: controlConfirm) {
                     controlConfirm.toggle()
+                }
+            }
+            HStack(spacing: 10) {
+                moduleTile("cloud.sun.fill", "彩云密钥",
+                           active: !caiyunKey.isEmpty) {
+                    openInputDialog(.caiyun)
+                }
+                moduleTile("sparkles", "天气动画", active: weatherAnimation) {
+                    weatherAnimation.toggle()
+                }
+                moduleTile("location.fill", "车辆天气",
+                           active: weatherUseCarLocation) {
+                    weatherUseCarLocation.toggle()
                 }
             }
         }
@@ -707,6 +729,7 @@ struct SettingsView: View {
         case .plate: dialogText = plateNumber
         case .pin: dialogText = PinVault.load() ?? ""
         case .amap: dialogText = amapKey
+        case .caiyun: dialogText = caiyunKey
         }
         dialogError = nil
         inputDialog = kind
@@ -721,6 +744,8 @@ struct SettingsView: View {
             plateNumber = text
         case .amap:
             amapKey = text
+        case .caiyun:
+            caiyunKey = text
         case .pin:
             guard text.range(of: #"^\d{4,8}$"#, options: .regularExpression) != nil else {
                 dialogError = "密码须为 4–8 位数字"
@@ -863,6 +888,11 @@ struct SettingsView: View {
                     .font(.system(size: 13, design: .monospaced))
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
+            case .caiyun:
+                TextField("粘贴你的彩云天气 Key", text: $dialogText)
+                    .font(.system(size: 13, design: .monospaced))
+                    .autocorrectionDisabled()
+                    .textInputAutocapitalization(.never)
             }
         }
         .foregroundStyle(Color.softWhite)
@@ -879,6 +909,8 @@ struct SettingsView: View {
             return "只存这台手机的钥匙串里，不上传、不出设备；执行车控时自动验证免输入。密码若改过，验证失败会自动清除预存并让你重新输入"
         case .amap:
             return "把行程起终点、车辆位置的坐标解析成地名用；只存这台手机，不上传。不填则不解析地名（地图和轨迹不受影响）"
+        case .caiyun:
+            return "首页天气动画和温度的数据源；只存这台手机，不上传。不填则用免 Key 的兜底接口（数据略简）。「车辆天气」开关在设置页：开 = 显示车辆位置的天气，关 = 手机定位的天气"
         }
     }
 
