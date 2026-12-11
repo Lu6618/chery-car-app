@@ -22,6 +22,7 @@ struct Song: Codable, Identifiable, Hashable {
         case "kg": return "酷狗"
         case "mg": return "咪咕"
         case "qs": return "汽水"
+        case "au": return "Audius"
         default: return "酷我"
         }
     }
@@ -312,6 +313,21 @@ enum KuwoAPI {
             return await searchMg("热门歌曲")
         case "qs":
             return await searchQs("热门歌曲")
+        case "au":
+            // all-music 榜单：Audius trending
+            guard let json = await getJSON("https://api.audius.co/v1/tracks/trending?app_name=rex-zagg&limit=50&offset=0"),
+                  let list = json["data"] as? [[String: Any]] else { return [] }
+            return list.compactMap { item in
+                guard let tid = item["id"] as? String else { return nil }
+                let user = item["user"] as? [String: Any]
+                let art = item["artwork"] as? [String: Any]
+                return Song(id: "au:\(tid)", title: item["title"] as? String ?? "",
+                            artist: user?["name"] as? String ?? "",
+                            album: item["genre"] as? String ?? "",
+                            artwork: art?["480x480"] as? String,
+                            duration: Double(item["duration"] as? Int ?? 0),
+                            source: "au", platformId: tid)
+            }
         default:
             let lists = await topLists()
             guard let first = lists.first else { return [] }
@@ -518,6 +534,10 @@ enum KuwoAPI {
             case "qs":
                 providers = [
                     ("汽水H5", { await resolveQishui(songId: song.rawId) }),
+                ]
+            case "au":
+                providers = [
+                    ("Audius", { URL(string: "https://api.audius.co/v1/tracks/\(song.rawId)/stream?app_name=musicdl") }),
                 ]
             default:
                 providers = [
@@ -1310,7 +1330,7 @@ struct MusicHomeView: View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
                 ForEach([("kw", "酷我"), ("wy", "网易云"), ("tx", "QQ音乐"),
-                         ("kg", "酷狗"), ("mg", "咪咕"), ("qs", "汽水")], id: \.0) { code, name in
+                         ("kg", "酷狗"), ("mg", "咪咕"), ("qs", "汽水"), ("au", "Audius")], id: \.0) { code, name in
                     Button {
                         chartPlatform = code
                         openedList = nil
