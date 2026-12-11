@@ -282,6 +282,15 @@ enum CheryAPI {
         return sess
     }
 
+    /// 登录页「使用本机号码登录」用：读钥匙串里残留会话的手机号。
+    /// 会话过期也会留着（登出才清），token 为空也不影响取手机号。
+    static func storedSessionPhone() -> String? {
+        guard let data = Keychain.load(account: sessionAccount),
+              let sess = try? JSONDecoder().decode(Session.self, from: data),
+              !sess.phone.isEmpty else { return nil }
+        return sess.phone
+    }
+
     static func saveSession(_ sess: Session) {
         if let data = try? JSONEncoder().encode(sess) {
             Keychain.save(data, account: sessionAccount)
@@ -629,11 +638,17 @@ enum CheryAPI {
         throw lastError ?? APIError(message: "蓝牙授权记录状态获取失败")
     }
 
+    /// 配置类接口响应 data → 字典原文；data 不是字典时返回整个
+    /// 顶层信封（让调用方自己看顶层 key）。
+    private static func configResponseData(from json: [String: Any]) -> [String: Any] {
+        if let d = json[K.dataKey] as? [String: Any] { return d }
+        return json
+    }
+
     /// getAuthorizedRecordStatus 响应 data → 字典原文；data 不是
     /// 字典时返回整个顶层信封（让调用方自己看顶层 key）。
     private static func bleAuthorizedRecordStatusData(from json: [String: Any]) -> [String: Any] {
-        if let d = json[K.dataKey] as? [String: Any] { return d }
-        return json
+        configResponseData(from: json)
     }
 
     /// getAuthorizedRecordStatus 明文段：GET <path>?vin=…&
