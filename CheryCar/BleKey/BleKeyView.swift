@@ -186,6 +186,12 @@ struct BleKeyView: View {
         return f.string(from: Date(timeIntervalSince1970: exp))
     }
 
+    private func keyExpiryText(_ date: Date) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        return f.string(from: date)
+    }
+
     private func saveConfig() {
         guard let data = json.data(using: .utf8),
               let profile = try? JSONDecoder().decode(DKProfile.self, from: data) else {
@@ -461,6 +467,14 @@ struct BleKeyView: View {
             }
             if !keyService.message.isEmpty {
                 Text(keyService.message).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+            if keyService.hasMaterial {
+                if let exp = keyService.materialExpiresAt {
+                    Text("临时钥匙有效期至 \(keyExpiryText(exp))（24 小时）\(keyService.materialExpired ? "——已过期，连接前请先重新领取" : "")")
+                        .font(.system(size: 11)).foregroundStyle(keyService.materialExpired ? .orange : .secondary)
+                }
+                Button("重新领取临时钥匙") { Task { await keyService.refreshKey(vin: vin) } }
+                    .buttonStyle(.bordered).disabled(keyService.busy || vin.isEmpty)
             }
             Button("清理开通会话（不动私钥与已领材料）") { keyService.resetProvisioningSession() }
                 .font(.system(size: 11)).foregroundStyle(.secondary)
