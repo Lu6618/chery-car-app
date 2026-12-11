@@ -11,6 +11,7 @@ struct Song: Codable, Identifiable, Hashable {
     var album: String
     var artwork: String?    // 1080 封面 URL
     var duration: Double    // 秒，0 未知
+    var albumId: String?    // 补封面用（排行榜接口不带图）
 }
 
 enum MusicQuality: String, CaseIterable {
@@ -104,7 +105,8 @@ enum KuwoAPI {
                 artist: decodeEntities(item["ARTIST"] as? String ?? ""),
                 album: decodeEntities(item["ALBUM"] as? String ?? ""),
                 artwork: artworkURL(item["web_albumpic_short"] as? String),
-                duration: Double(item["DURATION"] as? String ?? "") ?? 0
+                duration: Double(item["DURATION"] as? String ?? "") ?? 0,
+                albumId: item["ALBUMID"] as? String
             )
         }
     }
@@ -147,7 +149,7 @@ enum KuwoAPI {
         guard let url = comps.url?.absoluteString,
               let json = await getJSON(url),
               let list = json["musiclist"] as? [[String: Any]] else { return [] }
-        return list.compactMap { item in
+        var songs: [Song] = list.compactMap { item in
             guard let sid = item["id"] else { return nil }
             return Song(
                 id: "\(sid)",
@@ -155,9 +157,43 @@ enum KuwoAPI {
                 artist: decodeEntities(item["artist"] as? String ?? ""),
                 album: decodeEntities(item["album"] as? String ?? ""),
                 artwork: artworkURL(item["albumpic"] as? String),
-                duration: Double(item["duration"] as? String ?? "") ?? 0
+                duration: Double(item["duration"] as? String ?? "") ?? 0,
+                albumId: item["albumid"] as? String
             )
         }
+        // 排行榜接口不带封面：按专辑 ID 并发补图（同专辑只查一次）
+        let albumIds = Array(Set(songs.compactMap { $0.artwork == nil ? $0.albumId : nil }))
+        var covers: [String: String] = [:]
+        await withTaskGroup(of: (String, String?).self) { group in
+            for albumId in albumIds {
+                group.addTask { (albumId, await albumArtwork(albumId: albumId)) }
+            }
+            for await (albumId, cover) in group {
+                if let cover { covers[albumId] = cover }
+            }
+        }
+        for i in songs.indices where songs[i].artwork == nil {
+            if let albumId = songs[i].albumId { songs[i].artwork = covers[albumId] }
+        }
+        return songs
+    }
+
+    /// 按专辑 ID 查封面（albuminfo 接口的 pic 字段拼 1080 图）
+    static func albumArtwork(albumId: String) async -> String? {
+        var comps = URLComponents(string: "http://search.kuwo.cn/r.s")!
+        comps.queryItems = [
+            .init(name: "pn", value: "0"), .init(name: "rn", value: "1"),
+            .init(name: "albumid", value: albumId), .init(name: "stype", value: "albuminfo"),
+            .init(name: "sortby", value: "0"), .init(name: "alflac", value: "1"),
+            .init(name: "show_copyright_off", value: "1"), .init(name: "pcmp4", value: "1"),
+            .init(name: "encoding", value: "utf8"), .init(name: "plat", value: "pc"),
+            .init(name: "thost", value: "search.kuwo.cn"), .init(name: "vipver", value: "MUSIC_9.1.1.2_BCS2"),
+            .init(name: "devid", value: "38668888"), .init(name: "newver", value: "1"),
+            .init(name: "pcjson", value: "1"),
+        ]
+        guard let url = comps.url?.absoluteString,
+              let json = await getJSON(url) else { return nil }
+        return artworkURL(json["pic"] as? String)
     }
 
     static func lyrics(songId: String) async -> [LyricLine] {
@@ -270,6 +306,8 @@ final class MusicPlayer: ObservableObject {
     private var stallObserver: NSObjectProtocol?
     private var playToken = 0
     private var retryCount = 0
+    private var lastLyricIndex = -2
+    private var nowPlayingArtwork: MPMediaItemArtwork?
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: "app.musicFavorites"),
@@ -316,9 +354,27 @@ final class MusicPlayer: ObservableObject {
         isLoading = true
         errorText = nil
         lyrics = []
+        lastLyricIndex = -2
+        nowPlayingArtwork = nil
         Task { [song] in
             let lines = await KuwoAPI.lyrics(songId: song.id)
-            if token == playToken { lyrics = lines }
+            if token == playToken { lyrics = lines; lastLyricIndex = -2; updateNowPlaying() }
+        }
+        if song.artwork == nil {
+            Task { [song] in
+                var cover: String?
+                if let albumId = song.albumId {
+                    cover = await KuwoAPI.albumArtwork(albumId: albumId)
+                }
+                if cover == nil {
+                    let results = await KuwoAPI.search("\(song.title) \(song.artist)")
+                    cover = results.first { $0.id == song.id }?.artwork ?? results.first?.artwork
+                }
+                if let cover, token == playToken, queue.indices.contains(currentIndex) {
+                    queue[currentIndex].artwork = cover
+                    updateNowPlaying()
+                }
+            }
         }
         guard let resolved = await KuwoAPI.resolve(songId: song.id, quality: quality) else {
             if token == playToken {
@@ -361,6 +417,11 @@ final class MusicPlayer: ObservableObject {
                 self.currentTime = time.seconds.isFinite ? time.seconds : 0
                 if let d = self.player?.currentItem?.duration.seconds, d.isFinite, d > 0 {
                     self.duration = d
+                }
+                let idx = self.lyricIndex(at: self.currentTime)
+                if idx != self.lastLyricIndex {
+                    self.lastLyricIndex = idx
+                    self.updateNowPlaying()
                 }
             }
         }
@@ -508,25 +569,35 @@ final class MusicPlayer: ObservableObject {
         }
     }
 
+    func lyricIndex(at time: Double) -> Int {
+        var idx = -1
+        for (i, line) in lyrics.enumerated() where line.time <= time { idx = i }
+        return idx
+    }
+
     private func updateNowPlaying() {
         guard let song = current else { return }
+        // 锁屏歌词：iOS 无官方歌词接口，把当前歌词行写进副标题实时更新
+        let idx = lyricIndex(at: currentTime)
+        let lyricText = lyrics.indices.contains(idx) ? lyrics[idx].text : nil
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: song.title,
-            MPMediaItemPropertyArtist: song.artist,
-            MPMediaItemPropertyAlbumTitle: song.album,
+            MPMediaItemPropertyArtist: lyricText ?? song.artist,
+            MPMediaItemPropertyAlbumTitle: lyricText == nil ? song.album : "\(song.artist) · \(song.album)",
             MPNowPlayingInfoPropertyElapsedPlaybackTime: currentTime,
             MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? 1.0 : 0.0,
+            MPNowPlayingInfoPropertyMediaType: MPNowPlayingInfoMediaType.audio.rawValue,
         ]
         if duration > 0 { info[MPMediaItemPropertyPlaybackDuration] = duration }
+        if let nowPlayingArtwork { info[MPMediaItemPropertyArtwork] = nowPlayingArtwork }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
         if let artwork = song.artwork, let url = URL(string: artwork) {
             Task.detached {
                 guard let (data, _) = try? await URLSession.shared.data(from: url),
                       let image = UIImage(data: data) else { return }
                 await MainActor.run {
-                    var updated = MPNowPlayingInfoCenter.default().nowPlayingInfo ?? [:]
-                    updated[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
-                    MPNowPlayingInfoCenter.default().nowPlayingInfo = updated
+                    self.nowPlayingArtwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+                    self.updateNowPlaying()
                 }
             }
         }
