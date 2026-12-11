@@ -623,7 +623,7 @@ private struct SceneCarView: UIViewRepresentable {
                    let img = context.coordinator.proPlateImage(text: plate) {
                     for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
                 }
-            } else if let img = context.coordinator.modelKind != .arrizo8
+            } else if let img = context.coordinator.modelKind != .arrizo8 && context.coordinator.modelKind != .tiggo8
                         ? Self.plateDesignImage(plate) : Self.plateAtlasImage(plate) {
                 for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
             }
@@ -1691,7 +1691,7 @@ private struct SceneCarView: UIViewRepresentable {
                     ? SceneCarView.applyProPlateTexture(to: pivot, text: plate)
                     : []
             } else {
-                plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate, fullPlate: modelKind != .arrizo8)
+                plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate, fullPlate: modelKind != .arrizo8 && modelKind != .tiggo8)
             }
             setupModelState(pivot)
             // 车底阴影移除（Lu 定）：不再挂静态阴影斑，
