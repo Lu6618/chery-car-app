@@ -2825,28 +2825,14 @@ private struct SceneCarView: UIViewRepresentable {
             default:
                 break
             }
-            guard g.state == .changed, let cam = cameraNode else { return }
+            guard g.state == .changed else { return }
             let t = g.translation(in: view)
             g.setTranslation(.zero, in: view)
             yaw += Float(t.x) * 0.0075
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
-            if t.y != 0 {
-                // 纵向俯仰钳制：下限 = 初始视角俯仰角 30°（≈0.5236，Lu v38 定），
-                // 上限 1.35（约 77°，接近俯视但不越过车顶）。手指下滑 → 俯仰角变大 →
-                // 相机升高看车顶；手指上滑最多回到初始角度，看不到车底。
-                let off = SCNVector3(restPos.x - restTarget.x,
-                                     restPos.y - restTarget.y,
-                                     restPos.z - restTarget.z)
-                let len = sqrt(off.x * off.x + off.y * off.y + off.z * off.z)
-                let horiz = sqrt(off.x * off.x + off.z * off.z)
-                let el = min(max(atan2(off.y, horiz) + Float(t.y) * 0.005, 0.5236), 1.35)
-                let ch = len * cos(el) * 0.70710678
-                restPos = SCNVector3(restTarget.x + ch,
-                                     restTarget.y + len * sin(el),
-                                     restTarget.z + ch)
-                restUp = SCNVector3(0, 1, 0)
-                Self.setCamera(cam, position: restPos, target: restTarget, up: restUp)
-            }
+            // 2026-12-11 用户定：首页固定、不能上下滑动——纵向拖动
+            // 不再改俯仰角（原 t.y 改相机仰角的逻辑已删），相机高度
+            // 恒定在初始视角；横向拖动仍可左右旋转车模。
         }
 
         // MARK: 向量小工具（orbit 连续旋转用）
