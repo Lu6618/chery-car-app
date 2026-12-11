@@ -1491,6 +1491,7 @@ private struct SceneCarView: UIViewRepresentable {
         var rotateSpeed: String = "medium"
         private var spinWanted = false
         private var yaw: Float = 0
+        private var dragPitch: Float = 0
         private var lastPanEnd: Date = .distantPast
         /// 开场驶入（Lu v40）：启动动画结束后车从右侧驶入，停稳才开始自转；只播一次
         private var introPlayed = false
@@ -2822,7 +2823,9 @@ private struct SceneCarView: UIViewRepresentable {
                 pivot.removeAction(forKey: "spin")
                 cancelIntro(pivot)
                 yaw = pivot.eulerAngles.y
+                dragPitch = 0
             case .ended, .cancelled, .failed:
+                dragPitch = 0
                 cameraGestureActive = false
                 cameraRestoreUntil = CACurrentMediaTime() + 0.55
                 lastPanEnd = Date()
@@ -2849,9 +2852,25 @@ private struct SceneCarView: UIViewRepresentable {
             g.setTranslation(.zero, in: view)
             yaw += Float(t.x) * 0.0075
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
-            // 2026-12-11 用户定：首页固定、不能上下滑动——纵向拖动
-            // 不再改俯仰角（原 t.y 改相机仰角的逻辑已删），相机高度
-            // 恒定在初始视角；横向拖动仍可左右旋转车模。
+            // 纵向拖动改相机仰角（可拖到看车顶），松手在 .ended
+            // 飞回固定视角。仰角以 rest 基准偏移钳制 [-0.15, +0.85] rad
+            dragPitch = min(max(dragPitch - Float(t.y) * 0.005, -0.15), 0.85)
+            if let cam = cameraNode {
+                let rest = liftedRest(liftP)
+                let off = SCNVector3(rest.pos.x - rest.target.x,
+                                     rest.pos.y - rest.target.y,
+                                     rest.pos.z - rest.target.z)
+                let horiz = sqrt(off.x * off.x + off.z * off.z)
+                let dist = sqrt(horiz * horiz + off.y * off.y)
+                let baseEl = atan2(off.y, horiz)
+                let el = baseEl + dragPitch
+                let az = atan2(off.x, off.z)
+                let pos = SCNVector3(rest.target.x + dist * cos(el) * sin(az),
+                                     rest.target.y + dist * sin(el),
+                                     rest.target.z + dist * cos(el) * cos(az))
+                Self.setCamera(cam, position: pos, target: rest.target,
+                               up: SCNVector3(0, 1, 0))
+            }
         }
 
         // MARK: 向量小工具（orbit 连续旋转用）
