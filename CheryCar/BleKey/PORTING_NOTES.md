@@ -419,3 +419,27 @@ JSON 字典 + `phone`）。本仓库不搬 `CheryVehicleSDK` 整包，改为新�
   车端发 0x40 才写，不是当前这一步的卡点。系统配对框只在会话建好后出现，
   之前没弹是正常的；旧配对记录会压住弹框，删掉才会弹。
 - **待验证**：分片后认证包能否被车端接受、走到 0x64 应答和会话建立。
+
+## 15. 临时钥匙 24 小时过期 → 领料区「重新领取」（2026-12-11 下午，未验证）
+
+- **背景**：op 01 取到的临时钥匙 24 小时有效。2026-12-11 01:24 取的那把约在
+  12-12 01:24 过期；用户还没在车边重测 MTU 包，下次到车边时旧钥匙很可能
+  已过期。而旧实现领不到新的：`downloadAndSave` 有两道一次性守卫——本机
+  已有材料（`existingMaterial`）和该 VIN 已有领取记录（`alreadyAttempted`），
+  `IngeekAuthorizedKeyStore` 只有 load/save，没有 delete；`KeyMaterialReset.wipe()`
+  虽然能全清，但没有 UI 入口，而且连本机身份私钥一起删，代价过大。
+- **改动**：只删授权材料、不动身份与会话的轻量刷新。
+  - SDK：`IngeekAuthorizedKeyStore.delete()`（只删 classic-key-v1 那一项）；
+    `IngeekAuthorizedKeyImport.downloadedAt`（读出领取时间，供 UI 算过期）；
+    `IngeekProvisioningClient.clearDownloadAttempt(vin:)`（忘掉该 VIN 的领取
+    记录并持久化；调用前必须已删材料，两个有效材料不共存）。
+  - App：`DigitalKeyService.refreshKey(vin:)`——先查 35，状态 1/2 才继续
+    （查不到或不允许时旧材料原样保留）；再删旧材料、清记录、走一次下载
+    （31 → 2017 → op 01 新取 24h 钥匙）。`loadLocalState`/`claimKey` 都会记
+    `materialDownloadedAt`；`materialExpiresAt = 领取时间 + 24h`。
+  - UI：领料区材料存在时显示「临时钥匙有效期至 MM-dd HH:mm（24 小时）」，
+    过期变橙字提醒；下面是「重新领取临时钥匙」按钮。
+- **为什么不用 `allowsDownload` 判断**：它在已有领取记录时会被强制关掉，
+  刷新里直接看 35 返回的钥匙状态（1/2 才继续）。
+- **待验证**：过期后点「重新领取」能否取到新钥匙并在车边连上；以及一键连接
+  里要把「过期自动重新领取」接进去（用户 12-11 02:56 定的一键目标的一部分）。
