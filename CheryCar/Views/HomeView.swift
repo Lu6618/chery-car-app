@@ -141,6 +141,14 @@ struct HomeView: View {
         // 点车模展开（车模同步上移缩小），再点收起回现首页（v120 口径：
         // 黑条与拖动已删，只剩点击切换）。
         ZStack {
+            // 苹果天气式天空背景：全屏最底层，车模场景透明浮在上面；
+            // 天气总开关或动画开关关掉时不出现，首页回到原样
+            if weatherEnabled, weatherAnimation, let weather = weatherStore.weather {
+                WeatherSkyBackground(condition: weather.condition,
+                                     isNight: weather.isNight,
+                                     active: isActive,
+                                     reduceMotion: reduceMotion)
+            }
             CarShowcase(liftProgress: Double(layerProgress),
                         onModelTap: { toggleLayer() },
                         isActive: isActive,
@@ -150,16 +158,12 @@ struct HomeView: View {
                         demoLights: demoMode ? demoLightsOn : nil,
                         onEnterDemo: enterDemo,
                         acPanelOpen: acPanel,
-                        onBlankTap: { closeACPanel() })
+                        onBlankTap: { closeACPanel() },
+                        transparentBackground: weatherEnabled
+                            && weatherAnimation
+                            && weatherStore.weather != nil)
                 .ignoresSafeArea()
                 .entrance(1)
-            // 天气动画层：车模之上、控制层之下，不挡点按与拖动；
-            // 首页被子页盖住或系统减弱动态效果时静止一帧省电
-            if weatherEnabled, weatherAnimation, let weather = weatherStore.weather {
-                WeatherOverlayView(condition: weather.condition,
-                                   active: isActive,
-                                   reduceMotion: reduceMotion)
-            }
             VStack(spacing: 0) {
                 header
                     .entrance(0)
