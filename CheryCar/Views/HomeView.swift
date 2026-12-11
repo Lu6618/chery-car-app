@@ -393,8 +393,8 @@ struct HomeView: View {
     private var bleHomeButton: some View {
         Button(action: bleButtonTapped) {
             BluetoothMark()
-                .stroke(bleStatusTint, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
-                .frame(width: 15, height: 19)
+                .fill(bleStatusTint)
+                .frame(width: 17, height: 17)
                 .frame(width: 40, height: 40)
                 .background(
                     bleChannel.isConnectionVerified
@@ -1322,29 +1322,35 @@ final class OneShotLocation: NSObject, ObservableObject, CLLocationManagerDelega
 }
 
 
-/// 蓝牙标志（SF Symbols 没有蓝牙图标，手绘 ᛒ 符文形）
+/// 蓝牙标志：Material Icons 官方 bluetooth SVG 路径（24×24），
+/// SF Symbols 没有蓝牙图标，网上找的 SVG 转成 Shape 填充。
 struct BluetoothMark: Shape {
     func path(in rect: CGRect) -> Path {
-        let w = rect.width, h = rect.height
-        let stemX = w * 0.38
-        let rightX = w * 0.92
+        // SVG: M17.71 7.71L12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59
+        //      6.41 19 11 14.41V22h1l5.71-5.71L13.41 12l4.3-4.29z
+        //      M13 5.83l1.88 1.88L13 9.59V5.83z
+        //      M14.88 16.29L13 18.17v-3.76l1.88 1.88z
+        let scale = min(rect.width, rect.height) / 24
+        func pt(_ x: Double, _ y: Double) -> CGPoint {
+            CGPoint(x: rect.minX + x * scale, y: rect.minY + y * scale)
+        }
         var path = Path()
-        // 竖杆
-        path.move(to: CGPoint(x: stemX, y: 0))
-        path.addLine(to: CGPoint(x: stemX, y: h))
-        // 上三角：杆顶 → 右尖 → 杆中
-        path.move(to: CGPoint(x: stemX, y: 0))
-        path.addLine(to: CGPoint(x: rightX, y: h * 0.26))
-        path.addLine(to: CGPoint(x: stemX, y: h * 0.52))
-        // 下三角：杆中 → 右尖 → 杆底
-        path.move(to: CGPoint(x: stemX, y: h * 0.48))
-        path.addLine(to: CGPoint(x: rightX, y: h * 0.74))
-        path.addLine(to: CGPoint(x: stemX, y: h))
-        // 交叉线
-        path.move(to: CGPoint(x: rightX, y: h * 0.26))
-        path.addLine(to: CGPoint(x: stemX, y: h * 0.74))
-        path.move(to: CGPoint(x: rightX, y: h * 0.74))
-        path.addLine(to: CGPoint(x: stemX, y: h * 0.26))
+        let outer: [(Double, Double)] = [
+            (17.71, 7.71), (12, 2), (11, 2), (11, 9.59), (6.41, 5),
+            (5, 6.41), (10.59, 12), (5, 17.59), (6.41, 19), (11, 14.41),
+            (11, 22), (12, 22), (17.71, 16.29), (13.41, 12), (17.71, 7.71),
+        ]
+        path.move(to: pt(outer[0].0, outer[0].1))
+        for p in outer.dropFirst() { path.addLine(to: pt(p.0, p.1)) }
+        path.closeSubpath()
+        let holeTop: [(Double, Double)] = [(13, 5.83), (14.88, 7.71), (13, 9.59)]
+        path.move(to: pt(holeTop[0].0, holeTop[0].1))
+        for p in holeTop.dropFirst() { path.addLine(to: pt(p.0, p.1)) }
+        path.closeSubpath()
+        let holeBottom: [(Double, Double)] = [(14.88, 16.29), (13, 18.17), (13, 14.41)]
+        path.move(to: pt(holeBottom[0].0, holeBottom[0].1))
+        for p in holeBottom.dropFirst() { path.addLine(to: pt(p.0, p.1)) }
+        path.closeSubpath()
         return path
     }
 }
