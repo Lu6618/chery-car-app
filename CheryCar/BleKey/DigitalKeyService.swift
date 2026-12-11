@@ -336,7 +336,7 @@ public final class DigitalKeyService: ObservableObject {
         var didDelete = false
         do {
             let store = try IngeekAuthorizedKeyStore(namespace: DigitalKeyConstants.authorizedNamespace)
-            guard try store.load() != nil else { message = "本机没有已领取的材料，直接点「31 领取」。"; return }
+            let hasOldMaterial = try store.load() != nil
             // ① 先确认服务端仍允许领取；不允许或查不到时旧材料原样保留。
             let checked = try await client.keyStatus(vin: vin)
             guard let ks = checked.keyStatus, [1, 2].contains(ks) else {
@@ -345,9 +345,11 @@ public final class DigitalKeyService: ObservableObject {
                 return
             }
             apply(checked)
-            // ② 删旧材料 + 清领取记录，再走一次下载。
-            try store.delete()
-            didDelete = true
+            // ② 删旧材料 + 清领取记录，再走一次下载（无旧材料时跳过删除）。
+            if hasOldMaterial {
+                try store.delete()
+                didDelete = true
+            }
             try await client.clearDownloadAttempt(vin: vin)
             let identity = try identity()
             let receipt: IngeekAuthorizedKeyImport.Receipt
