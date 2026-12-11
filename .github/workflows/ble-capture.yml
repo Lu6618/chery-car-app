@@ -1,6 +1,11 @@
 name: BLE Capture Dylib
 on:
   workflow_dispatch:
+  push:
+    branches: [rebuild/ble-zhilian]
+    paths:
+      - 'tools/ble-capture/**'
+      - '.github/workflows/ble-capture.yml'
 jobs:
   build:
     runs-on: macos-15
