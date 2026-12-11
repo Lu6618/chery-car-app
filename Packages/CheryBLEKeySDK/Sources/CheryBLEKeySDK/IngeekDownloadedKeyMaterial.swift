@@ -110,6 +110,13 @@ public struct IngeekAuthorizedKeyImport: CustomStringConvertible, CustomDebugStr
             carrierSHA256:SHA256.hash(data:encoded).map {String(format:"%02x",$0)}.joined(),
             keyBits:root.count*8,vinSuffix:String(record.vin.suffix(4)),verifiedAt:Date())
     }
+    /// When this temp key was minted (the `downloadedAt` recorded at download).
+    /// Temp keys are valid for 24 hours; the app uses this to show expiry and
+    /// to decide when a refresh is needed. Nil if the stored date is unparsable.
+    public var downloadedAt: Date? {
+        ISO8601DateFormatter().date(from: record.downloadedAt)
+    }
+
     /// Builds a fresh, single-connection handshake from this device's retained identity.
     /// Does not start the handshake or send BLE traffic. No plaintext root-key accessor.
     public func makeHandshake(using identity: IngeekTargetDeviceIdentity,
@@ -157,5 +164,16 @@ public final class IngeekAuthorizedKeyStore {
         q[kSecAttrAccessible as String]=kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         guard SecItemAdd(q as CFDictionary,nil)==errSecSuccess else {throw IngeekAuthorizedKeyImport.Failure.storageUnavailable}
         return receipt
+    }
+
+    /// Deletes the stored credential. Refresh calls this before a re-download:
+    /// `save` refuses to replace a different credential, and the download
+    /// guards refuse while material exists, so the old (expired) material must
+    /// go first. Identity and provisioning session are untouched.
+    public func delete() throws {
+        let status = SecItemDelete(query as CFDictionary)
+        guard status == errSecSuccess || status == errSecItemNotFound else {
+            throw IngeekAuthorizedKeyImport.Failure.storageUnavailable
+        }
     }
 }
