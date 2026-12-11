@@ -68,6 +68,9 @@ struct SettingsView: View {
     /// 彩云天气 Key（首页天气动画数据源）：与高德 Key 同口径，
     /// 只存本机、不内置默认值；不填则首页天气走免 Key 兜底接口
     @AppStorage("app.caiyunKey") private var caiyunKey = ""
+    /// 首页天气总开关（默认开）：关时动画与胶囊都不显示、不拉
+    /// 天气数据，首页与加天气前完全一致
+    @AppStorage("app.weatherEnabled") private var weatherEnabled = true
     /// 首页天气动画开关（默认开）；关时只留天气胶囊
     @AppStorage("app.weatherAnimation") private var weatherAnimation = true
     /// 天气位置口径：关 = 手机定位（拒权回退车辆位置），开 = 恒用车辆位置
@@ -365,13 +368,20 @@ struct SettingsView: View {
                            active: !caiyunKey.isEmpty) {
                     openInputDialog(.caiyun)
                 }
+                moduleTile("house.fill", "首页天气", active: weatherEnabled) {
+                    weatherEnabled.toggle()
+                }
                 moduleTile("sparkles", "天气动画", active: weatherAnimation) {
                     weatherAnimation.toggle()
                 }
+            }
+            HStack(spacing: 10) {
                 moduleTile("location.fill", "车辆天气",
                            active: weatherUseCarLocation) {
                     weatherUseCarLocation.toggle()
                 }
+                Color.clear.frame(maxWidth: .infinity)
+                Color.clear.frame(maxWidth: .infinity)
             }
         }
     }
