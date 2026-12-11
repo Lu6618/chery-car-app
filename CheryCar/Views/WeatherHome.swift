@@ -104,6 +104,7 @@ enum WeatherCondition {
 struct HomeWeather {
     var condition: WeatherCondition
     var isNight: Bool = false
+    var locationAccuracy: Double?    // 米，手机定位时有
     var temperature: Double
     var apparentTemperature: Double?
     var humidity: Double?            // 0–1
@@ -126,7 +127,7 @@ struct HomeWeather {
 
 private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
-    private var completion: ((CLLocationCoordinate2D?) -> Void)?
+    private var completion: (((CLLocationCoordinate2D, Double))?) -> Void)?
     private var timeout: DispatchWorkItem?
     /// 收集到的最佳定位点（首个点常是缓存粗定位，等它收敛）
     private var best: CLLocation?
@@ -139,12 +140,16 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
         manager.distanceFilter = kCLDistanceFilterNone
     }
 
-    func request(_ completion: @escaping (CLLocationCoordinate2D?) -> Void) {
+    func request(_ completion: @escaping (((CLLocationCoordinate2D, Double))?) -> Void) {
         self.completion = completion
         best = nil
         // 最多等 8 秒收敛，超时用期间精度最好的点
         let work = DispatchWorkItem { [weak self] in
-            self?.finish(self?.best?.coordinate)
+            guard let self, let best = self.best else {
+                self?.finish(nil)
+                return
+            }
+            self.finish((best.coordinate, best.horizontalAccuracy))
         }
         timeout = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 8, execute: work)
@@ -159,15 +164,19 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
     }
 
     private func start() {
-        // 模糊定位授权会偏几百米到几公里：请求临时精准授权
+        // 模糊定位授权会偏几百米到几公里：等临时精准授权批下来
+        // 再开始定位，否则先拿到的全是模糊点
         if manager.accuracyAuthorization == .reducedAccuracy {
             manager.requestTemporaryFullAccuracyAuthorization(
-                withPurposeKey: "WeatherPrecise") { _ in }
+                withPurposeKey: "WeatherPrecise") { [weak self] _ in
+                self?.manager.startUpdatingLocation()
+            }
+        } else {
+            manager.startUpdatingLocation()
         }
-        manager.startUpdatingLocation()
     }
 
-    private func finish(_ coord: CLLocationCoordinate2D?) {
+    private func finish(_ coord: ((CLLocationCoordinate2D, Double))?) {
         guard let completion else { return }
         self.completion = nil
         timeout?.cancel()
@@ -201,7 +210,7 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
         }
         // 精度进 20 米就够街道级地名了，不再等
         if let best, best.horizontalAccuracy <= 20 {
-            finish(best.coordinate)
+            finish((best.coordinate, best.horizontalAccuracy))
         }
     }
 
@@ -298,6 +307,7 @@ final class WeatherStore: ObservableObject {
         // 高德/彩云传 GCJ-02，Open-Meteo/CLGeocoder 传 WGS-84
         var wgsCoord: CLLocationCoordinate2D?
         var gcjCoord: CLLocationCoordinate2D?
+        var accuracy: Double?
         var source = "手机定位"
         if useCar, let carCoordinate {
             gcjCoord = carCoordinate
@@ -308,8 +318,9 @@ final class WeatherStore: ObservableObject {
                 locator.request { cont.resume(returning: $0) }
             }
             if let gps {
-                wgsCoord = gps
-                gcjCoord = CoordTransform.wgsToGcj(gps)
+                wgsCoord = gps.0
+                accuracy = gps.1
+                gcjCoord = CoordTransform.wgsToGcj(gps.0)
             } else if let carCoordinate {
                 gcjCoord = carCoordinate
                 wgsCoord = CoordTransform.gcjToWgs(carCoordinate)
@@ -326,7 +337,17 @@ final class WeatherStore: ObservableObject {
            let lastCoord,
            CLLocation(latitude: coord.latitude, longitude: coord.longitude)
                .distance(from: CLLocation(latitude: lastCoord.latitude,
-                                          longitude: lastCoord.longitude)) < 5000 {
+                                          longitude: lastCoord.longitude)) < 300 {
+            // 天气数据走缓存，但地名每次都按当前坐标重解析，
+            // 免得人挪了位置地名还停在旧处
+            if var cached = weather {
+                if let place = await AmapAPI.regeocodeArea(
+                    lat: gcjCoord.latitude, lon: gcjCoord.longitude) {
+                    cached.placeName = place
+                }
+                cached.locationAccuracy = accuracy
+                weather = cached
+            }
             return
         }
 
@@ -358,6 +379,7 @@ final class WeatherStore: ObservableObject {
         }
         result.placeName = place
             ?? (source == "车辆位置" ? "车辆位置" : "当前位置")
+        result.locationAccuracy = accuracy
         weather = result
         lastFetch = Date()
         lastCoord = coord
@@ -611,7 +633,9 @@ struct WeatherCapsuleView: View {
                 if let aqi = weather.aqi {
                     row("空气质量", "\(aqi)\(weather.aqiDesc.map { " · \($0)" } ?? "")")
                 }
-                row("位置", weather.sourceLabel)
+                row("位置", weather.locationAccuracy.map {
+                    "\(weather.sourceLabel) ±\(Int($0.rounded()))m"
+                } ?? weather.sourceLabel)
                 row("更新", timeText)
             }
             Text("数据来源：\(weather.provider)")
