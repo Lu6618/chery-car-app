@@ -487,6 +487,7 @@ enum KuwoAPI {
             switch song.source ?? "kw" {
             case "wy":
                 providers = [
+                    ("海棠", { await resolveHaitangWy(songId: song.rawId) }),
                     ("CHKSZ", { await resolveChksz(songId: song.rawId, quality: q) }),
                     ("星海", { await resolveXinghai(platform: "netease", songId: song.rawId, quality: q) }),
                     ("溯音163", { await resolveSuyin163(songId: song.rawId) }),
@@ -495,6 +496,7 @@ enum KuwoAPI {
                 ]
             case "tx":
                 providers = [
+                    ("Tang", { await resolveTang(mid: song.rawId, quality: q) }),
                     ("溯音QQ", { await resolveSuyinQQ(song: song, quality: q) }),
                     ("星海", { await resolveXinghai(platform: "tencent", songId: song.rawId, quality: q) }),
                     ("长青", { await resolveTemplate(changqing["tx"]!, song: song, quality: q) }),
@@ -519,6 +521,7 @@ enum KuwoAPI {
                 ]
             default:
                 providers = [
+                    ("海棠", { await resolveHaitangKw(songId: song.rawId) }),
                     ("念心", { await resolveTemplate(nianxin["kw"]!, song: song, quality: q) }),
                     ("溯音酷我", { await resolveSuyinKw(song: song, quality: q) }),
                     ("长青", { await resolveTemplate(changqing["kw"]!, song: song, quality: q) }),
@@ -711,6 +714,33 @@ enum KuwoAPI {
               let s = inner["url"] as? String, let u = URL(string: s), s.hasPrefix("http")
         else { return nil }
         return u
+    }
+
+    /// all-music 抓包接口（2026-12-12 实测通）：海棠酷我 / 网易换源 / Tang QQ
+    private static func resolveHaitangKw(songId: String) async -> URL? {
+        guard let json = await getJSON("https://musicapi.haitangw.net/music/kw.php?id=\(songId)&level=hq&type=json"),
+              let inner = json["data"] as? [String: Any],
+              let s = inner["url"] as? String, s.hasPrefix("http") else { return nil }
+        return URL(string: s)
+    }
+
+    private static func resolveHaitangWy(songId: String) async -> URL? {
+        guard let json = await getJSON("https://musicapi.haitangw.net/music/wy_song_kw.php?id=\(songId)&level=hq"),
+              let inner = json["data"] as? [String: Any],
+              let s = inner["url"] as? String, s.hasPrefix("http") else { return nil }
+        return URL(string: s)
+    }
+
+    private static func resolveTang(mid: String, quality: MusicQuality) async -> URL? {
+        guard let json = await getJSON("https://tang.api.s01s.cn/music_open_api.php?mid=\(mid)&type=json")
+        else { return nil }
+        let keys = quality == .lossless
+            ? ["song_play_url_sq", "song_play_url_hq", "song_play_url"]
+            : ["song_play_url_hq", "song_play_url", "song_play_url_standard"]
+        for k in keys {
+            if let s = json[k] as? String, s.hasPrefix("http") { return URL(string: s) }
+        }
+        return nil
     }
 
     private static func resolveNmobi(songId: String, quality: MusicQuality) async -> URL? {
