@@ -282,15 +282,6 @@ enum CheryAPI {
         return sess
     }
 
-    /// 登录页「使用本机号码登录」用：读钥匙串里残留会话的手机号。
-    /// 会话过期也会留着（登出才清），token 为空也不影响取手机号。
-    static func storedSessionPhone() -> String? {
-        guard let data = Keychain.load(account: sessionAccount),
-              let sess = try? JSONDecoder().decode(Session.self, from: data),
-              !sess.phone.isEmpty else { return nil }
-        return sess.phone
-    }
-
     static func saveSession(_ sess: Session) {
         if let data = try? JSONEncoder().encode(sess) {
             Keychain.save(data, account: sessionAccount)
