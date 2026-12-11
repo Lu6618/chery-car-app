@@ -24,6 +24,11 @@
 	<true/>
 	<key>NSLocationWhenInUseUsageDescription</key>
 	<string>用于计算您与车辆之间的距离</string>
+	<key>NSLocationTemporaryUsageDescriptionDictionary</key>
+	<dict>
+		<key>WeatherPrecise</key>
+		<string>用于精准显示当前位置的天气与地名</string>
+	</dict>
 	<key>NSFaceIDUsageDescription</key>
 	<string>用于验证面容以使用车控功能</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
