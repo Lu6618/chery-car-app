@@ -714,18 +714,19 @@ private struct SceneCarView: UIViewRepresentable {
         mat.lightingModel = .physicallyBased
         let key = nodeName + "|" + (mat.name ?? "").lowercased()
         if key.contains("glass") || key.contains("window") {
-            // 太阳膜质感（Lu v68 定）：近黑、低金属——像贴了深色膜，
-            // 不再是 0.25 的淡透光（实机看像没玻璃）。不透明度固定 0.92
-            //（v89 删「玻璃膜深浅」设置项；appearance.glassTint 恒为默认值）。
-            // v72 四件套一起写到新材质上：diffuse 近黑带蓝（alpha 保持 1）、
-            // transparency = 钳制后的膜深、transparent 贴图清空、透明模式显式 .aOne；
-            // isDoubleSided 沿 v66 起玻璃 clone 的口径（双面渲染，防某些角度玻璃消失）。
-            mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 1)
+            // 全部车型玻璃按艾瑞泽8 PRO 口径（Lu 2026-12-12 定）：
+            // 有贴图走 alpha 重映射（均值 0.92）、transparency=1；
+            // 无贴图给近黑 diffuse alpha 0.92。
+            if hasTexture(mat) {
+                applyProGlassOpacity(to: mat)
+            } else {
+                mat.diffuse.contents = UIColor(red: 0.03, green: 0.04, blue: 0.05, alpha: 0.92)
+                mat.transparency = 1.0
+                mat.transparent.contents = nil
+                mat.transparencyMode = .aOne
+            }
             mat.metalness.contents = 0.2
             mat.roughness.contents = 0.06
-            mat.transparency = CGFloat(min(max(appearance.glassTint, 0.55), 0.98))
-            mat.transparent.contents = nil
-            mat.transparencyMode = .aOne
             mat.isDoubleSided = true
         } else if key.contains("break") {
             // 刹车卡钳（v70）：breaks 材质（带刹车盘贴图），multiply 染色（原色 = 白不变）。
@@ -2101,11 +2102,6 @@ private struct SceneCarView: UIViewRepresentable {
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
                 let nodeName = (node.name ?? "").lowercased()
                 if nodeName.contains("chepai") { continue }
-                // 风云A9 玻璃走透明染色会花（排序斑块），保持原材质
-                if modelKind == .fulwina9,
-                   pristine.contains(where: { ($0.name ?? "").lowercased().contains("glass") }) {
-                    continue
-                }
                 // 氛围灯光带（v73）：独立几何 + 专用材质，不走外观重建
                 //（光带建于 setupModelState，晚于 capturePristine，本就没有 pristine
                 // 副本会被上面的 guard 挡下；这里按名显式跳过做双保险）
