@@ -12,6 +12,19 @@ struct Song: Codable, Identifiable, Hashable {
     var artwork: String?    // 1080 封面 URL
     var duration: Double    // 秒，0 未知
     var albumId: String?    // 补封面用（排行榜接口不带图）
+    var source: String? = nil       // 平台：kw/wy/tx/kg/mg/qs，nil=酷我
+    var platformId: String? = nil   // 平台内歌曲 id（hash/mid 等）
+    var rawId: String { platformId ?? id }
+    var sourceName: String {
+        switch source {
+        case "wy": return "网易云"
+        case "tx": return "QQ音乐"
+        case "kg": return "酷狗"
+        case "mg": return "咪咕"
+        case "qs": return "汽水"
+        default: return "酷我"
+        }
+    }
 }
 
 enum MusicQuality: String, CaseIterable {
@@ -51,10 +64,11 @@ struct LyricLine: Identifiable {
 // MARK: 酷我接口
 
 enum KuwoAPI {
-    private static func getJSON(_ urlString: String) async -> [String: Any]? {
+    private static func getJSON(_ urlString: String, referer: String? = nil) async -> [String: Any]? {
         guard let url = URL(string: urlString) else { return nil }
         var req = URLRequest(url: url)
         req.setValue("Mozilla/5.0", forHTTPHeaderField: "User-Agent")
+        if let referer { req.setValue(referer, forHTTPHeaderField: "Referer") }
         req.timeoutInterval = 12
         guard let (data, _) = try? await URLSession.shared.data(for: req),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -108,6 +122,138 @@ enum KuwoAPI {
                 duration: Double(item["DURATION"] as? String ?? "") ?? 0,
                 albumId: item["ALBUMID"] as? String
             )
+        }
+    }
+
+    /// 六平台聚合搜索（非常刀支持的平台）：并发搜、合并、按平台轮排
+    static func searchAll(_ keyword: String) async -> [Song] {
+        async let kw = search(keyword)
+        async let wy = searchWy(keyword)
+        async let tx = searchTx(keyword)
+        async let kg = searchKg(keyword)
+        async let mg = searchMg(keyword)
+        async let qs = searchQs(keyword)
+        let groups = await [kw, wy, tx, kg, mg, qs]
+        var result: [Song] = []
+        var seen = Set<String>()
+        var round = 0
+        while result.count < 90 {
+            var added = false
+            for group in groups where round < group.count {
+                let song = group[round]
+                let key = "\(song.source ?? "kw"):\(song.rawId)"
+                if seen.insert(key).inserted { result.append(song); added = true }
+            }
+            if !added { break }
+            round += 1
+        }
+        return result
+    }
+
+    private static func searchWy(_ keyword: String) async -> [Song] {
+        var comps = URLComponents(string: "https://api.chksz.top/api/163_search")!
+        comps.queryItems = [.init(name: "keyword", value: keyword), .init(name: "limit", value: "20")]
+        guard let url = comps.url?.absoluteString,
+              let json = await getJSON(url, referer: "https://cp.chksz.top/"),
+              (json["code"] as? Int) == 200 else { return [] }
+        let items: [[String: Any]]
+        if let arr = json["data"] as? [[String: Any]] { items = arr }
+        else if let data = json["data"] as? [String: Any] { items = data["songs"] as? [[String: Any]] ?? [] }
+        else { items = [] }
+        return items.compactMap { item in
+            guard let sid = item["id"] else { return nil }
+            let album = (item["album"] as? String)
+                ?? ((item["album"] as? [String: Any])?["name"] as? String) ?? ""
+            return Song(id: "wy:\(sid)", title: item["name"] as? String ?? "",
+                        artist: item["artists"] as? String ?? "", album: album,
+                        artwork: item["picUrl"] as? String,
+                        duration: Double(item["duration"] as? Int ?? 0) / 1000,
+                        source: "wy", platformId: "\(sid)")
+        }
+    }
+
+    private static func searchTx(_ keyword: String) async -> [Song] {
+        var comps = URLComponents(string: "https://c.y.qq.com/soso/fcgi-bin/client_search_cp")!
+        comps.queryItems = [.init(name: "p", value: "1"), .init(name: "n", value: "20"),
+                            .init(name: "w", value: keyword), .init(name: "format", value: "json")]
+        guard let url = comps.url?.absoluteString,
+              let json = await getJSON(url, referer: "https://y.qq.com"),
+              let data = json["data"] as? [String: Any],
+              let song = data["song"] as? [String: Any],
+              let list = song["list"] as? [[String: Any]] else { return [] }
+        return list.compactMap { item in
+            guard let mid = item["songmid"] as? String else { return nil }
+            let singers = (item["singer"] as? [[String: Any]] ?? [])
+                .compactMap { $0["name"] as? String }.joined(separator: "/")
+            let albumMid = item["albummid"] as? String ?? ""
+            return Song(id: "tx:\(mid)", title: decodeEntities(item["songname"] as? String ?? ""),
+                        artist: singers, album: item["albumname"] as? String ?? "",
+                        artwork: albumMid.isEmpty ? nil
+                            : "https://y.gtimg.cn/music/photo_new/T002R300x300M000\(albumMid).jpg",
+                        duration: Double(item["interval"] as? Int ?? 0),
+                        source: "tx", platformId: mid)
+        }
+    }
+
+    private static func searchKg(_ keyword: String) async -> [Song] {
+        var comps = URLComponents(string: "http://mobilecdn.kugou.com/api/v3/search/song")!
+        comps.queryItems = [.init(name: "format", value: "json"), .init(name: "keyword", value: keyword),
+                            .init(name: "page", value: "1"), .init(name: "pagesize", value: "20"),
+                            .init(name: "showtype", value: "1")]
+        guard let url = comps.url?.absoluteString,
+              let json = await getJSON(url),
+              let data = json["data"] as? [String: Any],
+              let list = data["info"] as? [[String: Any]] else { return [] }
+        return list.compactMap { item in
+            guard let hash = item["hash"] as? String, !hash.isEmpty else { return nil }
+            let img = (item["imgurl"] as? String ?? "")
+                .replacingOccurrences(of: "{size}", with: "400")
+            return Song(id: "kg:\(hash)", title: decodeEntities(item["songname"] as? String ?? ""),
+                        artist: item["singername"] as? String ?? "",
+                        album: item["album_name"] as? String ?? "",
+                        artwork: img.isEmpty ? nil : img,
+                        duration: Double(item["duration"] as? Int ?? 0),
+                        source: "kg", platformId: hash)
+        }
+    }
+
+    private static func searchMg(_ keyword: String) async -> [Song] {
+        var result: [Song] = []
+        for page in 1...3 {
+            var comps = URLComponents(string: "https://api.xcvts.cn/api/music/migu")!
+            comps.queryItems = [.init(name: "gm", value: keyword), .init(name: "n", value: "\(page)"),
+                                .init(name: "num", value: "1"), .init(name: "type", value: "json")]
+            guard let url = comps.url?.absoluteString,
+                  let json = await getJSON(url),
+                  (json["code"] as? Int) == 200,
+                  let title = json["title"] as? String else { break }
+            result.append(Song(id: "mg:\(keyword):\(page)", title: title,
+                               artist: json["artist"] as? String ?? "",
+                               album: json["album"] as? String ?? "",
+                               artwork: json["cover"] as? String ?? json["picture"] as? String,
+                               duration: 0, source: "mg",
+                               platformId: json["id"] as? String ?? ""))
+        }
+        return result
+    }
+
+    private static func searchQs(_ keyword: String) async -> [Song] {
+        var comps = URLComponents(string: "https://api-vehicle.volcengine.com/v2/search/type")!
+        comps.queryItems = [.init(name: "keyword", value: keyword), .init(name: "search_type", value: "music"),
+                            .init(name: "limit", value: "20"), .init(name: "real_offset", value: "0"),
+                            .init(name: "search_source", value: "qishui")]
+        guard let url = comps.url?.absoluteString,
+              let json = await getJSON(url),
+              let data = json["data"] as? [String: Any],
+              let list = data["list"] as? [[String: Any]] else { return [] }
+        return list.compactMap { item in
+            guard let sid = item["item_id"] else { return nil }
+            let author = (item["author_info"] as? [String: Any])?["name"] as? String ?? ""
+            return Song(id: "qs:\(sid)", title: item["title"] as? String ?? "",
+                        artist: author, album: "",
+                        artwork: item["cover_url"] as? String,
+                        duration: Double(item["duration"] as? Int ?? 0) / 1000,
+                        source: "qs", platformId: "\(sid)")
         }
     }
 
@@ -196,7 +342,68 @@ enum KuwoAPI {
         return artworkURL(json["pic"] as? String)
     }
 
-    static func lyrics(songId: String) async -> [LyricLine] {
+    static func lyrics(song: Song) async -> [LyricLine] {
+        switch song.source ?? "kw" {
+        case "qs":
+            if let lines = await qishuiLyrics(songId: song.rawId), !lines.isEmpty { return lines }
+        case "wy":
+            if let lines = await wyLyrics(songId: song.rawId), !lines.isEmpty { return lines }
+        case "kw":
+            return await kuwoLyrics(songId: song.rawId)
+        default:
+            break
+        }
+        // 其他平台：去酷我搜同名歌拿歌词兜底
+        let results = await search("\(song.title) \(song.artist)")
+        if let match = results.first {
+            return await kuwoLyrics(songId: match.rawId)
+        }
+        return []
+    }
+
+    private static func parseLRC(_ raw: String) -> [LyricLine] {
+        var result: [LyricLine] = []
+        for line in raw.split(separator: "\n") {
+            guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { continue }
+            let stamp = line[line.index(after: line.startIndex)..<close]
+            let parts = stamp.split(separator: ":")
+            guard parts.count == 2, let min = Double(parts[0]), let sec = Double(parts[1]) else { continue }
+            let text = String(line[line.index(after: close)...])
+                .trimmingCharacters(in: .whitespaces)
+            if !text.isEmpty { result.append(LyricLine(time: min * 60 + sec, text: text)) }
+        }
+        return result.sorted { $0.time < $1.time }
+    }
+
+    private static func wyLyrics(songId: String) async -> [LyricLine]? {
+        guard let json = await getJSON("https://music.163.com/api/song/lyric?id=\(songId)&lv=1&kv=1&tv=-1",
+                                       referer: "https://music.163.com"),
+              let lrc = json["lrc"] as? [String: Any],
+              let raw = lrc["lyric"] as? String else { return nil }
+        return parseLRC(raw)
+    }
+
+    private static func qishuiLyrics(songId: String) async -> [LyricLine]? {
+        guard let json = await getJSON("https://api.qishui.com/luna/h5/track?track_id=\(songId)"),
+              let lyric = json["lyric"] as? [String: Any],
+              let raw = lyric["content"] as? String else { return nil }
+        var result: [LyricLine] = []
+        for line in raw.split(separator: "\n") {
+            // KRC: [startMs,duration]text<...>
+            guard line.hasPrefix("["), let close = line.firstIndex(of: "]") else { continue }
+            let stamp = line[line.index(after: line.startIndex)..<close]
+            guard let startMs = Double(stamp.split(separator: ",").first ?? "") else { continue }
+            var text = String(line[line.index(after: close)...])
+            while let lt = text.firstIndex(of: "<"), let gt = text.firstIndex(of: ">"), lt < gt {
+                text.removeSubrange(lt...gt)
+            }
+            text = text.trimmingCharacters(in: .whitespaces)
+            if !text.isEmpty { result.append(LyricLine(time: startMs / 1000, text: text)) }
+        }
+        return result.sorted { $0.time < $1.time }
+    }
+
+    private static func kuwoLyrics(songId: String) async -> [LyricLine] {
         guard let json = await getJSON("http://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId=\(songId)&httpStatus=1"),
               let data = json["data"] as? [String: Any],
               let list = data["lrclist"] as? [[String: Any]] else { return [] }
@@ -211,43 +418,128 @@ enum KuwoAPI {
     // 顺序：裤佬 nxinxz → 海棠 POST → 酷我官方 nmobi。
     // 每路按音质降级链试；返回 (直链, 实际音质, 接口名)。
 
+    /// 音源采用「非常刀」(Mac-XK/KMusic) 各平台回退链，逐家试、音质自动降级。
     static func resolve(song: Song, quality: MusicQuality) async -> (url: URL, quality: MusicQuality, source: String)? {
-        // 音源采用「非常刀」(Mac-XK/KMusic) 的酷我回退链：
-        // 星海 → 溯音酷我（搜索式）→ 长青 → 念心，逐家试、音质自动降级。
         for q in quality.fallbackChain {
-            if let url = await resolveXinghai(songId: song.id, quality: q) {
-                return (url, q, "星海")
+            let providers: [(String, () async -> URL?)]
+            switch song.source ?? "kw" {
+            case "wy":
+                providers = [
+                    ("CHKSZ", { await resolveChksz(songId: song.rawId, quality: q) }),
+                    ("星海", { await resolveXinghai(platform: "netease", songId: song.rawId, quality: q) }),
+                    ("溯音163", { await resolveSuyin163(songId: song.rawId) }),
+                    ("长青", { await resolveTemplate(changqing["wy"]!, song: song, quality: q) }),
+                    ("念心", { await resolveTemplate(nianxin["wy"]!, song: song, quality: q) }),
+                ]
+            case "tx":
+                providers = [
+                    ("溯音QQ", { await resolveSuyinQQ(song: song, quality: q) }),
+                    ("星海", { await resolveXinghai(platform: "tencent", songId: song.rawId, quality: q) }),
+                    ("长青", { await resolveTemplate(changqing["tx"]!, song: song, quality: q) }),
+                    ("念心", { await resolveTemplate(nianxin["tx"]!, song: song, quality: q) }),
+                ]
+            case "kg":
+                providers = [
+                    ("星海", { await resolveXinghai(platform: "kugou", songId: song.rawId, quality: q) }),
+                    ("长青", { await resolveTemplate(changqing["kg"]!, song: song, quality: q) }),
+                    ("念心", { await resolveTemplate(nianxin["kg"]!, song: song, quality: q) }),
+                ]
+            case "mg":
+                providers = [
+                    ("星海", { await resolveXinghai(platform: "migu", songId: song.rawId, quality: q) }),
+                    ("溯音咪咕", { await resolveSuyinMg(song: song) }),
+                    ("长青", { await resolveTemplate(changqing["mg"]!, song: song, quality: q) }),
+                    ("念心", { await resolveTemplate(nianxin["mg"]!, song: song, quality: q) }),
+                ]
+            case "qs":
+                providers = [
+                    ("汽水H5", { await resolveQishui(songId: song.rawId) }),
+                ]
+            default:
+                providers = [
+                    ("星海", { await resolveXinghai(platform: "kuwo", songId: song.rawId, quality: q) }),
+                    ("溯音酷我", { await resolveSuyinKw(song: song, quality: q) }),
+                    ("长青", { await resolveTemplate(changqing["kw"]!, song: song, quality: q) }),
+                    ("念心", { await resolveTemplate(nianxin["kw"]!, song: song, quality: q) }),
+                ]
             }
-            if let url = await resolveSuyinKw(song: song, quality: q) {
-                return (url, q, "溯音酷我")
-            }
-            if let url = await resolveTemplate(
-                "https://musicapi.haitangw.net/music/kw.php?type=mp3&id=\(song.id)&level=\(q.nxinxzLevel)") {
-                return (url, q, "长青")
-            }
-            if let url = URL(string: "https://music.nxinxz.com/kw.php?id=\(song.id)&level=\(q.nxinxzLevel)&type=mp3"),
-               await probe(url) {
-                return (url, q, "念心")
+            for (name, provider) in providers {
+                if let url = await provider() {
+                    return (url, q, name)
+                }
             }
         }
         return nil
     }
 
-    /// 星海 gdstudio：types=url&source=kuwo&id=&br=
-    private static func resolveXinghai(songId: String, quality: MusicQuality) async -> URL? {
+    private static let changqing: [String: String] = [
+        "tx": "http://175.27.166.236/kgqq/qq.php?type=mp3&id={id}&level={level}",
+        "wy": "http://175.27.166.236/wy/wy.php?type=mp3&id={id}&level={level}",
+        "kw": "https://musicapi.haitangw.net/music/kw.php?type=mp3&id={id}&level={level}",
+        "kg": "https://music.haitangw.cc/kgqq/kg.php?type=mp3&id={id}&level={level}",
+        "mg": "https://music.haitangw.cc/musicapi/mg.php?type=mp3&id={id}&level={level}",
+    ]
+    private static let nianxin: [String: String] = [
+        "tx": "https://music.nxinxz.com/kgqq/tx.php?id={id}&level={level}&type=mp3",
+        "wy": "http://music.nxinxz.com/wy.php?id={id}&level={level}&type=mp3",
+        "kw": "https://music.nxinxz.com/kw.php?id={id}&level={level}&type=mp3",
+        "kg": "https://music.nxinxz.com/kgqq/kg.php?id={id}&level={level}&type=mp3",
+        "mg": "https://music.nxinxz.com/mg.php?id={id}&level={level}&type=mp3",
+    ]
+
+    /// 星海 gdstudio：types=url&source=&id=&br=
+    private static func resolveXinghai(platform: String, songId: String, quality: MusicQuality) async -> URL? {
+        guard !songId.isEmpty else { return nil }
         let br: String
         switch quality {
         case .standard: br = "128"
         case .exhigh: br = "320"
         case .lossless: br = "740"
         }
-        let s = "https://music-api.gdstudio.xyz/api.php?use_xbridge3=true&loader_name=forest&need_sec_link=1&sec_link_scene=im&theme=light&types=url&source=kuwo&id=\(songId)&br=\(br)"
+        let s = "https://music-api.gdstudio.xyz/api.php?use_xbridge3=true&loader_name=forest&need_sec_link=1&sec_link_scene=im&theme=light&types=url&source=\(platform)&id=\(songId)&br=\(br)"
         guard let json = await getJSON(s),
               let u = json["url"] as? String, u.hasPrefix("http") else { return nil }
         return URL(string: u)
     }
 
-    /// 溯音酷我 oiapi：按歌名+歌手搜索，校验歌名歌手匹配才用
+    /// CHKSZ 网易云
+    private static func resolveChksz(songId: String, quality: MusicQuality) async -> URL? {
+        let s = "https://api.chksz.top/api/163_music?id=\(songId)&level=\(quality.nxinxzLevel)"
+        guard let json = await getJSON(s, referer: "https://cp.chksz.top/"),
+              (json["code"] as? Int) == 200,
+              let data = json["data"] as? [String: Any],
+              let u = data["url"] as? String, u.hasPrefix("http") else { return nil }
+        return URL(string: u)
+    }
+
+    /// 溯音163
+    private static func resolveSuyin163(songId: String) async -> URL? {
+        guard let json = await getJSON("https://oiapi.net/api/Music_163?id=\(songId)") else { return nil }
+        if let data = json["data"] as? [String: Any],
+           let u = data["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
+        if let arr = json["data"] as? [[String: Any]], let first = arr.first,
+           let u = first["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
+        return nil
+    }
+
+    /// 溯音QQ（key 为非常刀脚本公开值）
+    private static func resolveSuyinQQ(song: Song, quality: MusicQuality) async -> URL? {
+        let br: Int
+        switch quality {
+        case .standard: br = 7
+        case .exhigh: br = 5
+        case .lossless: br = 4
+        }
+        let key = "oiapi-ef6133b7-ac2f-dc7d-878c-d3e207a82575"
+        let s = "https://oiapi.net/api/QQ_Music?key=\(key)&type=json&br=\(br)&n=1&mid=\(song.rawId)"
+        guard let json = await getJSON(s),
+              let data = json["data"] as? [String: Any] else { return nil }
+        if let u = data["music"] as? String, u.hasPrefix("http") { return URL(string: u) }
+        if let u = data["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
+        return nil
+    }
+
+    /// 溯音酷我 oiapi：按歌名+歌手搜索，校验匹配才用
     private static func resolveSuyinKw(song: Song, quality: MusicQuality) async -> URL? {
         let br: Int
         switch quality {
@@ -275,12 +567,45 @@ enum KuwoAPI {
         return URL(string: u)
     }
 
-    /// 模板接口：GET 后从 JSON 的 url / data.url 取直链
-    private static func resolveTemplate(_ urlString: String) async -> URL? {
-        guard let json = await getJSON(urlString) else { return nil }
-        if let u = json["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
-        if let data = json["data"] as? [String: Any],
-           let u = data["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
+    /// 溯音咪咕（搜索式）
+    private static func resolveSuyinMg(song: Song) async -> URL? {
+        var comps = URLComponents(string: "https://api.xcvts.cn/api/music/migu")!
+        comps.queryItems = [
+            .init(name: "gm", value: "\(song.title) \(song.artist)"),
+            .init(name: "n", value: "1"), .init(name: "num", value: "1"),
+            .init(name: "type", value: "json"),
+        ]
+        guard let url = comps.url?.absoluteString,
+              let json = await getJSON(url),
+              (json["code"] as? Int) == 200,
+              let u = json["music_url"] as? String, u.hasPrefix("http") else { return nil }
+        return URL(string: u)
+    }
+
+    /// 汽水 H5 直链
+    private static func resolveQishui(songId: String) async -> URL? {
+        guard let json = await getJSON("https://api.qishui.com/luna/h5/track?track_id=\(songId)"),
+              let player = json["track_player"] as? [String: Any],
+              let model = player["video_model"] as? String,
+              let data = model.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = obj["video_list"] as? [[String: Any]],
+              let first = list.first,
+              let u = first["main_url"] as? String, u.hasPrefix("http") else { return nil }
+        return URL(string: u)
+    }
+
+    /// 模板接口（长青/念心）：JSON 取 url，取不到再当直链探活
+    private static func resolveTemplate(_ template: String, song: Song, quality: MusicQuality) async -> URL? {
+        let urlString = template
+            .replacingOccurrences(of: "{id}", with: song.rawId)
+            .replacingOccurrences(of: "{level}", with: quality.nxinxzLevel)
+        if let json = await getJSON(urlString) {
+            if let u = json["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
+            if let data = json["data"] as? [String: Any],
+               let u = data["url"] as? String, u.hasPrefix("http") { return URL(string: u) }
+        }
+        if let url = URL(string: urlString), await probe(url) { return url }
         return nil
     }
 
@@ -414,7 +739,7 @@ final class MusicPlayer: ObservableObject {
         currentTime = resumeAt
         duration = song.duration
         Task { [song] in
-            let lines = await KuwoAPI.lyrics(songId: song.id)
+            let lines = await KuwoAPI.lyrics(song: song)
             if token == playToken { lyrics = lines; lastLyricIndex = -2; updateNowPlaying() }
         }
         if song.artwork == nil {
@@ -844,6 +1169,12 @@ struct MusicHomeView: View {
                     .lineLimit(1)
             }
             Spacer()
+            Text(song.sourceName)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Color.dimText)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .overlay(Capsule().stroke(Color.hairline, lineWidth: 1))
             if isCurrent && player.isPlaying {
                 Image(systemName: "waveform")
                     .foregroundStyle(Color(hex: 0x4DA3FF))
@@ -925,7 +1256,7 @@ struct MusicHomeView: View {
         let kw = keyword.trimmingCharacters(in: .whitespaces)
         guard !kw.isEmpty else { return }
         searching = true
-        searchResults = await KuwoAPI.search(kw)
+        searchResults = await KuwoAPI.searchAll(kw)
         searching = false
     }
 }
@@ -993,7 +1324,8 @@ struct PlayerView: View {
     private var sourceText: String {
         if player.isLoading { return "解析中…" }
         let q = player.actualQuality?.rawValue ?? player.quality.rawValue
-        return player.actualSource.isEmpty ? "酷我 · \(q)" : "酷我 · \(q) · \(player.actualSource)"
+        let platform = player.current?.sourceName ?? "酷我"
+        return player.actualSource.isEmpty ? "\(platform) · \(q)" : "\(platform) · \(q) · \(player.actualSource)"
     }
 
     private var cdDisc: some View {
