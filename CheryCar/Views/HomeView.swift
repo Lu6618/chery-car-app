@@ -172,13 +172,6 @@ struct HomeView: View {
             VStack(spacing: 0) {
                 header
                     .entrance(0)
-                // 播放胶囊：有歌在播（或暂停未关）时挂在顶栏下方，
-                // 专管切歌/暂停，点开 CD 播放页，左滑关闭播放
-                if musicPlayer.hasCurrent {
-                    MusicCapsuleView()
-                        .padding(.top, 8)
-                        .transition(.opacity.combined(with: .move(edge: .top)))
-                }
                 // v166：更新小提示（仅有新版时出现）
                 if let info = updater.available {
                     updatePill(info)
@@ -211,6 +204,14 @@ struct HomeView: View {
                         .allowsHitTesting(layerProgress >= 0.5)
                 }
                 .padding(.top, 10)
+                // 播放胶囊：车辆信息条始终在顶部，胶囊排在它下面、
+                // 天气胶囊上面。专管切歌/暂停，点开 CD 播放页，
+                // 左滑关闭播放
+                if musicPlayer.hasCurrent {
+                    MusicCapsuleView()
+                        .padding(.top, 10)
+                        .transition(.opacity.combined(with: .move(edge: .top)))
+                }
                 // 天气胶囊：有数据才出现，点按展开详情；占位只吃
                 // Spacer 的空间，底部控制层位置不变
                 if weatherEnabled, let weather = weatherStore.weather {
@@ -399,9 +400,9 @@ struct HomeView: View {
     #if BLUETOOTH_KEYS_ENABLED
     private var bleHomeButton: some View {
         Button(action: bleButtonTapped) {
-            Image(systemName: "bluetooth")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(bleStatusTint)
+            BluetoothMark()
+                .stroke(bleStatusTint, style: StrokeStyle(lineWidth: 1.9, lineCap: .round, lineJoin: .round))
+                .frame(width: 15, height: 19)
                 .frame(width: 40, height: 40)
                 .background(
                     bleChannel.isConnectionVerified
@@ -1318,5 +1319,33 @@ final class OneShotLocation: NSObject, ObservableObject, CLLocationManagerDelega
 
     func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
         // 静默：地点行回退显示地址
+    }
+}
+
+
+/// 蓝牙标志（SF Symbols 没有蓝牙图标，手绘 ᛒ 符文形）
+struct BluetoothMark: Shape {
+    func path(in rect: CGRect) -> Path {
+        let w = rect.width, h = rect.height
+        let stemX = w * 0.38
+        let rightX = w * 0.92
+        var path = Path()
+        // 竖杆
+        path.move(to: CGPoint(x: stemX, y: 0))
+        path.addLine(to: CGPoint(x: stemX, y: h))
+        // 上三角：杆顶 → 右尖 → 杆中
+        path.move(to: CGPoint(x: stemX, y: 0))
+        path.addLine(to: CGPoint(x: rightX, y: h * 0.26))
+        path.addLine(to: CGPoint(x: stemX, y: h * 0.52))
+        // 下三角：杆中 → 右尖 → 杆底
+        path.move(to: CGPoint(x: stemX, y: h * 0.48))
+        path.addLine(to: CGPoint(x: rightX, y: h * 0.74))
+        path.addLine(to: CGPoint(x: stemX, y: h))
+        // 交叉线
+        path.move(to: CGPoint(x: rightX, y: h * 0.26))
+        path.addLine(to: CGPoint(x: stemX, y: h * 0.74))
+        path.move(to: CGPoint(x: rightX, y: h * 0.74))
+        path.addLine(to: CGPoint(x: stemX, y: h * 0.26))
+        return path
     }
 }
