@@ -623,7 +623,7 @@ private struct SceneCarView: UIViewRepresentable {
                    let img = context.coordinator.proPlateImage(text: plate) {
                     for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
                 }
-            } else if let img = context.coordinator.modelKind != .arrizo8 && context.coordinator.modelKind != .tiggo8
+            } else if let img = context.coordinator.modelKind != .arrizo8
                         ? Self.plateDesignImage(plate) : Self.plateAtlasImage(plate) {
                 for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
             }
@@ -1692,7 +1692,7 @@ private struct SceneCarView: UIViewRepresentable {
                     ? SceneCarView.applyProPlateTexture(to: pivot, text: plate)
                     : []
             } else {
-                plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate, fullPlate: modelKind != .arrizo8 && modelKind != .tiggo8)
+                plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate, fullPlate: modelKind != .arrizo8)
             }
             setupModelState(pivot)
             // 车底阴影移除（Lu 定）：不再挂静态阴影斑，
@@ -2101,6 +2101,11 @@ private struct SceneCarView: UIViewRepresentable {
                       let pristine = pristineMats[ObjectIdentifier(geo)] else { continue }
                 let nodeName = (node.name ?? "").lowercased()
                 if nodeName.contains("chepai") { continue }
+                // 风云A9 玻璃走透明染色会花（排序斑块），保持原材质
+                if modelKind == .fulwina9,
+                   pristine.contains(where: { ($0.name ?? "").lowercased().contains("glass") }) {
+                    continue
+                }
                 // 氛围灯光带（v73）：独立几何 + 专用材质，不走外观重建
                 //（光带建于 setupModelState，晚于 capturePristine，本就没有 pristine
                 // 副本会被上面的 guard 挡下；这里按名显式跳过做双保险）
@@ -2854,7 +2859,7 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
             // 纵向拖动改相机仰角（可拖到看车顶），松手在 .ended
             // 飞回固定视角。仰角以 rest 基准偏移钳制 [-0.15, +0.85] rad
-            dragPitch = min(max(dragPitch - Float(t.y) * 0.005, -0.15), 0.85)
+            dragPitch = min(max(dragPitch + Float(t.y) * 0.005, -0.85), 0.15)
             if let cam = cameraNode {
                 let rest = liftedRest(liftP)
                 let off = SCNVector3(rest.pos.x - rest.target.x,
@@ -3248,7 +3253,7 @@ private struct SceneCarView: UIViewRepresentable {
             // —— 5a. 天窗 pivot（前片 car_body_top_glass；后片 _1 是全景玻璃，不动）——
             let panelNodes = topmostNodes(carRoot) { name in
                 (name.contains("car_body_top_glass") && !name.contains("car_body_top_glass_1"))
-                    || name == "top_glass_a"
+                    || name == "top_glass_a" || name.contains("top_glass_mesh")
             }
             if !panelNodes.isEmpty {
                 // v75：铰链在 carRoot 空间求、pivot 挂 carRoot（不再用零件原 FBX 父级）
@@ -3281,7 +3286,7 @@ private struct SceneCarView: UIViewRepresentable {
             // 两件求（下方 lidGeos 过滤不变，新件名不含 trunk_cheqi，不入
             // 铰链计算）。
             let trunkNodes = topmostNodes(carRoot) { name in
-                name.hasPrefix("trunk_") && !name.contains("houbeixiang")
+                name.contains("trunk_") && !name.contains("houbeixiang")
             }
             if !trunkNodes.isEmpty {
                 // 铰链只按盖面两件（trunk_cheqi*）的并集 bbox 求：实测盖面
@@ -3621,7 +3626,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 「折叠角度大了」），**v78 回调到 65°**；符号与铰链（v76 镜座前缘）
         /// 都不变。
         private func makeMirrorRig(_ carRoot: SCNNode, prefix: String) -> MirrorRig? {
-            let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c"]
+            let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c", "zhuanxiangdeng"]
             // 组合谓词一把收：topmost 语义保证收到的节点互不为祖先/后代
             let nodes = topmostNodes(carRoot) { name in
                 name.contains(prefix) && tokens.contains(where: { name.contains($0) })
