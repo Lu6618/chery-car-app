@@ -623,7 +623,8 @@ private struct SceneCarView: UIViewRepresentable {
                    let img = context.coordinator.proPlateImage(text: plate) {
                     for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
                 }
-            } else if let img = Self.plateAtlasImage(plate) {
+            } else if let img = context.coordinator.modelKind == .tiggo8
+                        ? Self.plateDesignImage(plate) : Self.plateAtlasImage(plate) {
                 for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
             }
             context.coordinator.currentPlate = plate
@@ -789,7 +790,7 @@ private struct SceneCarView: UIViewRepresentable {
             mat.metalness.contents = 0.1
             mat.roughness.contents = 0.4
             mat.transparency = 1.0
-        } else if key.contains("paint") || key.contains("body") || key.contains("door") || key.contains("car") || key.contains("texture") {
+        } else if key.contains("paint") || key.contains("body") || key.contains("door") || key.contains("car") || key.contains("texture") || key.contains("cheqi") {
             // 车漆：有贴图用 multiply 染色保细节，无贴图直接给漆色（paint 由用户所选官方色决定）
             if hasTexture(mat) {
                 mat.multiply.contents = paint
@@ -876,8 +877,21 @@ private struct SceneCarView: UIViewRepresentable {
 
     /// 找到模型自带的牌照框节点（名字含 chepai），把它们的材质换成「画了号牌的图集」。
     /// 返回换好的材质，供车牌号变更时重绘。
-    static func applyPlateTexture(to pivot: SCNNode, text: String) -> [SCNMaterial] {
-        guard let img = plateAtlasImage(text) else { return [] }
+    /// 整牌图（蓝牌白字，722×241）：瑞虎8 牌照框 UV 不是艾瑞泽图集口径，
+    /// 直接把整张牌面贴到 chepai 节点
+    static func plateDesignImage(_ text: String) -> UIImage? {
+        let size = CGSize(width: 722, height: 241)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            drawPlateDesign(in: CGRect(origin: .zero, size: size), text: text)
+        }
+    }
+
+    static func applyPlateTexture(to pivot: SCNNode, text: String,
+                                  fullPlate: Bool = false) -> [SCNMaterial] {
+        guard let img = fullPlate ? plateDesignImage(text) : plateAtlasImage(text)
+        else { return [] }
         var mats: [SCNMaterial] = []
         pivot.enumerateChildNodes { node, _ in
             guard let geo = node.geometry,
@@ -1677,7 +1691,7 @@ private struct SceneCarView: UIViewRepresentable {
                     ? SceneCarView.applyProPlateTexture(to: pivot, text: plate)
                     : []
             } else {
-                plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate)
+                plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate, fullPlate: modelKind == .tiggo8)
             }
             setupModelState(pivot)
             // 车底阴影移除（Lu 定）：不再挂静态阴影斑，
@@ -2023,9 +2037,11 @@ private struct SceneCarView: UIViewRepresentable {
         private var lampMats: [(mat: SCNMaterial, isHead: Bool, offDiffuse: Any?)] = []
 
         /// 灯组节点名 token（usd-core 逐 prim 核过）：大灯两件 / 尾灯四件
-        private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c"]
+        private static let headlightTokens = ["qiandadeng_headlight_glass", "qiandadeng_headlight_map_c", "hu_dadeng_glass", "hu_dadeng_dengpao", "hu_dadeng_led"]
         private static let taillightTokens = ["weideng_glass", "weideng_red_plastic",
-                                              "weideng_map_c", "weideng_map_fanguangban"]
+                                              "weideng_map_c", "weideng_map_fanguangban",
+                                              "wd_dengke_glass", "wd_red_plastic",
+                                              "trunk_wd_dengke_glass", "trunk_wd_red_plastic"]
 
         /// 捕获原始材质：遍历 root 全部 geometry 节点，每个 geometry 的 materials 各 copy 一份。
         /// 必须在任何材质处理之前调用（makeUIView 里紧跟 normalize 之后）。
@@ -3180,10 +3196,9 @@ private struct SceneCarView: UIViewRepresentable {
             // 瑞虎8 官方 VR 模型与艾瑞泽8 同命名（lf/rf/lr/rr_door_、trunk_），
             // 四门+尾门 rig 共用；灯/轮/天窗/机盖等艾瑞泽专属段只给艾瑞泽8。
             guard modelKind == .arrizo8 || modelKind == .tiggo8 else { return }
-            let isArrizo = modelKind == .arrizo8
             // —— 2b. 车灯自建材质（v78：装在 rig 之前；材质挂在 geometry 上，
             // 与 pivot 化互不影响）——
-            if isArrizo { setupLampMaterials(carRoot) }
+            setupLampMaterials(carRoot)
 
             // —— 3. 四门 pivot（铰链按门组 bbox 运行时求）——
             doorRigs = ["lf_door_", "rf_door_", "lr_door_", "rr_door_"].map { prefix in
@@ -3203,7 +3218,7 @@ private struct SceneCarView: UIViewRepresentable {
             // pivot，旋转轴 = carRoot 的 X（车轴方向）。刹车件
             // hub_Brake_Disc_* 不在收集内——卡钳/刹车盘保持不转（Lu 定）。
             wheelPivots = []
-            for (i, suffix) in (isArrizo ? ["_wfl", "_wfr", "_wrl", "_wrr"] : []).enumerated() {
+            for (i, suffix) in ["_wfl", "_wfr", "_wrl", "_wrr"].enumerated() {
                 let nodes = topmostNodes(carRoot) { $0.hasSuffix(suffix) }
                 if !nodes.isEmpty {
                     wheelPivots.append(makePivot(parent: carRoot,
@@ -3212,9 +3227,10 @@ private struct SceneCarView: UIViewRepresentable {
             }
 
             // —— 5a. 天窗 pivot（前片 car_body_top_glass；后片 _1 是全景玻璃，不动）——
-            let panelNodes = isArrizo ? topmostNodes(carRoot) { name in
-                name.contains("car_body_top_glass") && !name.contains("car_body_top_glass_1")
-            } : []
+            let panelNodes = topmostNodes(carRoot) { name in
+                (name.contains("car_body_top_glass") && !name.contains("car_body_top_glass_1"))
+                    || name == "top_glass_a"
+            }
             if !panelNodes.isEmpty {
                 // v75：铰链在 carRoot 空间求、pivot 挂 carRoot（不再用零件原 FBX 父级）
                 let bb = unionBBox(panelNodes.flatMap { geometryNodes($0) }, in: carRoot)
@@ -3276,9 +3292,9 @@ private struct SceneCarView: UIViewRepresentable {
             // 盖前缘相对 z 为正，绕 X 负角时前缘 y' = −z·sinθ > 0 升起 ✓
             //（正角会把前缘压进发动机舱）。pivot 挂 carRoot、铰链在 carRoot
             // 空间求（v75 帧口径，与车门/后备箱一致）。
-            let hoodNodes = isArrizo ? topmostNodes(carRoot) { name in
+            let hoodNodes = topmostNodes(carRoot) { name in
                 name == "yinqinggai_panel"
-            } : []
+            }
             if !hoodNodes.isEmpty {
                 let bb = unionBBox(hoodNodes.flatMap { geometryNodes($0) }, in: carRoot)
                 let hinge = SCNVector3(0, bb.max.y - 0.02, bb.min.z + 0.03)
@@ -3288,7 +3304,7 @@ private struct SceneCarView: UIViewRepresentable {
             // —— 5d. 发动机舱盖板（v88：机盖几何克隆下沉封口，静态挂
             // carRoot、不进 hood rig，盖合时藏在机盖下、开盖时露出；
             // 见 setupEngineBay）——
-            if isArrizo { setupEngineBay(carRoot) }
+            setupEngineBay(carRoot)
 
             // —— 6. 氛围灯光带（v73：环绕式光带，替代 v72 的整面内饰发光）——
             setupAmbientStrips(carRoot)
