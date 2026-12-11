@@ -1,5 +1,4 @@
 import SwiftUI
-import Contacts
 
 /// 登录页 v5：近黑底极简 + 银色车图（显式宽度容器，底部渐隐）+ 白色主按钮（黑字）。
 /// 与官方 App 同一账号（手机号 + 短信验证码），登录链与凭证初始化沿用现有实现。
@@ -231,18 +230,24 @@ struct LoginView: View {
         UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 
-    /// 进登录页时若有上次登录保存的号码，直接预填
+    /// 进登录页时若有保存的号码（上次登录 / 钥匙串残留会话），直接预填
     private func prefillSavedPhone() {
-        guard phone.isEmpty,
-              let saved = UserDefaults.standard.string(forKey: "app.lastLoginPhone"),
-              !saved.isEmpty else { return }
-        phone = saved
+        guard phone.isEmpty else { return }
+        if let saved = UserDefaults.standard.string(forKey: "app.lastLoginPhone"),
+           !saved.isEmpty {
+            phone = saved
+            return
+        }
+        if let stored = CheryAPI.storedSessionPhone() {
+            phone = stored
+        }
     }
 
-    /// 「使用本机号码登录」：先取上次登录保存的号码；没有则读通讯录
-    /// 「我的名片」里的电话（需通讯录权限，用户点按钮时才弹授权）；
-    /// 再没有就提示手动输入。iOS 不开放直接读本机号码的接口，运营商
-    /// 一键登录要接第三方 SDK（极光/秒验等），这里用本机可取的两路。
+    /// 「使用本机号码登录」：先取上次登录保存的号码；没有则读钥匙串
+    /// 里残留会话的手机号（之前登过就会留着，登出才清）；再没有就
+    /// 提示手动输入。iOS 不开放直接读本机号码的接口（Xcode 26 的
+    /// 通讯录「我的名片」接口也已不可用），运营商一键登录要接第三
+    /// 方 SDK（极光/秒验等），这里用本机可取的两路。
     private func fillLocalNumber() {
         if let saved = UserDefaults.standard.string(forKey: "app.lastLoginPhone"),
            !saved.isEmpty {
@@ -250,29 +255,12 @@ struct LoginView: View {
             localNumberHint = "已填入上次登录的手机号"
             return
         }
-        let store = CNContactStore()
-        store.requestAccess(for: .contacts) { granted, _ in
-            DispatchQueue.main.async {
-                guard granted else {
-                    self.localNumberHint = "未允许读取通讯录，请手动输入手机号"
-                    return
-                }
-                let keys = [CNContactPhoneNumbersKey] as [CNKeyDescriptor]
-                guard let me = try? store.unifiedMeContact(withKeysToFetch: keys),
-                      let raw = me.phoneNumbers.first?.value.stringValue else {
-                    self.localNumberHint = "通讯录里没有本机号码，请手动输入手机号"
-                    return
-                }
-                let digits = raw.filter(\.isNumber)
-                let tail = String(digits.suffix(11))
-                guard tail.count == 11 else {
-                    self.localNumberHint = "通讯录里的号码不是 11 位手机号，请手动输入"
-                    return
-                }
-                self.phone = tail
-                self.localNumberHint = "已填入本机号码"
-            }
+        if let stored = CheryAPI.storedSessionPhone() {
+            phone = stored
+            localNumberHint = "已填入本机号码"
+            return
         }
+        localNumberHint = "首次使用请手动输入手机号，登录成功后会自动记住，下次一点就能填入"
     }
 
     private func field<Content: View>(label: String, @ViewBuilder content: () -> Content) -> some View {
