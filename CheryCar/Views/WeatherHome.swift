@@ -127,7 +127,7 @@ struct HomeWeather {
 
 private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
     private let manager = CLLocationManager()
-    private var completion: (((CLLocationCoordinate2D, Double))?) -> Void)?
+    private var completion: (((CLLocationCoordinate2D, Double)?) -> Void)?
     private var timeout: DispatchWorkItem?
     /// 收集到的最佳定位点（首个点常是缓存粗定位，等它收敛）
     private var best: CLLocation?
@@ -140,7 +140,7 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
         manager.distanceFilter = kCLDistanceFilterNone
     }
 
-    func request(_ completion: @escaping (((CLLocationCoordinate2D, Double))?) -> Void) {
+    func request(_ completion: @escaping ((CLLocationCoordinate2D, Double)?) -> Void) {
         self.completion = completion
         best = nil
         // 最多等 8 秒收敛，超时用期间精度最好的点
@@ -176,7 +176,7 @@ private final class WeatherLocationHelper: NSObject, CLLocationManagerDelegate {
         }
     }
 
-    private func finish(_ coord: ((CLLocationCoordinate2D, Double))?) {
+    private func finish(_ coord: (CLLocationCoordinate2D, Double)?) {
         guard let completion else { return }
         self.completion = nil
         timeout?.cancel()
