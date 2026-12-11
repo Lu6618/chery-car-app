@@ -176,6 +176,23 @@ public actor IngeekProvisioningClient {
         }
     }
 
+    /// Forget this VIN's download attempt so a fresh temp key can be minted.
+    ///
+    /// Refresh ordering (enforced by the caller): the stored material must be
+    /// deleted first, then this, then `keyStatus` + `downloadAndSave`. The next
+    /// download re-checks status (fresh 35) and goes through op 31 → 2017 →
+    /// op 01, so the server-side one-attempt rule for op 31 is untouched — the
+    /// re-request mints a new 24h temp key via op 01, exactly as the official
+    /// app does when its temp key expires. Never call this while material is
+    /// still stored: two valid materials for one identity must not coexist.
+    public func clearDownloadAttempt(vin: String) async throws {
+        try begin(); defer { active = false }
+        guard session != nil else { throw IngeekProvisioningError.notInitialized }
+        guard Self.validVIN(vin) else { throw IngeekProvisioningError.invalidVIN }
+        session?.downloadAttempts.removeValue(forKey: vin)
+        try await persist()
+    }
+
     private func begin() throws { guard !active else { throw IngeekProvisioningError.busy }; active = true }
     private func ready(vin: String) throws {
         guard Self.validVIN(vin) else { throw IngeekProvisioningError.invalidVIN }
