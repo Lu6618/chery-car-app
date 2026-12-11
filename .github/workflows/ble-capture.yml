@@ -1,0 +1,23 @@
+name: BLE Capture Dylib
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build BLECapture.dylib
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=15.0 \
+            -framework Foundation -framework CoreBluetooth -framework UIKit \
+            -dynamiclib -O2 -fobjc-arc \
+            -install_name @rpath/BLECapture.dylib \
+            -o BLECapture.dylib tools/ble-capture/BLECapture.m
+          file BLECapture.dylib
+          ls -l BLECapture.dylib
+          shasum -a 256 BLECapture.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BLECapture
+          path: BLECapture.dylib
