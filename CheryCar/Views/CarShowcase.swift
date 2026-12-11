@@ -71,6 +71,8 @@ struct CarShowcase: View {
     /// 场景单击 = 点空白收起面板（HomeView 注入 onBlankTap），不切换控制层
     var acPanelOpen: Bool = false
     var onBlankTap: (() -> Void)? = nil
+    /// 天气天空背景开启时场景透明，车模浮在天空上（苹果天气式）
+    var transparentBackground: Bool = false
 
     /// 车模外观参数组（传给 SceneCarView；Equatable 供 updateUIView 按值检测变化）
     private var appearance: ModelAppearance {
@@ -127,7 +129,10 @@ struct CarShowcase: View {
         return ZStack {
             switch phase {
             case .ready(let url):
-                SceneCarView(modelURL: url, bg: BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
+                SceneCarView(modelURL: url,
+                             bg: transparentBackground
+                                ? UIColor.clear
+                                : BgPalette.uiColor(choice: bgChoice, customHex: bgCustomHex),
                              paint: CarPaintPalette.uiColor(for: modelKind),
                              plate: effectivePlate, isActive: isActive, modelScale: modelScale,
                              appearance: appearance,
@@ -148,7 +153,9 @@ struct CarShowcase: View {
                     .id(modelKind.rawValue)
             case .missing, .downloading, .failed:
                 ModelDownloadOverlay(kind: modelKind, phase: phase,
-                                     bg: BgPalette.color(choice: bgChoice, customHex: bgCustomHex))
+                                     bg: transparentBackground
+                                        ? Color.clear
+                                        : BgPalette.color(choice: bgChoice, customHex: bgCustomHex))
             }
         }
     }
@@ -2415,10 +2422,18 @@ private struct SceneCarView: UIViewRepresentable {
             scene.background.contents = bg
             floorMat?.lightingModel = .constant
             floorMat?.diffuse.contents = bg
-            floorMat?.transparency = 1
-            // v210：与 makeUIView 的地板创建同口径——两车型
-            // 统一 0.45（PRO 反射回开，.ips 已证与闪退无关）
-            floor?.reflectivity = 0.45
+            // 天气天空背景（bg 透明）：地板一并隐去，车浮在天空上
+            var alpha: CGFloat = 1
+            bg.getRed(nil, green: nil, blue: nil, alpha: &alpha)
+            if alpha < 0.01 {
+                floorMat?.transparency = 0
+                floor?.reflectivity = 0
+            } else {
+                floorMat?.transparency = 1
+                // v210：与 makeUIView 的地板创建同口径——两车型
+                // 统一 0.45（PRO 反射回开，.ips 已证与闪退无关）
+                floor?.reflectivity = 0.45
+            }
         }
 
         /// 车模外观参数（车漆 / 玻璃膜 / 内饰 / 氛围灯 / 轮毂 / 卡钳）变更时整组重建
