@@ -82,6 +82,9 @@ struct HomeView: View {
     @State private var demoSunroofOpen = false
     @State private var demoTrunkOpen = false
     @State private var demoLightsOn = false
+    /// 下拉刷新：下拉距离与刷新中状态（刷新车辆 + 天气 + 更新检查）
+    @State private var pullDistance: CGFloat = 0
+    @State private var isRefreshingAll = false
 
     /// 下发给模型的演示覆盖：未进演示 = nil（零覆盖，真实状态实时跟随）；
     /// 手动时六项打包成全量快照（车门四门同动、车窗全开 = 下滑 0.78、天窗打开 = 后滑 2）。
@@ -226,6 +229,8 @@ struct HomeView: View {
             .padding(.bottom, 20)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
+        .overlay(alignment: .top) { pullRefreshIndicator }
+        .simultaneousGesture(pullRefreshGesture)
         .animation(.easeInOut(duration: 0.35), value: demoMode)
         .animation(.easeInOut(duration: 0.35), value: acPanel)
         .animation(.easeInOut(duration: 0.25), value: updater.available)
@@ -267,6 +272,80 @@ struct HomeView: View {
     }
 
     // MARK: 顶栏
+
+
+    // MARK: - 下拉刷新（刷新所有）
+
+    private var pullRefreshIndicator: some View {
+        let progress = min(pullDistance / 56, 1)
+        return HStack(spacing: 7) {
+            if isRefreshingAll {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(Color.softWhite)
+            } else {
+                Image(systemName: "arrow.down")
+                    .font(.system(size: 12, weight: .semibold))
+                    .rotationEffect(.degrees(progress >= 1 ? 180 : 0))
+            }
+            Text(isRefreshingAll ? "刷新中…"
+                 : progress >= 1 ? "松开刷新" : "下拉刷新")
+                .font(.system(size: 12, weight: .medium))
+        }
+        .foregroundStyle(Color.softWhite)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+        .background(Capsule().fill(Color.black.opacity(0.35)))
+        .overlay(Capsule().strokeBorder(Color.hairline, lineWidth: 1))
+        .opacity(isRefreshingAll ? 1 : Double(progress))
+        .offset(y: isRefreshingAll ? 54 : pullDistance * 0.6)
+        .animation(.easeOut(duration: 0.2), value: isRefreshingAll)
+        .allowsHitTesting(false)
+    }
+
+    private var pullRefreshGesture: some Gesture {
+        DragGesture(minimumDistance: 24)
+            .onChanged { value in
+                guard !isRefreshingAll else { return }
+                let h = value.translation.height
+                // 只认竖直下拉，不抢车模横拖旋转
+                if h > 0, h > abs(value.translation.width) * 1.6 {
+                    pullDistance = min(h * 0.55, 90)
+                }
+            }
+            .onEnded { _ in
+                let trigger = pullDistance >= 56 && !isRefreshingAll
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    pullDistance = 0
+                }
+                if trigger {
+                    Task { await refreshAll() }
+                }
+            }
+    }
+
+    /// 刷新所有：连接状态（蓝牙链路检查/补挂重连）+ 车况 +
+    /// 定位/天气（强制，绕缓存）+ 更新检查
+    private func refreshAll() async {
+        guard !isRefreshingAll else { return }
+        isRefreshingAll = true
+        defer { isRefreshingAll = false }
+        #if BLUETOOTH_KEYS_ENABLED
+        bleChannel.nudgeDaemon()
+        #endif
+        async let car: Void = store.refresh()
+        async let update: Void = { _ = await updater.manualCheck() }()
+        if weatherEnabled {
+            await weatherStore.refresh(carCoordinate: store.coordinate,
+                                       force: true)
+        }
+        _ = await (car, update)
+        // 车辆坐标可能刚更新，天气再按新坐标对一次地名
+        if weatherEnabled {
+            await weatherStore.refresh(carCoordinate: store.coordinate)
+        }
+    }
+
 
     private var header: some View {
         HStack(alignment: .center) {
