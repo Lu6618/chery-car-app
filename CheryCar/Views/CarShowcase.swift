@@ -623,7 +623,7 @@ private struct SceneCarView: UIViewRepresentable {
                    let img = context.coordinator.proPlateImage(text: plate) {
                     for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
                 }
-            } else if let img = context.coordinator.modelKind == .tiggo8
+            } else if let img = context.coordinator.modelKind != .arrizo8
                         ? Self.plateDesignImage(plate) : Self.plateAtlasImage(plate) {
                 for mat in context.coordinator.plateMaterials { mat.diffuse.contents = img }
             }
@@ -1691,7 +1691,7 @@ private struct SceneCarView: UIViewRepresentable {
                     ? SceneCarView.applyProPlateTexture(to: pivot, text: plate)
                     : []
             } else {
-                plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate, fullPlate: modelKind == .tiggo8)
+                plateMats = SceneCarView.applyPlateTexture(to: pivot, text: plate, fullPlate: modelKind != .arrizo8)
             }
             setupModelState(pivot)
             // 车底阴影移除（Lu 定）：不再挂静态阴影斑，
@@ -3195,7 +3195,7 @@ private struct SceneCarView: UIViewRepresentable {
             // rig 全部 no-op，不会崩
             // 瑞虎8 官方 VR 模型与艾瑞泽8 同命名（lf/rf/lr/rr_door_、trunk_），
             // 四门+尾门 rig 共用；灯/轮/天窗/机盖等艾瑞泽专属段只给艾瑞泽8。
-            guard modelKind == .arrizo8 || modelKind == .tiggo8 else { return }
+            guard modelKind != .arrizo8pro else { return }
             // —— 2b. 车灯自建材质（v78：装在 rig 之前；材质挂在 geometry 上，
             // 与 pivot 化互不影响）——
             setupLampMaterials(carRoot)
