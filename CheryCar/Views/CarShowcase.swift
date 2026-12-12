@@ -752,6 +752,28 @@ private struct SceneCarView: UIViewRepresentable {
             // paint 分支被二次改色），材质一律保持模型作者原样，
             // 不写任何参数。app.rimColor 已存值保留无害残留、
             // 不再被读取生效（appearance.rim 字段仅存续兼容）
+        } else if key.contains("dzhu") {
+            // D柱饰板不透明恒黑，不当玻璃
+            mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
+            mat.multiply.contents = UIColor.white
+            mat.transparency = 1.0
+        } else if key.contains("chrome") || key.contains("metal") || key.contains("yaguang") {
+            // 镀铬/金属饰条保留原样，不染车漆
+            mat.metalness.contents = 0.9
+            mat.roughness.contents = 0.25
+            mat.transparency = 1.0
+        } else if key.contains("red_plastic") || key.contains("weideng") || key.contains("taillight") {
+            // 尾灯/高位刹车灯红件保留原样，不染黑
+            mat.metalness.contents = 0.1
+            mat.roughness.contents = 0.4
+            mat.transparency = 1.0
+        } else if key.contains("carpaint_2") {
+            // 黑色副漆（黑车顶/尾翼/镜壳）恒黑，不随车身色
+            mat.diffuse.contents = UIColor(red: 0.04, green: 0.04, blue: 0.05, alpha: 1)
+            mat.multiply.contents = UIColor.white
+            mat.metalness.contents = 0.6
+            mat.roughness.contents = 0.35
+            mat.transparency = 1.0
         } else if key.contains("or_black_plastic") || key.contains("plastic") || key.contains("trim") || key.contains("black") {
             // 黑色饰件恒黑（瑞虎9 B/C柱、侧裙贴图是银色，Lu 2026-12-12 定）
             mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
