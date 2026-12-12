@@ -3666,7 +3666,7 @@ private struct SceneCarView: UIViewRepresentable {
                                    bb.max.z - 0.05)
             let pivot = makePivot(parent: parent, at: hinge, nodes: nodes)
             return MirrorRig(pivot: pivot,
-                             foldedAngle: (left ? Float(65) : Float(-65)) * .pi / 180)
+                             foldedAngle: (left ? Float(48) : Float(-48)) * .pi / 180)
         }
 
         /// 演示氛围灯覆盖（v72）：由 setDemoState 从演示快照的 ambientOn 同步；
