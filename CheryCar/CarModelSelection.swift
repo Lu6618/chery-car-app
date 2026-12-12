@@ -73,7 +73,8 @@ enum CarModelKind: String, CaseIterable {
     /// 其次 GitHub 原始直链、jsDelivr——同一文件（字节数校验兜底，
     /// 哪个源给的字节不对都不落盘）
     var remoteURLs: [URL] {
-        [remoteURL,
+        [URL(string: "https://models.698668.xyz/\(remoteFileName)")!,
+         remoteURL,
          URL(string: "https://raw.githubusercontent.com/Lu6618/tubiao/main/file/\(remoteFileName)")!,
          URL(string: "https://cdn.jsdelivr.net/gh/Lu6618/tubiao@main/file/\(remoteFileName)")!]
     }
