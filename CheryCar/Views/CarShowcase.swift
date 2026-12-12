@@ -776,10 +776,11 @@ private struct SceneCarView: UIViewRepresentable {
             mat.transparency = 1.0
         } else if key.contains("or_black_plastic") || key.contains("plastic") || key.contains("trim") || key.contains("black") {
             // 黑色饰件恒黑（瑞虎9 B/C柱、侧裙贴图是银色，Lu 2026-12-12 定）
-            mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
+            mat.diffuse.contents = UIColor(red: 0.03, green: 0.03, blue: 0.04, alpha: 1)
             mat.multiply.contents = UIColor.white
-            mat.metalness.contents = 0.1
-            mat.roughness.contents = 0.55
+            mat.metalness.contents = 0.0
+            mat.roughness.contents = 0.85
+            mat.specular.contents = UIColor.black
             mat.transparency = 1.0
         } else if key.contains("daochejing") || key.contains("mirror") || key.contains("chassis") || key.contains("bianse") || key.contains("biance") || key.contains("chepai") || key.contains("fangguangban") {
             // 镜面/底盘/变色饰条/牌照/反光板保留原样，不染车漆
