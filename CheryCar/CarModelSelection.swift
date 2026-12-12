@@ -56,7 +56,7 @@ enum CarModelKind: String, CaseIterable {
         case .arrizo8pro: return 14_405_131
         case .tiggo8: return 28_090_588
         case .tiggo8pro: return 27_624_088
-        case .tiggo9: return 15_350_835
+        case .tiggo9: return 15_364_851
         case .fulwina9: return 7_766_561
         }
     }
@@ -73,7 +73,7 @@ enum CarModelKind: String, CaseIterable {
     /// 其次 GitHub 原始直链、jsDelivr——同一文件（字节数校验兜底，
     /// 哪个源给的字节不对都不落盘）
     var remoteURLs: [URL] {
-        [URL(string: "https://models.698668.xyz/\(remoteFileName)")!,
+        [URL(string: "https://models.698668.xyz/\(remoteFileName)?v=\(expectedBytes)")!,
          remoteURL,
          URL(string: "https://raw.githubusercontent.com/Lu6618/tubiao/main/file/\(remoteFileName)")!,
          URL(string: "https://cdn.jsdelivr.net/gh/Lu6618/tubiao@main/file/\(remoteFileName)")!]
