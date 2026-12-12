@@ -752,7 +752,7 @@ private struct SceneCarView: UIViewRepresentable {
             // paint 分支被二次改色），材质一律保持模型作者原样，
             // 不写任何参数。app.rimColor 已存值保留无害残留、
             // 不再被读取生效（appearance.rim 字段仅存续兼容）
-        } else if key.contains("plastic") || key.contains("trim") || key.contains("black") {
+        } else if key.contains("or_black_plastic") || key.contains("plastic") || key.contains("trim") || key.contains("black") {
             // 黑色饰件恒黑（瑞虎9 B/C柱、侧裙贴图是银色，Lu 2026-12-12 定）
             mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
             mat.multiply.contents = UIColor.white
@@ -3564,8 +3564,9 @@ private struct SceneCarView: UIViewRepresentable {
             let allGeos = tops.flatMap { geometryNodes($0) }
             let panelGeos = allGeos.filter { n in
                 let nm = (n.name ?? "").lowercased()
-                return nm.contains("_map_c") || nm.contains("cheqi")
-                    || nm.contains("plastic") || nm.contains("metal")
+                return (nm.contains("_map_c") || nm.contains("cheqi")
+                    || nm.contains("plastic") || nm.contains("metal"))
+                    && !nm.contains("cebiao")
             }
             let bb = unionBBox(panelGeos.isEmpty ? allGeos : panelGeos, in: parent)
             let left = (bb.min.x + bb.max.x) / 2 > 0
