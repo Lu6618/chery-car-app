@@ -498,6 +498,12 @@ enum KuwoAPI {
 
     /// 音源采用「非常刀」(Mac-XK/KMusic) 各平台回退链，逐家试、音质自动降级。
     static func resolve(song: Song, quality: MusicQuality) async -> (url: URL, quality: MusicQuality, source: String)? {
+        await resolveCandidates(song: song, quality: quality).first
+    }
+
+    /// 全部候选直链（逐接口逐音质收集，播放层逐个验时长，30 秒试听自动跳过）
+    static func resolveCandidates(song: Song, quality: MusicQuality) async -> [(url: URL, quality: MusicQuality, source: String)] {
+        var out: [(url: URL, quality: MusicQuality, source: String)] = []
         for q in quality.fallbackChain {
             let providers: [(String, () async -> URL?)]
             switch song.source ?? "kw" {
@@ -549,12 +555,14 @@ enum KuwoAPI {
                 ]
             }
             for (name, provider) in providers {
-                if let url = await provider() {
-                    return (url, q, name)
+                if let url = await provider(), !out.contains(where: { $0.url == url }) {
+                    out.append((url, q, name))
+                    if out.count >= 6 { return out }
                 }
             }
+            if !out.isEmpty { break }
         }
-        return nil
+        return out
     }
 
     private static let changqing: [String: String] = [
@@ -882,7 +890,27 @@ final class MusicPlayer: ObservableObject {
                 }
             }
         }
-        guard let resolved = await KuwoAPI.resolve(song: song, quality: quality) else {
+        var candidates = await KuwoAPI.resolveCandidates(song: song, quality: quality)
+        var resolved: (url: URL, quality: MusicQuality, source: String)?
+        for cand in candidates {
+            if await Self.isFullTrack(cand.url, expected: song.duration) { resolved = cand; break }
+        }
+        if resolved == nil {
+            // 本平台没直链/只有试听：跨平台搜同一首歌再解析
+            let others = await KuwoAPI.searchAll("\(song.title) \(song.artist)")
+                .filter { $0.source != song.source && $0.title == song.title }
+            for alt in others.prefix(4) {
+                candidates = await KuwoAPI.resolveCandidates(song: alt, quality: quality)
+                for cand in candidates {
+                    if await Self.isFullTrack(cand.url, expected: max(song.duration, alt.duration)) {
+                        resolved = (cand.url, cand.quality, "\(alt.sourceName)·\(cand.source)")
+                        break
+                    }
+                }
+                if resolved != nil { break }
+            }
+        }
+        guard let resolved else {
             if token == playToken {
                 isLoading = false
                 errorText = "这首歌暂时播不了，接口都没返回直链"
@@ -912,6 +940,14 @@ final class MusicPlayer: ObservableObject {
         isPlaying = true
         isLoading = false
         updateNowPlaying()
+    }
+
+    /// 验直链时长：30 秒试听片段判不合格（期望时长未知时 <45 秒也跳过）
+    private static func isFullTrack(_ url: URL, expected: Double) async -> Bool {
+        let asset = AVURLAsset(url: url)
+        guard let d = try? await asset.load(.duration).seconds, d.isFinite, d > 0 else { return true }
+        if expected > 60 { return d > expected * 0.6 }
+        return d >= 45
     }
 
     private func addTimeObserver() {
