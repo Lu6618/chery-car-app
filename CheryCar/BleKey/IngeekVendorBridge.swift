@@ -17,3 +17,5 @@ final class IngeekVendorBridge {
     func stopAutoConnect() {}
     func releaseLink() {}
 }
+
+enum IngeekVendorConstants { static var rssiThreshold: Int { -80 } }
