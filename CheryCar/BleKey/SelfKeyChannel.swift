@@ -2003,7 +2003,7 @@ final class SelfKeyChannel: NSObject, ObservableObject {
         #endif
 
         // ③ 车端给 32 字节加密 challenge
-        guard let reply = await awaitFrame(timeout: 6, matching: { $0.type == 0x64 && $0.payload.count >= 38 }) else {
+        guard let reply = await awaitFrame(timeout: 6, matching: { ($0.type == 0x64 || $0.type == 0x90) && $0.payload.count >= 38 }) else {
             throw SelfKeyError.noResponse("认证后没收到应答")
         }
         let enc = reply.payload.subdata(in: 6..<reply.payload.count)
@@ -2034,7 +2034,7 @@ final class SelfKeyChannel: NSObject, ObservableObject {
         try await send(DKFrame.encode(type: 0x03, cmd: 0xa1, messageId: 0x0002, payload: cipher))
         log("→ 会话请求 80B（随机数 \(nonce.dkHex)）")
 
-        guard let reply = await awaitFrame(timeout: 6, matching: { $0.type == 0x64 && $0.payload.count >= 86 }) else {
+        guard let reply = await awaitFrame(timeout: 6, matching: { ($0.type == 0x64 || $0.type == 0x90) && $0.payload.count >= 86 }) else {
             throw SelfKeyError.noResponse("会话请求没有回应")
         }
         let enc = reply.payload.subdata(in: 6..<reply.payload.count)
