@@ -3623,7 +3623,7 @@ private struct SceneCarView: UIViewRepresentable {
         /// 「折叠角度大了」），**v78 回调到 65°**；符号与铰链（v76 镜座前缘）
         /// 都不变。
         private func makeMirrorRig(_ carRoot: SCNNode, prefix: String) -> MirrorRig? {
-            let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c", "zhuanxiangdeng"]
+            let tokens = ["daochejing", "black_plastic_1", "shitiao_map_c", "zhuanxiangdeng", "cheqi_2"]
             // 组合谓词一把收：topmost 语义保证收到的节点互不为祖先/后代
             let nodes = topmostNodes(carRoot) { name in
                 name.contains(prefix) && tokens.contains(where: { name.contains($0) })
