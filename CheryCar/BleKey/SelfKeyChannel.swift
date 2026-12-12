@@ -1276,6 +1276,11 @@ final class SelfKeyChannel: NSObject, ObservableObject {
                 throw SelfKeyError.sessionExpired
             }
             tick += 1
+            if tick == 10, frameCount == 0 { await resubscribeRx() }
+            if tick == 20, frameCount == 0 {
+                log("· 会话后 20 秒仍无状态帧，主动送一次配对码")
+                writePairCodeBare(reason: "无状态帧主动送码")
+            }
             if tick % 60 == 0 {
                 log("· 常驻存活 \(tick / 60) 分钟，已收 \(frameCount) 帧")
             }
