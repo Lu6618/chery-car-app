@@ -1124,10 +1124,11 @@ public final class IngeekVendorBridge: ObservableObject {
         }
 
         // 配置 bundle 缺失，FeatureManager 全是默认空值，先补已知的几个。
+        Self.retainForever(vehicle)
         Self.configureFeatureManager(protocolVersion: 1)
         Self.dumpFeatureManager()
         // 录 SDK 的匹配判断与连接动作，用来区分「没匹配上」还是「匹配上了没连」。
-        Self.installRuntimeHooks()
+        // Self.installRuntimeHooks() // 闪退排查：先关钩子
 
         // 先量信号。SDK 的「未搜索到车辆 / Scanning timeout」有两种可能：
         // 名字没匹配上，或者离车太远被信号过滤。日志里带上 RSSI 才能区分。
