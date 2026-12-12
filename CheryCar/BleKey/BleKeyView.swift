@@ -495,8 +495,8 @@ struct BleKeyView: View {
                 Button("停止") { channel.stop() }
                 Button("SDK通道连接") {
                     channel.stop()
-                    Task { await IngeekVendorBridge.shared.connectVehicle(vin: vin) }
-                }.buttonStyle(.borderedProminent).disabled(vin.isEmpty)
+                    Task { await IngeekVendorBridge.shared.connectVehicle(vin: vin.isEmpty ? (DKProfileStore.active?.vin ?? "") : vin) }
+                }.buttonStyle(.borderedProminent)
                     .buttonStyle(.bordered).disabled(!channel.running && !channel.daemonRunning)
                 Spacer()
             }
