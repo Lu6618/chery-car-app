@@ -1959,28 +1959,7 @@ final class SelfKeyChannel: NSObject, ObservableObject {
             throw SelfKeyError.noResponse("能力应答状态位 0x\(String(format: "%02x", hello.responseStatus ?? 0))")
         }
 
-        // ② 认证：按规范分片（单片 0xA1、首片 0xF0+总数；容量 MTU-9）。
-        // 总长不是固定的：info 恒 147，df 可变，所以整条可能 217 / 218 …，分片数按实际算。
-        #if canImport(CheryBLEKeySDK)
-        // 车端在车辆资料里报的 iOS MTU 是 180（vendor bridge 里也是写死的 180）；
-        // iOS 协商出来的可能更大（实测 ≥227），但车端应用层接不住超过 180 的单包——
-        // 218B 认证包一次性 224B 写过去会被应用层直接拒掉（Unknown ATT error）。
-        // 分片按 180 封顶，218B 拆成两片（171 + 47），走标准多片格式（首片 F2、续片倒数）。
-        let negotiatedMTU = (peripheral?.maximumWriteValueLength(for: .withResponse) ?? 125) + 3
-        let mtu = min(negotiatedMTU, 180)
-        let authFrames = try IngeekBLERequestFragmenter.fragment(body: payload, messageID: 0x02, serial: frameSerial, mtu: mtu)
-        frameSerial = frameSerial == 32767 ? 1 : frameSerial + 1
-        let pieces = authFrames.count
-        #if DIST_BUILD
-        detail = "正在认证…"
-        #else
-        detail = "发送握手数据（\(payload.count)B 分 \(pieces) 片）…"
-        #endif
-        for frame in authFrames {
-            try await send(frame.encodeObservedPacket())
-        }
-        #else
-        // 无 SDK 包时回落到原作者的手动分片（首片 0xF2），仅保证可编译。
+        // ② 认证：按原项目 122B 一片切（首片 len 写总长，后续片写本片长度）。
         let capacity = 122
         let pieces = (payload.count + capacity - 1) / capacity
         #if DIST_BUILD
@@ -2002,7 +1981,6 @@ final class SelfKeyChannel: NSObject, ObservableObject {
                                               declaredLength: index == 0 ? payload.count : slice.count))
             }
         }
-        #endif
         #if !DIST_BUILD
         log("→ 握手数据已发（\(payload.count)B / \(pieces) 片）")
         #endif
