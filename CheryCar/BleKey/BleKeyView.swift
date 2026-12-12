@@ -493,6 +493,10 @@ struct BleKeyView: View {
                 Button(channel.daemonRunning ? "常驻运行中" : "常驻") { startChannel(daemon: true) }
                     .buttonStyle(.bordered).disabled(channel.daemonRunning || vin.isEmpty)
                 Button("停止") { channel.stop() }
+                Button("SDK通道连接") {
+                    channel.stop()
+                    Task { await IngeekVendorBridge.shared.connectVehicle(vin: vin) }
+                }.buttonStyle(.borderedProminent).disabled(vin.isEmpty)
                     .buttonStyle(.bordered).disabled(!channel.running && !channel.daemonRunning)
                 Spacer()
             }
