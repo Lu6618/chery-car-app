@@ -509,6 +509,7 @@ enum KuwoAPI {
             switch song.source ?? "kw" {
             case "wy":
                 providers = [
+                    ("自有源", { await resolveOwn(channel: "wy", songId: song.rawId, quality: q) }),
                     ("海棠", { await resolveHaitangWy(songId: song.rawId) }),
                     ("CHKSZ", { await resolveChksz(songId: song.rawId, quality: q) }),
                     ("星海", { await resolveXinghai(platform: "netease", songId: song.rawId, quality: q) }),
@@ -518,6 +519,7 @@ enum KuwoAPI {
                 ]
             case "tx":
                 providers = [
+                    ("自有源", { await resolveOwn(channel: "tx", songId: song.rawId, quality: q) }),
                     ("Tang", { await resolveTang(mid: song.rawId, quality: q) }),
                     ("溯音QQ", { await resolveSuyinQQ(song: song, quality: q) }),
                     ("星海", { await resolveXinghai(platform: "tencent", songId: song.rawId, quality: q) }),
@@ -526,12 +528,14 @@ enum KuwoAPI {
                 ]
             case "kg":
                 providers = [
+                    ("自有源", { await resolveOwn(channel: "kg", songId: song.rawId, quality: q) }),
                     ("星海", { await resolveXinghai(platform: "kugou", songId: song.rawId, quality: q) }),
                     ("长青", { await resolveTemplate(changqing["kg"]!, song: song, quality: q) }),
                     ("念心", { await resolveTemplate(nianxin["kg"]!, song: song, quality: q) }),
                 ]
             case "mg":
                 providers = [
+                    ("自有源", { await resolveOwn(channel: "mg", songId: song.rawId, quality: q) }),
                     ("星海", { await resolveXinghai(platform: "migu", songId: song.rawId, quality: q) }),
                     ("溯音咪咕", { await resolveSuyinMg(song: song) }),
                     ("长青", { await resolveTemplate(changqing["mg"]!, song: song, quality: q) }),
@@ -547,6 +551,7 @@ enum KuwoAPI {
                 ]
             default:
                 providers = [
+                    ("自有源", { await resolveOwn(channel: "kw", songId: song.rawId, quality: q) }),
                     ("海棠", { await resolveHaitangKw(songId: song.rawId) }),
                     ("念心", { await resolveTemplate(nianxin["kw"]!, song: song, quality: q) }),
                     ("溯音酷我", { await resolveSuyinKw(song: song, quality: q) }),
@@ -724,6 +729,15 @@ enum KuwoAPI {
               [200, 206].contains(http.statusCode) else { return false }
         let type = http.value(forHTTPHeaderField: "Content-Type") ?? ""
         return type.contains("audio") || type.contains("octet-stream")
+    }
+
+
+    /// 自有域名五平台聚合音源（music.698668.xyz，Cloudflare Worker）
+    private static func resolveOwn(channel: String, songId: String, quality: MusicQuality) async -> URL? {
+        let q = quality == .lossless ? "flac" : quality.rawValue
+        guard let json = await getJSON("https://music.698668.xyz/v1/channels/\(channel)/tracks/\(channel)_\(songId)/stream?quality=\(q)"),
+              let s = json["url"] as? String, s.hasPrefix("http") else { return nil }
+        return URL(string: s)
     }
 
     private static func resolveHaitang(songId: String, level: String) async -> URL? {
