@@ -753,9 +753,9 @@ private struct SceneCarView: UIViewRepresentable {
             // 不写任何参数。app.rimColor 已存值保留无害残留、
             // 不再被读取生效（appearance.rim 字段仅存续兼容）
         } else if key.contains("plastic") || key.contains("trim") || key.contains("black") {
-            if !hasTexture(mat) {
-                mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
-            }
+            // 黑色饰件恒黑（瑞虎9 B/C柱、侧裙贴图是银色，Lu 2026-12-12 定）
+            mat.diffuse.contents = UIColor(red: 0.05, green: 0.05, blue: 0.06, alpha: 1)
+            mat.multiply.contents = UIColor.white
             mat.metalness.contents = 0.1
             mat.roughness.contents = 0.55
             mat.transparency = 1.0
@@ -2855,7 +2855,7 @@ private struct SceneCarView: UIViewRepresentable {
             pivot.eulerAngles = SCNVector3(0, yaw, 0)
             // 纵向拖动改相机仰角（可拖到看车顶），松手在 .ended
             // 飞回固定视角。仰角以 rest 基准偏移钳制 [-0.15, +0.85] rad
-            dragPitch = min(max(dragPitch + Float(t.y) * 0.005, -0.85), 0.15)
+            dragPitch = min(max(dragPitch + Float(t.y) * 0.005, -0.15), 0.85)
             if let cam = cameraNode {
                 let rest = liftedRest(liftP)
                 let off = SCNVector3(rest.pos.x - rest.target.x,
