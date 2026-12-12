@@ -781,6 +781,9 @@ private struct SceneCarView: UIViewRepresentable {
             mat.metalness.contents = 0.1
             mat.roughness.contents = 0.55
             mat.transparency = 1.0
+        } else if key.contains("daochejing") || key.contains("mirror") || key.contains("chassis") || key.contains("bianse") || key.contains("biance") || key.contains("chepai") || key.contains("fangguangban") {
+            // 镜面/底盘/变色饰条/牌照/反光板保留原样，不染车漆
+            mat.transparency = 1.0
         } else if key.contains("seat") || key.contains("interior") || key.contains("door_map") {
             // 内饰组（v74）：座椅 seats_map、座舱 Interior_Map_1、车门内板 door_Map 同归内饰色。
             // door_Map 整张贴图都是门内板件（内饰板/扶手/音响罩/按键区，已离线核过，无外皮），
